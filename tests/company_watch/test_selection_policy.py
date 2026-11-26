@@ -201,3 +201,14 @@ def test_unavailable_skills_profile_does_not_invent_specialist_capability_or_abs
     assert e.technical_blockers == []
     assert e.technical_review_points == ["Technical profile unavailable for core-requirement verification"]
     assert selection(v, e).disposition == "RETAIN"
+
+
+def test_final_delivery_record_respects_existing_skip_without_falsifying_technical_fit():
+    from app.company_watch.application_recommendation import ApplicationRecommendation
+    v = vacancy(text="Java backend. Remote worldwide.")
+    f = assess_application_feasibility(vacancy_text=v.description, location=v.location)
+    result = select_delivery(v, evaluation(), f,
+        recommendation=ApplicationRecommendation("SKIP", ["excluded seniority: LEAD_MANAGER"]))
+    assert result.disposition == "SKIP"
+    assert result.technical_fit == "MATCH" and result.employment_evidence == "SUPPORTED"
+    assert result.reason == "excluded seniority: LEAD_MANAGER"

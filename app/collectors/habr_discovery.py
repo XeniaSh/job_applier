@@ -149,7 +149,7 @@ class HabrDiscovery:
                 raise
         evaluation = apply_cached_technical_evidence(vacancy, evaluation)
         policy = habr_policy(vacancy, evaluation, self.constraints)
-        selection = select_delivery(vacancy, evaluation, policy.feasibility)
+        selection = select_delivery(vacancy, evaluation, policy.feasibility, recommendation=policy.recommendation)
         if not cached:
             self.analysis_cache.put(self._key(vacancy), evaluation=evaluation, feasibility=policy.feasibility,
                                     recommendation=policy.recommendation, seniority=policy.seniority,
@@ -166,7 +166,8 @@ class HabrDiscovery:
         evaluation = apply_cached_technical_evidence(vacancy, cached.evaluation)
         policy = habr_policy(vacancy, evaluation, self.constraints)
         return (not self.eligible_decision(evaluation.decision.value) or policy.recommendation.label == "SKIP"
-                or select_delivery(vacancy, evaluation, policy.feasibility).disposition != "ROUTINE")
+                or select_delivery(vacancy, evaluation, policy.feasibility,
+                                   recommendation=policy.recommendation).disposition != "ROUTINE")
 
     def collect(self) -> list[NormalizedVacancy]:
         now = self.clock()

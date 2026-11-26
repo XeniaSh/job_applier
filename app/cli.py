@@ -1301,7 +1301,8 @@ def _current_target_company_policy(
         recommendation=recommendation_result,
         seniority=seniority_result,
         from_cache=from_cache,
-        delivery_selection=select_delivery(vacancy, evaluation, assessment, company=target_company),
+        delivery_selection=select_delivery(vacancy, evaluation, assessment, company=target_company,
+                                           recommendation=recommendation_result),
     )
 
 
@@ -3896,7 +3897,8 @@ def _analyze_pipeline_items(
             remote_type=evaluation.remote_type, work_authorization_requirement=evaluation.work_authorization_requirement,
             location_restrictions=evaluation.location_restrictions)
         item.delivery_selection = select_delivery(vacancy, evaluation, assessment,
-            company=companies.get((vacancy.company or "").casefold()))
+            company=companies.get((vacancy.company or "").casefold()),
+            recommendation=item.habr_policy.recommendation if item.habr_policy else None)
         if mark_seen and item.habr_discovery is None:
             seen_jobs.mark_seen(item.storage_source or vacancy.source, item.storage_external_id or vacancy.external_id)
         item.telegram_eligible = _meets_telegram_min_match(

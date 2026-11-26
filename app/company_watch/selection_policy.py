@@ -65,7 +65,7 @@ def apply_cached_technical_evidence(vacancy, evaluation, *, profile=None):
     })
 
 
-def select_delivery(vacancy, evaluation, feasibility, *, company=None) -> DeliverySelection:
+def select_delivery(vacancy, evaluation, feasibility, *, company=None, recommendation=None) -> DeliverySelection:
     text = vacancy.description
     us_remote_location = bool(re.search(r"\bremote\s*[-–,:()]\s*(?:united states|us|usa)\b", vacancy.location or "", re.I))
     restricted = (us_remote_location or feasibility.remote_type == "country_limited" or feasibility.work_authorization_requirement == "required"
@@ -84,6 +84,9 @@ def select_delivery(vacancy, evaluation, feasibility, *, company=None) -> Delive
     evidence = "SUPPORTED" if worldwide or visa_route or relocation_route else "RESTRICTED" if restricted else "UNKNOWN"
     if evaluation.decision == Decision.IGNORE or evaluation.technical_blockers:
         return DeliverySelection("SKIP", "MISMATCH", evidence, "Technical/core-role mismatch")
+    if recommendation is not None and recommendation.label == "SKIP":
+        return DeliverySelection("SKIP", "REVIEW" if evaluation.technical_review_points else "MATCH",
+            evidence, "; ".join(recommendation.reasons) or "Existing recommendation policy exclusion")
     if evaluation.technical_review_points:
         return DeliverySelection("RETAIN", "REVIEW", evidence, evaluation.technical_review_points[0])
     if worldwide or visa_route or relocation_route:

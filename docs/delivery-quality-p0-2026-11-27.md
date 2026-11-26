@@ -162,7 +162,10 @@ location is not guessed to be a non-priority country.
 
 Derived selection is saved in the existing target cache. Logs count `retained`
 and `retained_cached` separately from SKIP. Existing target diagnostic text/JSON
-exposes selection and technical blockers/review points. This is retention in
+exposes selection and technical blockers/review points. A final existing
+recommendation veto (for example excluded Lead) also records SKIP while retaining
+its independent technical MATCH/REVIEW dimension; it cannot appear ROUTINE in
+diagnostics. This is retention in
 existing state, not a new queue, quota or review inbox. Company/country priority
 metadata remains in the existing target configuration.
 
@@ -204,8 +207,8 @@ unresolved as recorded in TASK-093; no old IGNORE was promoted on guessed facts.
 
 The combined focused regression set passed 828 cases across selection,
 company-watch/provider/cache, pipeline, Telegram/Prepare, Habr, resume and title
-tests. Five later boundary/observation/semicolon/Elastic-resolver/missing-profile
-cases passed in narrow runs: 833 unique cases. One existing worker fixture emits a missing
+tests. Six later boundary/observation/semicolon/Elastic-resolver/missing-profile/
+final-veto cases passed in narrow runs: 834 unique cases. One existing worker fixture emits a missing
 `resume_profiles.yaml` thread warning; it was not masked or fixed by changing
 production behavior. Ruff passes changed code and new/touched policy tests;
 two pre-existing E731 lambda findings remain in unrelated sections of
@@ -216,7 +219,8 @@ existing skills, constraints, company-priority/domain configuration and all four
 resumes. SmartRecruiters Prepare stays default off. Nothing was installed,
 restarted or activated by this task.
 
-After review, apply consistency first and selection second, then the normal
+After review, apply consistency first, selection second and the narrow final
+recommendation-veto diagnostic correction third, then the normal
 installation/restart procedure. Do not use `--refresh-cache`, remove seen state
 or reset caches. Normally encountered hash-matched target entries refresh derived
 policy without LLM, including delivered identities; unchanged state is not
@@ -230,6 +234,6 @@ controls; explicit Prepare continues to enforce SKIP.
 Compatibility is verified against main `cb8304d44505ea87abda7e058d41c78c9828d927`
 in an isolated archive with patches, without moving/modifying refs (204 focused
 integration tests passed there, plus the final exact Elastic resolver regression).
-Only the two
+Only the three
 P0 commits are required there; older Habr/policy/SmartRecruiters work is already
 installed. Unrelated launcher/research commits are excluded.

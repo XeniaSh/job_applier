@@ -10,7 +10,8 @@ Consistency is implemented locally: persist changed derived policy before sendin
 refresh delivered identities without resend, guard the send boundary, preserve
 SKIP and remove stale Prepare controls on blocked callbacks. Selection/scoring
 is locally complete: core language/specialization guards, OR/preferred
-requirements, independent delivery retention and warning corrections. Forty-case
+requirements, independent delivery retention and warning corrections. Final
+delivery diagnostics also preserve existing recommendation vetoes. Forty-case
 read-only replay: 38 retained, two SKIP; six prior NZ manual cases and 11/12
 conditional Habr JVM controls remain deliverable. See evidence limits in the P0
 report. Offline regressions pass; production installation/outcome verification
