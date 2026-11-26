@@ -36,6 +36,8 @@ class RecommendedCoverTemplate(str, Enum):
 class VacancyExtraction(BaseModel):
     mandatory_skills: list[str] = Field(default_factory=list)
     optional_skills: list[str] = Field(default_factory=list)
+    mandatory_skill_alternatives: list[list[str]] = Field(default_factory=list)
+    optional_skill_alternatives: list[list[str]] = Field(default_factory=list)
     minimum_experience_years: int | None = None
     seniority: str | None = None
     responsibilities: list[str] = Field(default_factory=list)
@@ -49,6 +51,14 @@ class VacancyExtraction(BaseModel):
     remote_type: str = "unknown"
     work_authorization_requirement: str = "unknown"
     language_requirements: list[str] = Field(default_factory=list)
+
+    @field_validator("mandatory_skill_alternatives", "optional_skill_alternatives", mode="before")
+    @classmethod
+    def clean_skill_groups(cls, value: object) -> list[list[str]]:
+        if not isinstance(value, list):
+            return []
+        groups = [cls.clean_list_fields(group)[:12] for group in value[:12]]
+        return [group for group in groups if len(group) >= 2]
 
     @field_validator(
         "mandatory_skills",
@@ -204,6 +214,9 @@ class VacancyEvaluation(BaseModel):
     # non-NZ location. See app.resume_policy.ResumeVariantDecision.
     resume_location_warning: str | None = None
     warning_signals: list[dict[str, str]] = Field(default_factory=list)
+    technical_blockers: list[str] = Field(default_factory=list)
+    technical_review_points: list[str] = Field(default_factory=list)
+    requirement_logic_version: int = 0
     visa_sponsorship: str = "unknown"
     relocation_support: str = "unknown"
     remote_type: str = "unknown"

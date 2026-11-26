@@ -9,7 +9,12 @@ policy/Prepare protection remain. See [P0 evidence](docs/delivery-quality-p0-202
 Consistency is implemented locally: persist changed derived policy before sending,
 refresh delivered identities without resend, guard the send boundary, preserve
 SKIP and remove stale Prepare controls on blocked callbacks. Selection/scoring
-corrections and bounded before/after replay are in progress; no activation.
+is locally complete: core language/specialization guards, OR/preferred
+requirements, independent delivery retention and warning corrections. Forty-case
+read-only replay: 38 retained, two SKIP; six prior NZ manual cases and 11/12
+conditional Habr JVM controls remain deliverable. See evidence limits in the P0
+report. Offline regressions pass; production installation/outcome verification
+is pending. No activation, reanalysis, cache reset or historical resend.
 
 This plan compares `PRODUCT_SPEC.md` with the implementation. Historical task
 entries retain their original scope; current status was reconciled against

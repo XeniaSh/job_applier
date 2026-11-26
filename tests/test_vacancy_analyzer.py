@@ -61,7 +61,7 @@ def test_vacancy_analyzer_uses_loaders_and_client() -> None:
     assert result.total_possible_score == 20.6
     assert result.explicit_skill_count == 4
     assert result.evidence_sufficient is True
-    assert result.nuances == ["full-time", "не указаны часы пересечения по таймзоне"]
+    assert result.nuances == ["не указаны часы пересечения по таймзоне"]
     assert "design services" not in result.nuances
     assert "code review" not in result.nuances
     assert result.recommended_resume == RecommendedResume.JAVA
@@ -1031,7 +1031,7 @@ def test_senior_java_developer_has_no_lead_warning_without_explicit_evidence() -
     assert not any(signal.get("code") == "lead_level" for signal in result.warning_signals)
 
 
-def test_senior_java_with_explicit_lead_evidence_has_lead_warning() -> None:
+def test_senior_java_technical_mentoring_does_not_imply_lead_level() -> None:
     class SeniorJavaLeadClient(FakeLLMClient):
         def extract_vacancy(self, prompt: str, vacancy: str) -> VacancyExtraction:
             _ = prompt, vacancy
@@ -1066,9 +1066,8 @@ def test_senior_java_with_explicit_lead_evidence_has_lead_warning() -> None:
         content_completeness="FULL",
     )
     lead_warnings = [signal for signal in result.warning_signals if signal.get("code") == "lead_level"]
-    assert lead_warnings
-    assert lead_warnings[0].get("source") in {"description", "title"}
-    assert lead_warnings[0].get("evidence")
+    assert lead_warnings == []
+    assert result.decision == Decision.STRONG_MATCH
 
 
 def test_warning_signals_have_code_source_and_evidence() -> None:

@@ -1,4 +1,5 @@
 from collections.abc import Callable
+import re
 import logging
 from typing import Protocol
 
@@ -17,6 +18,7 @@ from app.requirement_matcher import (
 )
 from app.resume_policy import ResumePolicyInput, decide_resume_variant, force_non_ai
 from app.skills_profile_loader import CandidateSkillsProfile
+from app.requirement_evidence import ordinary_benefit
 from app.title_rules import (
     RULE_EXPLICIT_JVM_BACKEND,
     RULE_JAVA_ANDROID_DOWNGRADE,
@@ -102,6 +104,7 @@ class VacancyAnalyzer:
             extraction=extraction,
             candidate_skills=skills,
             vacancy_title=title_text,
+            vacancy_text=vacancy,
         )
 
         decision = comparison.decision
@@ -157,6 +160,7 @@ class VacancyAnalyzer:
             vacancy_text=vacancy,
             uncertainties=comparison.uncertainties,
         )
+        employment_remaining = [item for item in employment_remaining if not ordinary_benefit(item)]
 
         if is_incomplete:
             incomplete_description_nuance = "Описание вакансии неполное — требуется открыть LinkedIn"
@@ -262,7 +266,9 @@ class VacancyAnalyzer:
             decision_reason = "Backend role detected, but the technology stack is unknown"
 
         # On FULL cards, title rules still win over LLM scoring for clear cases.
-        if title_class is not None and title_class.is_deterministic and title_class.match_strength is not None:
+        if (title_class is not None and title_class.is_deterministic and title_class.match_strength is not None
+                and not comparison.technical_blockers and not comparison.technical_review_points
+                and comparison.decision != Decision.IGNORE):
             decision = title_class.match_strength
             decision_reason = title_class.reason
             if decision == Decision.POTENTIAL_MATCH and completeness in {"PARTIAL", "MINIMAL"}:
@@ -295,6 +301,9 @@ class VacancyAnalyzer:
             resume_variant_reason=resume_decision.reason,
             resume_location_warning=resume_decision.location_warning,
             warning_signals=warning_signals,
+            technical_blockers=comparison.technical_blockers,
+            technical_review_points=comparison.technical_review_points,
+            requirement_logic_version=2,
             visa_sponsorship=extraction.visa_sponsorship,
             relocation_support=extraction.relocation_support,
             remote_type=extraction.remote_type,
@@ -387,6 +396,10 @@ def _build_decision_reason(
     explicit_skill_count: int,
     title_text: str,
 ) -> str:
+    if comparison.technical_blockers:
+        return comparison.technical_blockers[0]
+    if comparison.technical_review_points:
+        return comparison.technical_review_points[0]
     role = extraction.role_type.strip() or "role"
     mandatory = set(comparison.missing_mandatory)
     location_text = " ".join(comparison.location_restrictions).lower()
@@ -572,18 +585,14 @@ def _candidate_targets_lead_roles(profile: CandidateSkillsProfile) -> bool:
 
 def _build_lead_warning(vacancy_text: str) -> tuple[str | None, dict[str, str] | None]:
     markers = (
-        " lead ",
         "tech lead",
-        "technical leadership",
-        "architecture ownership",
-        "lead architecture",
-        "architect",
-        "principal",
-        "staff engineer",
-        "mentor",
-        "mentoring",
+        "team lead",
+        "lead software engineer",
+        "lead backend engineer",
+        "engineering manager",
         "manage team",
         "people management",
+        "direct reports",
     )
     section = "description"
     for raw_line in vacancy_text.splitlines():
@@ -596,12 +605,16 @@ def _build_lead_warning(vacancy_text: str) -> tuple[str | None, dict[str, str] |
         elif lowered.startswith("snippet:"):
             section = "description"
             continue
+        elif lowered.startswith("description:"):
+            section = "description"
+            continue
         elif lowered.startswith("source url:"):
             section = "url"
         if not line:
             continue
         padded = f" {lowered} "
-        if not any(marker in padded for marker in markers):
+        title_lead = (section == "title" or len(vacancy_text.splitlines()) == 1) and re.search(r"\blead\b", lowered)
+        if not title_lead and not any(marker in padded for marker in markers):
             continue
         return (
             "Роль уровня Lead — стоит проверить ожидания по управлению и архитектурной ответственности",
@@ -830,6 +843,8 @@ def _is_info_metadata_text(text: str) -> bool:
 
 
 def _is_warning_worthy_text(text: str) -> bool:
+    if ordinary_benefit(text):
+        return False
     lowered = text.lower()
     warning_markers = (
         "sponsorship",

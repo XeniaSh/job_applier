@@ -96,6 +96,7 @@ _GEOGRAPHIC_RESTRICTIONS = re.compile(
     r"\b(?:us|usa|uk|eu|eea|europe|russia|new zealand|australia|canada) (?:residents? )?only\b|"
     r"\b(?:allowed|eligible|excluded|supported) countries\b|"
     r"\b(?:residents|local candidates) only\b|"
+    r"\bonly considering local candidates\b|"
     r"\b(?:except|excluding) (?:the )?(?:us|usa|uk|eu|russia|belarus)\b|"
     r"\b(?:not (?:(?:offer |support )(?:a )?|a )?(?:worldwide|globally remote|work[- ]from[- ]anywhere)|cannot work from anywhere)\b|"
     r"(?:удал[её]н\w* (?:работа )?только (?:из|в|по)|"

@@ -49,6 +49,27 @@ def test_changed_policy_is_persistable_for_identity_lookup_and_unchanged_hit_is_
     assert cache.path.read_bytes() == before
 
 
+def test_delivery_retention_change_is_observed_without_relabeling_or_destroying_technical_cache(tmp_path):
+    import json
+    cache = TargetCompanyAnalysisCache(tmp_path / "cache.json")
+    seniority = SeniorityClassification(label="SENIOR", reasons=[])
+    recommendation = ApplicationRecommendation("CHECK_MANUALLY", ["personal eligibility unknown"])
+    cache.put(_vacancy(), evaluation=_evaluation(), feasibility=_feasibility(),
+        recommendation=recommendation, seniority=seniority, delivery_selection={"disposition": "ROUTINE"})
+    assert cache.refresh_policy(_vacancy(), feasibility=_feasibility(), recommendation=recommendation,
+        seniority=seniority, delivery_selection={"disposition": "RETAIN"})
+    cache.save()
+    cache.load()
+    record = cache.get_by_identity(_vacancy().source, _vacancy().external_id)
+    assert record.recommendation == recommendation
+    assert record.evaluation == _evaluation()
+    assert record.delivery_selection == {"disposition": "RETAIN"}
+    observation = json.loads(cache.path.read_text())["entries"][0]["recommendation_observations"][-1]
+    assert observation["from"] == observation["to"] == "CHECK_MANUALLY"
+    assert observation["previous_delivery_disposition"] == "ROUTINE"
+    assert observation["delivery_disposition"] == "RETAIN"
+
+
 def test_optional_remote_alternative_survives_cache_and_legacy_records(tmp_path):
     from dataclasses import replace
     import json

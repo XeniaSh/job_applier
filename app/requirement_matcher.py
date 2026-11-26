@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from app.models import Decision, VacancyExtraction
 from app.skills_profile_loader import CandidateSkillsProfile
+from app.requirement_evidence import resolve_requirement_logic, technical_scope
 from app.title_rules import (
     domain_mismatch_title_hits,
     genuine_backend_title_hits,
@@ -445,6 +446,8 @@ def sanitize_extraction(
     return VacancyExtraction(
         mandatory_skills=_extract_atomic_skills(extraction.mandatory_skills, vocabulary),
         optional_skills=_extract_atomic_skills(extraction.optional_skills, vocabulary),
+        mandatory_skill_alternatives=[_extract_atomic_skills(group, vocabulary) for group in extraction.mandatory_skill_alternatives],
+        optional_skill_alternatives=[_extract_atomic_skills(group, vocabulary) for group in extraction.optional_skill_alternatives],
         minimum_experience_years=minimum_experience_years,
         seniority=_normalize_text(extraction.seniority) if extraction.seniority else None,
         responsibilities=_clean_text_list(extraction.responsibilities),
@@ -477,13 +480,17 @@ class DeterministicMatchResult:
     required_experience_years: int | None = None
     candidate_experience_years: int | None = None
     experience_gap_capped: bool = False
+    technical_blockers: list[str] = field(default_factory=list)
+    technical_review_points: list[str] = field(default_factory=list)
 
 
 def compare_requirements(
     extraction: VacancyExtraction,
     candidate_skills: CandidateSkillsProfile,
     vacancy_title: str | None = None,
+    vacancy_text: str = "",
 ) -> DeterministicMatchResult:
+    requirement_text = vacancy_text or "\n".join(extraction.mandatory_skills)
     extraction = sanitize_extraction(extraction=extraction, candidate_skills=candidate_skills)
     aliases = _build_alias_lookup(candidate_skills)
     canonical_weights = {
@@ -496,6 +503,11 @@ def compare_requirements(
         _canonicalize(skill, aliases)
         for skill in [*candidate_skills.strong_skills, *candidate_skills.practical_skills]
     }
+    extraction = resolve_requirement_logic(extraction, present_skills, requirement_text)
+    technical_blockers, technical_review_points = technical_scope(
+        title=vacancy_title or "", role_type=extraction.role_type, text=vacancy_text or " ".join(extraction.responsibilities),
+        mandatory=extraction.mandatory_skills, present=present_skills,
+    )
 
     matched_mandatory: list[str] = []
     matched_optional: list[str] = []
@@ -565,7 +577,9 @@ def compare_requirements(
     if decision == Decision.STRONG_MATCH and not has_jvm_evidence:
         decision = Decision.POTENTIAL_MATCH
     # Missing Java/JVM evidence is uncertainty, not rejection.
-    if decision == Decision.IGNORE and not has_conflicting_stack and (has_backend_signal or not has_jvm_evidence):
+    if (decision == Decision.IGNORE and not has_conflicting_stack and has_backend_signal and has_jvm_evidence
+            and bool(matched_all.intersection({"java", "kotlin", "spring boot", "jvm"}))
+            and len(extraction.mandatory_skills) < 3 and not technical_blockers):
         decision = Decision.POTENTIAL_MATCH
 
     if "spring boot" in seen_mandatory and "spring boot" not in matched_all:
@@ -638,7 +652,14 @@ def compare_requirements(
     if any(marker in all_constraint_text for marker in ("incompatible country", "страна не подходит", "country restriction incompatible")):
         decision = Decision.IGNORE
 
+    if technical_blockers:
+        decision = Decision.IGNORE
+    elif technical_review_points:
+        decision = _apply_cap(decision, Decision.POTENTIAL_MATCH)
+
     return DeterministicMatchResult(
+        technical_blockers=technical_blockers,
+        technical_review_points=technical_review_points,
         decision=decision,
         matched_mandatory=matched_mandatory,
         matched_optional=matched_optional,

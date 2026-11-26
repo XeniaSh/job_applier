@@ -53,6 +53,63 @@ def test_pipeline_merges_multiple_collectors_with_dedupe() -> None:
     assert sum(1 for item in result.items if item.duplicate) == 0
 
 
+@pytest.mark.parametrize("description,location,eligible", [
+    ("Java backend. Must be based in the US.", "Remote - United States", False),
+    ("Java backend. Remote worldwide.", "Remote", True),
+    ("Java backend.", "Auckland, New Zealand", True),
+])
+def test_seen_matching_snapshot_replays_delivery_policy_without_llm_or_resend(
+    monkeypatch, description, location, eligible,
+):
+    import json
+    from dataclasses import replace
+    from app.company_watch.analysis_cache import vacancy_description_hash
+    from app.company_watch.domain_policy import DomainPolicy
+    v = replace(_vacancy(source="linkedin-email", external_id="replay", title="Senior Java Backend Engineer",
+        url="https://example.org/replay"), description=description, location=location)
+    snapshot = {"evaluation_json": _evaluation(Decision.STRONG_MATCH).model_dump_json(),
+        "vacancy_json": json.dumps({"description_hash": vacancy_description_hash(v)})}
+    class NoLLM:
+        def analyze(self, *args, **kwargs):
+            pytest.fail("A matching seen snapshot must not call the LLM")
+    class Seen:
+        def is_seen(self, *args):
+            return True
+        def was_sent(self, *args):
+            return True
+    class NoSend:
+        def send_vacancy_card(self, card):
+            pytest.fail("Already delivered identities must not be resent after policy refresh")
+    pipeline = cli_module._collect_pipeline_items(
+        collectors=[cli_module.RuntimeCollector("linkedin-email", lambda: [v])], safe_error_formatter=lambda *a: "error")
+    cli_module._analyze_pipeline_items(analyzer=NoLLM(), seen_jobs=Seen(), pipeline=pipeline,
+        limit=1, skip_seen=True, mark_seen=False, domain_policy=DomainPolicy(),
+        analysis_lookup=lambda *a: snapshot)
+    assert pipeline.items[0].telegram_eligible == eligible
+    assert pipeline.items[0].cached_evaluation is not None
+    monkeypatch.setattr(cli_module, "_upsert_history_item", lambda *a: None)
+    cli_module._deliver_pipeline_items(pipeline=pipeline, deliveries=Seen(), telegram_client=NoSend(), chat_id="test")
+    assert pipeline.sent() == 0
+
+
+def test_seen_snapshot_with_unknown_hash_is_not_bulk_reanalyzed():
+    from app.company_watch.domain_policy import DomainPolicy
+    v = _vacancy(source="linkedin-email", external_id="old", title="Senior Java Engineer", url="https://example.org/old")
+    class NoLLM:
+        def analyze(self, *a, **k):
+            pytest.fail("No bulk reanalysis of legacy seen entries")
+    class Seen:
+        def is_seen(self, *a):
+            return True
+    pipeline = cli_module._collect_pipeline_items(
+        collectors=[cli_module.RuntimeCollector("linkedin-email", lambda: [v])], safe_error_formatter=lambda *a: "error")
+    cli_module._analyze_pipeline_items(analyzer=NoLLM(), seen_jobs=Seen(), pipeline=pipeline,
+        limit=1, skip_seen=True, mark_seen=False, domain_policy=DomainPolicy(),
+        analysis_lookup=lambda *a: {"evaluation_json": _evaluation().model_dump_json(), "vacancy_json": "{}"})
+    assert pipeline.items[0].preanalysis_outcome == "already_seen"
+    assert pipeline.items[0].analysis_result is None
+
+
 def test_domain_exclusion_in_regular_email_pipeline_does_not_mark_seen():
     from app.company_watch.domain_policy import DomainPolicy
     from dataclasses import replace

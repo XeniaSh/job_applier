@@ -59,6 +59,7 @@ from app.company_watch.feasibility import (
 from app.company_watch.models import TargetCompany
 from app.company_watch.domain_policy import DomainPolicy, excluded_domain_reason, load_domain_policy
 from app.company_watch.delivery_priority import employment_priority
+from app.company_watch.selection_policy import DeliverySelection, apply_cached_technical_evidence, select_delivery
 from app.company_watch.preanalysis_ranking import rank_title_for_analysis
 from app.company_watch.seniority import (
     SENIORITY_LABELS,
@@ -1007,6 +1008,7 @@ def analyze_target_companies_greenhouse(
             feasibility=item.feasibility,
             recommendation=item.recommendation,
             seniority=item.seniority,
+            delivery_selection=item.delivery_selection,
         )
 
     analyzed_count = sum(decision_counts_before.values())
@@ -1104,6 +1106,7 @@ class _TargetCompanyAnalysisItem:
     recommendation: ApplicationRecommendation | None = None
     seniority: SeniorityClassification | None = None
     from_cache: bool = False
+    delivery_selection: DeliverySelection | None = None
 
     @property
     def score(self) -> float | None:
@@ -1157,6 +1160,7 @@ class _TargetCompanyOutcomeCounts:
     work_auth: int = 0
     analysis_error: int = 0
     other_skip: int = 0
+    retained: int = 0
 
 
 @dataclass
@@ -1169,6 +1173,7 @@ class _TargetCompaniesCycleResult:
     dropped_cached_skip: int = 0
     dropped_unsupported_form: int = 0
     dropped_domain_policy: int = 0
+    dropped_retained: int = 0
     selected: int = 0
     analyzed: int = 0
     cache_hits: int = 0
@@ -1197,7 +1202,8 @@ def _analyze_target_company_vacancy(
                 companies_by_name=companies_by_name, from_cache=True,
             )
             if write_cache and analysis_cache.refresh_policy(vacancy, feasibility=current.feasibility,
-                    recommendation=current.recommendation, seniority=current.seniority):
+                    recommendation=current.recommendation, seniority=current.seniority,
+                    delivery_selection=current.delivery_selection.to_record()):
                 analysis_cache.save()
             return current
 
@@ -1215,7 +1221,8 @@ def _analyze_target_company_vacancy(
     )
     if write_cache and analysis_cache is not None:
         analysis_cache.put(vacancy, evaluation=evaluation, feasibility=item.feasibility,
-                           recommendation=item.recommendation, seniority=item.seniority)
+                           recommendation=item.recommendation, seniority=item.seniority,
+                           delivery_selection=item.delivery_selection.to_record())
         analysis_cache.save()
     return item
 
@@ -1226,6 +1233,7 @@ def _current_target_company_policy(
     from_cache: bool = False,
 ) -> _TargetCompanyAnalysisItem:
     """Refresh derived policy in memory; preserve cached technical scores/CVs."""
+    evaluation = apply_cached_technical_evidence(vacancy, evaluation)
     assessment = assess_application_feasibility(
         vacancy_text=vacancy.to_analysis_text(),
         location=vacancy.location,
@@ -1293,6 +1301,7 @@ def _current_target_company_policy(
         recommendation=recommendation_result,
         seniority=seniority_result,
         from_cache=from_cache,
+        delivery_selection=select_delivery(vacancy, evaluation, assessment, company=target_company),
     )
 
 
@@ -1563,6 +1572,10 @@ def _target_company_outcome_counts(
         if _should_send_target_company_item(item):
             counts.eligible += 1
             continue
+        if (item.recommendation.label != RECOMMENDATION_SKIP and item.delivery_selection is not None
+                and item.delivery_selection.disposition == "RETAIN"):
+            counts.retained += 1
+            continue
         bucket = _classify_target_company_skip_outcome(item.recommendation.reasons)
         setattr(counts, bucket, getattr(counts, bucket) + 1)
     return counts
@@ -1583,6 +1596,7 @@ def _log_target_company_outcomes(counts: _TargetCompanyOutcomeCounts) -> None:
         f"work_auth={counts.work_auth} "
         f"analysis_error={counts.analysis_error} "
         f"other_skip={counts.other_skip} "
+        f"retained={counts.retained} "
         f"send_errors={counts.send_errors}",
         component="main",
     )
@@ -1783,6 +1797,7 @@ def _run_target_companies_cycle(
     dropped_cached_skip = 0
     dropped_unsupported_form = 0
     dropped_domain_policy = 0
+    dropped_retained = 0
     policy_cache_changed = False
     for vacancy in watched_vacancies:
         if excluded_domain_reason(company=vacancy.company, source=vacancy.source,
@@ -1796,7 +1811,8 @@ def _run_target_companies_cycle(
             current = _current_target_company_policy(vacancy, evaluation=cached.evaluation,
                 constraints=constraints, companies_by_name=companies_by_name, from_cache=True)
             policy_cache_changed |= analysis_cache.refresh_policy(vacancy, feasibility=current.feasibility,
-                recommendation=current.recommendation, seniority=current.seniority)
+                recommendation=current.recommendation, seniority=current.seniority,
+                delivery_selection=current.delivery_selection.to_record())
         if _target_company_already_delivered(
             deliveries,
             source=vacancy.source,
@@ -1804,6 +1820,10 @@ def _run_target_companies_cycle(
             chat_id=target_chat_id,
         ):
             dropped_delivered += 1
+            continue
+        if (cached is not None and current.recommendation.label != RECOMMENDATION_SKIP
+                and current.delivery_selection.disposition == "RETAIN"):
+            dropped_retained += 1
             continue
         if _is_unchanged_cached_skip(vacancy, analysis_cache, constraints=constraints,
                                    companies_by_name=companies_by_name):
@@ -1891,6 +1911,7 @@ def _run_target_companies_cycle(
         dropped_cached_skip=dropped_cached_skip,
         dropped_unsupported_form=dropped_unsupported_form,
         dropped_domain_policy=dropped_domain_policy,
+        dropped_retained=dropped_retained,
         selected=len(to_analyze),
         analyzed=sum(1 for item in analyzed_items if item.evaluation is not None),
         cache_hits=analyze_stats.cache_hits,
@@ -1907,6 +1928,7 @@ def _run_target_companies_cycle(
         f"dropped_cached_skip={result.dropped_cached_skip} "
         f"dropped_unsupported_form={result.dropped_unsupported_form} "
         f"dropped_domain_policy={result.dropped_domain_policy} "
+        f"retained_cached={result.dropped_retained} "
         f"selected={result.selected} "
         f"analyzed={result.analyzed} "
         f"cache_hits={result.cache_hits} "
@@ -1933,9 +1955,10 @@ def _run_target_companies_cycle(
 
 
 def _should_send_target_company_item(item: _TargetCompanyAnalysisItem) -> bool:
-    if item.evaluation is None or item.recommendation is None:
+    if item.evaluation is None or item.evaluation.decision == Decision.IGNORE or item.recommendation is None:
         return False
-    return allows_autonomous_application_workflow(item.recommendation)
+    return (allows_autonomous_application_workflow(item.recommendation)
+            and (item.delivery_selection is None or item.delivery_selection.disposition == "ROUTINE"))
 
 
 _TARGET_COMPANY_SENT_IN_PROCESS: set[tuple[str, str, str]] = set()
@@ -1998,6 +2021,7 @@ def _deliver_target_company_item(
             content_completeness=vacancy.content_completeness or "FULL",
             vacancy_json=json.dumps({"application_recommendation": item.recommendation.label,
                 "recommendation_reasons": item.recommendation.reasons,
+                "delivery_selection": item.delivery_selection.to_record() if item.delivery_selection else None,
                 "description_hash": vacancy_description_hash(vacancy)}, ensure_ascii=False))
     warnings, info_items = card_display_sections(evaluation)
     if is_wise_smartrecruiters_source(vacancy.source):
@@ -2223,6 +2247,9 @@ def _target_company_analysis_payload(item: _TargetCompanyAnalysisItem) -> dict[s
         "feasibility_warnings": item.feasibility.warnings if item.feasibility else [],
         "application_recommendation": item.recommendation.label if item.recommendation else None,
         "recommendation_reasons": item.recommendation.reasons if item.recommendation else [],
+        "delivery_selection": item.delivery_selection.to_record() if item.delivery_selection else None,
+        "technical_blockers": evaluation.technical_blockers if evaluation else [],
+        "technical_review_points": evaluation.technical_review_points if evaluation else [],
         "seniority": item.seniority.label if item.seniority else None,
         "seniority_reasons": item.seniority.reasons if item.seniority else [],
     }
@@ -2253,6 +2280,7 @@ def _print_target_company_analysis_vacancy(
     feasibility: ApplicationFeasibility | None = None,
     recommendation: ApplicationRecommendation | None = None,
     seniority: SeniorityClassification | None = None,
+    delivery_selection: DeliverySelection | None = None,
 ) -> None:
     score = _format_analysis_score(evaluation.match_percentage)
     company_name = vacancy.company or "unknown"
@@ -2267,6 +2295,8 @@ def _print_target_company_analysis_vacancy(
     _safe_echo(f"{company_name} - {vacancy.title}")
     _safe_echo(f"Location: {vacancy.location or ''}")
     _safe_echo(f"Seniority: {seniority_label}")
+    if delivery_selection is not None:
+        _safe_echo(f"Delivery: {delivery_selection.disposition} — {delivery_selection.reason}")
     matched = [item.strip() for item in evaluation.matched_points if item.strip()]
     if matched:
         _safe_echo(f"Matched: {', '.join(matched[:4])}")
@@ -2950,6 +2980,7 @@ def run_pipeline(
                         mark_seen=True,
                         verbose=verbose,
                         telegram_min_match=settings.telegram.job_feed.min_match,
+                        analysis_lookup=deliveries.get_prepare_cache,
                     )
                     analyze_ms = max(0, int((time.monotonic() - analyze_start) * 1000))
                     telegram_start = time.monotonic()
@@ -3768,6 +3799,7 @@ def _analyze_pipeline_items(
     verbose: bool = False,
     telegram_min_match: str = "STRONG",
     domain_policy: DomainPolicy | None = None,
+    analysis_lookup: Callable | None = None,
 ) -> None:
     policy = domain_policy if domain_policy is not None else load_domain_policy()
     companies = _priority_companies()
@@ -3789,8 +3821,16 @@ def _analyze_pipeline_items(
             continue
 
         if item.already_seen and skip_seen and item.habr_discovery is None:
-            item.preanalysis_outcome = "already_seen"
-            continue
+            previous = analysis_lookup(item.storage_source, item.storage_external_id) if analysis_lookup else None
+            try:
+                saved = json.loads(previous.get("vacancy_json") or "{}") if previous else {}
+                if saved.get("description_hash") == vacancy_description_hash(vacancy) and previous.get("evaluation_json"):
+                    item.cached_evaluation = VacancyEvaluation.model_validate_json(previous["evaluation_json"])
+            except (ValueError, TypeError):
+                pass
+            if item.cached_evaluation is None:
+                item.preanalysis_outcome = "already_seen"
+                continue
 
         domain_reason = excluded_domain_reason(
             company=vacancy.company or "", source=vacancy.source, text=vacancy.description or "", policy=policy,
@@ -3841,7 +3881,8 @@ def _analyze_pipeline_items(
                     "warning_signals": [s for s in evaluation.warning_signals if s.get("code") != "incomplete_description"],
                 })
             else:
-                evaluation = analyzer.analyze(analysis_text, content_completeness="FULL")
+                evaluation = item.cached_evaluation or analyzer.analyze(analysis_text, content_completeness="FULL")
+            evaluation = apply_cached_technical_evidence(vacancy, evaluation)
         except Exception as exc:  # noqa: BLE001
             item.error = f"Habr analysis error: {type(exc).__name__}" if item.habr_discovery is not None else str(exc)
             item.error_stage = "analyze"
@@ -3849,6 +3890,13 @@ def _analyze_pipeline_items(
             continue
 
         item.analysis_result = evaluation
+        assessment = item.habr_policy.feasibility if item.habr_policy else assess_application_feasibility(
+            vacancy_text=analysis_text, location=vacancy.location,
+            visa_sponsorship=evaluation.visa_sponsorship, relocation_support=evaluation.relocation_support,
+            remote_type=evaluation.remote_type, work_authorization_requirement=evaluation.work_authorization_requirement,
+            location_restrictions=evaluation.location_restrictions)
+        item.delivery_selection = select_delivery(vacancy, evaluation, assessment,
+            company=companies.get((vacancy.company or "").casefold()))
         if mark_seen and item.habr_discovery is None:
             seen_jobs.mark_seen(item.storage_source or vacancy.source, item.storage_external_id or vacancy.external_id)
         item.telegram_eligible = _meets_telegram_min_match(
@@ -3856,6 +3904,8 @@ def _analyze_pipeline_items(
             telegram_min_match,
         )
         if item.habr_policy is not None and item.habr_policy.recommendation.label == "SKIP":
+            item.telegram_eligible = False
+        if item.delivery_selection.disposition != "ROUTINE":
             item.telegram_eligible = False
 
 
@@ -3965,6 +4015,8 @@ def _deliver_pipeline_items(
                         "snippet_source": item.vacancy.snippet_source,
                         "visible_text": item.vacancy.raw_text_preview,
                         "analysis_text": item.vacancy.to_analysis_text(),
+                        "description_hash": vacancy_description_hash(item.vacancy),
+                        "delivery_selection": item.delivery_selection.to_record() if item.delivery_selection else None,
                     },
                     ensure_ascii=False,
                 ),
@@ -6418,6 +6470,8 @@ class PipelineItem:
     error_stage: str | None = None
     habr_discovery: HabrDiscovery | None = None
     habr_policy: HabrPolicy | None = None
+    delivery_selection: DeliverySelection | None = None
+    cached_evaluation: VacancyEvaluation | None = None
 
     @property
     def title(self) -> str:

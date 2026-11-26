@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 
 from app.telegram.models import TelegramVacancyCard
+from app.requirement_evidence import ordinary_benefit
 
 MAX_MESSAGE_LEN = 3500
 
@@ -16,6 +17,8 @@ def card_display_sections(evaluation) -> tuple[list[str], list[str]]:
     for signal in getattr(evaluation, "warning_signals", []) or []:
         evidence = " ".join(str(signal.get("evidence", "")).split())
         if not evidence:
+            continue
+        if ordinary_benefit(evidence):
             continue
         key = evidence.lower()
         code = str(signal.get("code", ""))
@@ -60,7 +63,7 @@ def format_telegram_card_html(card: TelegramVacancyCard) -> str:
 
     warnings = _clean_limited(card.warnings or _legacy_warning_nuances(card.nuances), limit=3)
     # Incomplete description belongs in Info, never as a match warning.
-    warnings = [item for item in warnings if not _is_completeness_metadata(item)]
+    warnings = [item for item in warnings if not _is_completeness_metadata(item) and not ordinary_benefit(item)]
     if warnings:
         lines.append("")
         lines.append("<b>Warnings:</b>")
@@ -116,6 +119,8 @@ def _legacy_warning_nuances(nuances: list[str]) -> list[str]:
     """Fallback when older callers only populate nuances."""
     result: list[str] = []
     for nuance in nuances:
+        if ordinary_benefit(nuance):
+            continue
         lowered = nuance.lower()
         if any(token in lowered for token in ("hybrid", "on-site", "onsite", "work mode:", "salary:")):
             continue

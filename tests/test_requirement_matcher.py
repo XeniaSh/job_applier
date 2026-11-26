@@ -72,14 +72,15 @@ def test_missing_redis_and_webflux_still_strong_match() -> None:
     assert result.match_percentage == 97.1
 
 
-def test_missing_java_is_potential_without_conflicting_stack() -> None:
+def test_explicit_mandatory_java_absent_from_candidate_is_ignore() -> None:
     result = compare_requirements(
         extraction=_extraction(mandatory_skills=["java", "kafka"]),
         candidate_skills=_skills_profile(experience_years=6).model_copy(
             update={"strong_skills": ["spring boot", "kafka", "postgresql"]}
         ),
     )
-    assert result.decision == Decision.POTENTIAL_MATCH
+    assert result.decision == Decision.IGNORE
+    assert result.technical_blockers == ["Mandatory implementation language is not evidenced: java"]
 
 
 def test_missing_mandatory_spring_boot_caps_potential() -> None:

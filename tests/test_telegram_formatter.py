@@ -2,6 +2,27 @@ from app.telegram.formatter import format_prepared_application_html, format_tele
 from app.telegram.models import TelegramVacancyCard
 
 
+def test_ordinary_benefits_suppressed_in_legacy_and_structured_warnings():
+    from dataclasses import replace
+    from app.models import VacancyEvaluation
+    from app.telegram.formatter import card_display_sections
+    e = VacancyEvaluation(decision="POTENTIAL_MATCH", summary="Backend", matched_points=[], gaps=[],
+        nuances=["Full-time employment", "Healthcare benefits", "Must reside in US"],
+        recommended_resume="java", recommended_cover_template="generic")
+    assert card_display_sections(e)[0] == []  # old callers use the card's nuances fallback
+    e = e.model_copy(update={"warning_signals": [{"code": "condition", "evidence": s} for s in e.nuances]})
+    assert card_display_sections(e)[0] == ["Must reside in US"]
+    card = TelegramVacancyCard(source="li", external_id="test", decision="POTENTIAL_MATCH", title="Backend",
+        company=None, location=None, url="https://example.org/test", match_percentage=None, gaps=[],
+        recommended_resume="java", warnings=["Full-time employment", "Healthcare benefits", "US-only full-time role"])
+    rendered = format_telegram_card_html(card)
+    assert "Healthcare" not in rendered and "Full-time employment" not in rendered
+    assert "US-only full-time role" in rendered
+    card = replace(card, warnings=[], nuances=e.nuances)
+    legacy = format_telegram_card_html(card)
+    assert "Must reside in US" in legacy and "Healthcare" not in legacy
+
+
 def test_formatter_escapes_html_and_limits_lists() -> None:
     card = TelegramVacancyCard(
         source="li",

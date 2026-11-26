@@ -1,5 +1,14 @@
 # Employment discovery policy — first implementation phase
 
+**P0 update, 2026-11-27:** the historical in-memory-only cache refresh and blanket
+delivery of CHECK_MANUALLY described below are superseded by
+[delivery quality corrections](delivery-quality-p0-2026-11-27.md). Current derived
+policy is persisted before delivery/Prepare lookup, while original technical
+evaluations remain preserved. Non-priority unresolved/restricted routes are
+RETAIN rather than routine sends; priority Habr/Russian-speaking/CIS/NZ unknown
+routes remain manual candidates. Domain exclusions, company metadata and four
+resume profiles are unchanged. No production activation was performed.
+
 All changes in this document are local/offline implementations awaiting review
 and production activation. No cache reset, bulk LLM reanalysis, private candidate
 configuration update, production DB change or application submission is included.

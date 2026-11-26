@@ -154,7 +154,7 @@ def _vacancy(
         external_id=external_id,
         title=title,
         company=company,
-        location="Bangkok",
+        location="Remote",  # Unspecified route: synthetic provider-flow fixture, not a foreign onsite job.
         employment="Full-time",
         description=description,
         url=f"https://job-boards.greenhouse.io/{slug}/jobs/{external_id}",
@@ -177,7 +177,7 @@ def _lever_vacancy(
         external_id=external_id,
         title=title,
         company=company,
-        location="Bangkok",
+        location="Remote",
         employment="Full-time",
         description=description,
         url=url or f"https://jobs.lever.co/{site}/{external_id}",
@@ -201,7 +201,7 @@ def _ashby_vacancy(
         external_id=external_id,
         title=title,
         company=company,
-        location="Bangkok",
+        location="Remote",
         employment="Full-time",
         description=description,
         url=url or f"https://jobs.ashbyhq.com/{site}/{external_id}",
@@ -216,7 +216,7 @@ def _smartrecruiters_vacancy(
     external_id: str = "901",
     title: str = "Java Backend Engineer",
     description: str = "Java backend services",
-    location: str = "Tallinn, Estonia",
+    location: str = "Remote",
     url: str | None = None,
     published_at: str | None = "2026-09-05T10:00:00Z",
 ) -> NormalizedVacancy:
@@ -416,25 +416,28 @@ def test_cached_policy_is_persisted_for_prepare_without_llm_or_cache_reset(monke
     before = cache.path.read_bytes()
     result, analyzer, telegram, storage = _run_cycle(monkeypatch, tmp_path, vacancies=[geo, senior, junior])
     assert result.dropped_cached_skip == 1
-    assert result.cache_hits == 2
+    assert result.dropped_retained == 1
+    assert result.cache_hits == 1
     assert result.cache_misses == 0
     assert analyzer.calls == []
-    assert {card.external_id for card in telegram.cards} == {"geo", "senior-i"}
+    assert {card.external_id for card in telegram.cards} == {"senior-i"}
     assert all(card.employment_route == "Manual confirmation required" for card in telegram.cards)
     assert all(card.match_percentage == evaluation.match_percentage for card in telegram.cards)
     assert cache.path.read_bytes() != before
     reloaded = TargetCompanyAnalysisCache(cache.path)
     reloaded.load()
     assert reloaded.get_by_identity(geo.source, geo.external_id).recommendation.label == "CHECK_MANUALLY"
+    assert reloaded.get(geo).delivery_selection["disposition"] == "RETAIN"
     assert reloaded.get_by_identity(senior.source, senior.external_id).recommendation.label == "CHECK_MANUALLY"
     assert reloaded.get_by_identity(junior.source, junior.external_id).recommendation.label == "SKIP"
     assert all(reloaded.get(v).evaluation == evaluation for v in (geo, senior, junior))
     import json
-    for v in (geo, senior):
+    for v in (senior,):
         snapshot = storage.get_prepare_cache(v.source, v.external_id)
         assert json.loads(snapshot["vacancy_json"])["application_recommendation"] == "CHECK_MANUALLY"
         assert snapshot["analysis_text"] == v.to_analysis_text()
     assert storage.get_prepare_cache(junior.source, junior.external_id) is None
+    assert storage.get_prepare_cache(geo.source, geo.external_id) is None
 
 
 def test_priority_happens_before_existing_per_company_cap():
@@ -463,9 +466,41 @@ def test_delivered_policy_change_refreshes_prepare_snapshot_without_redelivery(m
     assert deliveries.get_message_ref(source=vacancy.source, external_id=vacancy.external_id, chat_id="222")[1] == 42
 
 
+def test_elastic_old_skip_refreshes_same_prepare_lookup_without_resending_old_card(monkeypatch, tmp_path):
+    from dataclasses import replace
+    from app.telegram.application_prepare import resolve_recommendation
+    vacancy = replace(_vacancy(company="Elastic", external_id="8259062", title="Senior Java Engineer",
+        description="Java production backend services. Hybrid role in Spain."), location="Spain")
+    cache = TargetCompanyAnalysisCache(tmp_path / "analysis_cache.json")
+    evaluation = _evaluation(Decision.STRONG_MATCH, work_authorization_requirement="required")
+    cache.put(vacancy, evaluation=evaluation, feasibility=_feasibility(),
+        recommendation=ApplicationRecommendation("SKIP", ["old local-rights policy"]), seniority=_seniority())
+    cache.save()
+    assert resolve_recommendation(cache, vacancy.source, vacancy.external_id) == "SKIP"
+    storage = TelegramDeliveryStorage(tmp_path / "jobs.db")
+    storage.save_sent(source=vacancy.source, external_id=vacancy.external_id, chat_id="222", message_id=100)
+    result, analyzer, telegram, _ = _run_cycle(monkeypatch, tmp_path, vacancies=[vacancy], deliveries=storage)
+    cache.load()  # Exactly the identity-only resolver used by Prepare after restart.
+    assert resolve_recommendation(cache, vacancy.source, vacancy.external_id) == "CHECK_MANUALLY"
+    assert cache.get(vacancy).delivery_selection["disposition"] == "RETAIN"
+    assert cache.get(vacancy).evaluation == evaluation
+    assert result.dropped_delivered == 1 and result.sent == 0
+    assert analyzer.calls == [] and telegram.cards == []
+    assert storage.get_message_ref(source=vacancy.source, external_id=vacancy.external_id, chat_id="222")[1] == 100
+
+
 def test_direct_delivery_boundary_rejects_skip_even_if_caller_forgets_gate(tmp_path):
     item = cli_module._TargetCompanyAnalysisItem(vacancy=_vacancy(), evaluation=_evaluation(Decision.STRONG_MATCH),
         feasibility=_feasibility(), recommendation=ApplicationRecommendation("SKIP", ["explicit refusal"]), seniority=_seniority())
+    telegram = _FakeTelegram()
+    storage = TelegramDeliveryStorage(tmp_path / "jobs.db")
+    assert not cli_module._deliver_target_company_item(item, deliveries=storage, telegram_client=telegram, chat_id="222")
+    assert telegram.cards == []
+
+
+def test_direct_delivery_boundary_rejects_technical_ignore_with_stale_positive_recommendation(tmp_path):
+    item = cli_module._TargetCompanyAnalysisItem(vacancy=_vacancy(), evaluation=_evaluation(Decision.IGNORE),
+        feasibility=_feasibility(), recommendation=ApplicationRecommendation("CHECK_MANUALLY", []), seniority=_seniority())
     telegram = _FakeTelegram()
     storage = TelegramDeliveryStorage(tmp_path / "jobs.db")
     assert not cli_module._deliver_target_company_item(item, deliveries=storage, telegram_client=telegram, chat_id="222")
@@ -2430,12 +2465,14 @@ def test_wise_local_candidates_transfer_only_wording_stays_check_manually_with_w
         analyzer=analyzer,
     )
 
-    assert result.outcome_counts.eligible == 1
+    assert result.outcome_counts.eligible == 0
     assert result.outcome_counts.other_skip == 0
-    assert result.sent == 1
-    assert telegram.cards
-    card = telegram.cards[0]
-    assert any("candidate local status/authorization unknown" in w for w in card.warnings)
+    assert result.outcome_counts.retained == 1
+    assert result.sent == 0 and telegram.cards == []
+    cache = TargetCompanyAnalysisCache(tmp_path / "analysis_cache.json")
+    cache.load()
+    assert cache.get(vacancy).recommendation.label == "CHECK_MANUALLY"
+    assert cache.get(vacancy).delivery_selection["disposition"] == "RETAIN"
 
 
 def test_wise_existing_work_authorization_blocker_preserved(monkeypatch, tmp_path: Path) -> None:
@@ -2575,9 +2612,9 @@ def test_wise_transfer_wording_with_unknown_legal_right_stays_manual(monkeypatch
         analyzer=_CountingAnalyzer(_evaluation(Decision.STRONG_MATCH)),
     )
 
-    assert result.outcome_counts.eligible == 1
-    assert result.sent == 1
-    assert len(telegram.cards) == 1
+    assert result.outcome_counts.eligible == 0
+    assert result.outcome_counts.retained == 1
+    assert result.sent == 0 and telegram.cards == []
     cache = TargetCompanyAnalysisCache(tmp_path / "analysis_cache.json")
     cache.load()
     assert cache.get(vacancy).recommendation.label == "CHECK_MANUALLY"
@@ -2598,8 +2635,12 @@ def test_wise_conditional_with_remote_boost_is_manual_not_skipped(monkeypatch, t
         analyzer=_CountingAnalyzer(_evaluation(Decision.STRONG_MATCH)),
     )
 
-    assert result.sent == 1
-    assert any("local status/authorization unknown" in w for w in telegram.cards[0].warnings)
+    assert result.sent == 0 and telegram.cards == []
+    assert result.outcome_counts.retained == 1
+    cache = TargetCompanyAnalysisCache(tmp_path / "analysis_cache.json")
+    cache.load()
+    assert cache.get(vacancy).recommendation.label == "CHECK_MANUALLY"
+    assert cache.get(vacancy).delivery_selection["disposition"] == "RETAIN"
 
 
 def test_wise_conditional_wording_never_promotes_technical_ignore(monkeypatch, tmp_path: Path) -> None:
@@ -2618,22 +2659,17 @@ def test_wise_conditional_wording_never_promotes_technical_ignore(monkeypatch, t
 
 
 def test_wise_card_puts_wise_warning_and_manual_info_first(monkeypatch, tmp_path: Path) -> None:
-    vacancy = _smartrecruiters_vacancy(external_id="24", title="Backend Engineer", description=_WISE_CONDITIONAL)
+    vacancy = _smartrecruiters_vacancy(external_id="24", title="Backend Engineer", description="Java backend services.")
     evaluation = _evaluation(Decision.STRONG_MATCH).model_copy(
         update={
             "warning_signals": [{"code": f"w{i}", "evidence": f"warning {i}"} for i in range(5)],
             "info_items": [f"info {i}" for i in range(6)],
         }
     )
-    _result, _analyzer, telegram, _ = _run_cycle(
-        monkeypatch,
-        tmp_path,
-        vacancies=[],
-        smartrecruiters_vacancies=[vacancy],
-        include_smartrecruiters_company=True,
-        analyzer=_CountingAnalyzer(evaluation),
-    )
-
+    result, _analyzer, telegram, _ = _run_cycle(monkeypatch, tmp_path, vacancies=[],
+        smartrecruiters_vacancies=[vacancy], include_smartrecruiters_company=True,
+        analyzer=_CountingAnalyzer(evaluation))
+    assert result.sent == 1
     card = telegram.cards[0]
     assert card.warnings[0].startswith("Wise:")
     assert "not confirmed" in card.warnings[0]

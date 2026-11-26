@@ -6,6 +6,8 @@ Use exactly this schema:
 {
   "mandatory_skills": ["string"],
   "optional_skills": ["string"],
+  "mandatory_skill_alternatives": [["java", "golang"]],
+  "optional_skill_alternatives": [["kafka", "rabbitmq"]],
   "minimum_experience_years": "integer or null",
   "seniority": "string or null",
   "responsibilities": ["string"],
@@ -34,6 +36,9 @@ Rules:
 - Extract minimum required years only into minimum_experience_years.
 - mandatory_skills: explicit must-have technical skills only.
 - optional_skills: explicit nice-to-have technical skills only.
+- Preserve OR: "one or more of Go, Python, C++, Java" is one mandatory_skill_alternatives group, not four mandatory skills. Do not duplicate group members in flat skill lists unless independently required elsewhere.
+- Preserve preferred alternatives in optional_skill_alternatives. Plain "Java and Go required" remains two mandatory skills; never invent alternatives.
+- Group examples in the schema illustrate shape only; emit [] unless explicitly supported. Each group: 2–8 atomic skills; at most 4 groups per kind.
 - responsibilities: concrete job responsibilities, never skills.
 - employment_conditions: contract type, schedule, compensation notes, etc.
 - location_restrictions: country/city/timezone/relocation/onsite requirements.

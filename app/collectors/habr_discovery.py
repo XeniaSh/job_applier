@@ -19,6 +19,7 @@ from app.company_watch.delivery_priority import employment_priority
 from app.company_watch.domain_policy import excluded_domain_reason, load_domain_policy
 from app.company_watch.feasibility import ApplicationFeasibility, assess_application_feasibility
 from app.company_watch.seniority import SeniorityClassification, classify_seniority
+from app.company_watch.selection_policy import apply_cached_technical_evidence, select_delivery
 
 
 class HabrDiscoveryConfig(BaseModel):
@@ -146,10 +147,13 @@ class HabrDiscovery:
                 self.state.setdefault("analysis_retry_after", {})[vacancy.external_id] = self.clock() + self.config.interval_seconds
                 self._save()
                 raise
+        evaluation = apply_cached_technical_evidence(vacancy, evaluation)
         policy = habr_policy(vacancy, evaluation, self.constraints)
+        selection = select_delivery(vacancy, evaluation, policy.feasibility)
         if not cached:
             self.analysis_cache.put(self._key(vacancy), evaluation=evaluation, feasibility=policy.feasibility,
-                                    recommendation=policy.recommendation, seniority=policy.seniority)
+                                    recommendation=policy.recommendation, seniority=policy.seniority,
+                                    delivery_selection=selection.to_record())
             self.analysis_cache.save()
         return evaluation, policy
 
@@ -157,8 +161,12 @@ class HabrDiscovery:
         if self.was_sent(vacancy):
             return True
         cached = self.analysis_cache.get(self._key(vacancy))
-        return bool(cached and (not self.eligible_decision(cached.evaluation.decision.value)
-                    or habr_policy(vacancy, cached.evaluation, self.constraints).recommendation.label == "SKIP"))
+        if not cached:
+            return False
+        evaluation = apply_cached_technical_evidence(vacancy, cached.evaluation)
+        policy = habr_policy(vacancy, evaluation, self.constraints)
+        return (not self.eligible_decision(evaluation.decision.value) or policy.recommendation.label == "SKIP"
+                or select_delivery(vacancy, evaluation, policy.feasibility).disposition != "ROUTINE")
 
     def collect(self) -> list[NormalizedVacancy]:
         now = self.clock()
