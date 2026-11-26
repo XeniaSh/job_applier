@@ -17,6 +17,16 @@ conditional Habr JVM controls remain deliverable. See evidence limits in the P0
 report. Offline regressions pass; production installation/outcome verification
 is pending. No activation, reanalysis, cache reset or historical resend.
 
+Final RETAIN acceptance corrections are locally complete: known changed-description
+hashes re-enter bounded analysis; failure keeps the old snapshot retryable;
+unchanged hashes reuse cached analysis. Delivery identities and explicit
+Applied/Skipped decisions survive reconsideration. Habr persists refreshed policy
+from both cache paths, with no-op writes avoided. Source-verified geographic/work
+authorization requirements are distinguished from unverified extraction flags;
+the latter stay manual and do not override protected CIS/NZ delivery. See the
+RETAIN corrections addendum in the P0 report. Selection installation/review is
+still pending; the independently approved consistency fix is already on main.
+
 This plan compares `PRODUCT_SPEC.md` with the implementation. Historical task
 entries retain their original scope; current status was reconciled against
 code, recent commits and the NZ audit on 2026-10-27. See `PROGRESS.md` for exact

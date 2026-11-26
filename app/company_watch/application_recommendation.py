@@ -94,6 +94,7 @@ def recommend_application(
         or feasibility_label == "UNLIKELY"
         or (visa == "no" and remote_type != "worldwide")
         or (feasibility is not None and has_location_limits(feasibility.location_restrictions))
+        or (feasibility is not None and feasibility.unverified_restriction_flags)
     ):
         return ApplicationRecommendation(
             label=RECOMMENDATION_CHECK_MANUALLY,

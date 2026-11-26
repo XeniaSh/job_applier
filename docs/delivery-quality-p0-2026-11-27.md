@@ -1,5 +1,74 @@
 # P0 delivery quality and recommendation consistency — 2026-11-27
 
+## Final RETAIN acceptance corrections
+
+The three bounded acceptance corrections supersede the lifecycle/evidence limits
+of the earlier implementation below. No additional audit, mass replay, LLM call,
+production write, Telegram send or source integration was performed.
+
+- **Changed descriptions:** the generic pipeline compares a valid saved SHA-256
+  description hash. A different hash follows ordinary bounded analysis; an equal
+  hash reuses the cached evaluation. Legacy seen entries without reliable hash
+  evidence remain untouched. Failed analysis does not advance the saved snapshot,
+  so the change is retryable. A failed send reuses the successful new analysis.
+  Any existing delivery identity blocks resend, including Prepared/Applied/
+  Skipped states; explicit Applied/Skipped history also blocks sending without
+  a delivery row. New evidence can release a previously unsent RETAIN vacancy.
+- **Habr persistence:** cached `analyze` and `_resolved` policy calculations both
+  refresh the existing analysis cache when derived policy changes. Original
+  technical evaluations stay preserved; unchanged refreshes do not rewrite the
+  file. Existing pool/freshness/delivery checks and analysis bounds remain.
+  The runtime delivery lookup recognizes any previous card and explicit
+  Applied/Skipped history, so terminal jobs do not re-enter the pending batch.
+- **Restriction evidence:** current feasibility records whether geographic and
+  work-authorization restrictions are verified from explicit source wording,
+  separately from unverified cached extraction flags. Plain country addresses do
+  not prove an existing-rights requirement. Export-licensing country lists do not
+  establish hiring restrictions or personal ineligibility. Verified English/
+  Russian restrictions remain effective, including local-only Wise transfer
+  conditions. Unverified flags keep CHECK_MANUALLY, but cannot veto protected
+  CIS/Russian-speaking/Habr or NZ routes by themselves. A verified
+  local-only restriction also remains RETAIN for NZ unless a supported alternative
+  route is evidenced. A plain NZ location is not such a restriction. Non-priority routes
+  without positive employment evidence remain RETAIN/UNKNOWN, with an explicitly
+  unverified explanation. A genuine unrestricted worldwide route is preserved
+  alongside an export-licensing notice. None of these fields proves personal
+  citizenship, residence, authorization or visa eligibility.
+
+Provenance defaults are backward compatible. Target/Habr caches round-trip the
+new booleans; generic analysis snapshots carry the provenance summary. Target
+diagnostics expose it; active delivery rendering labels unverified restriction
+warnings. Old Telegram cards and original technical evaluations are not rewritten.
+
+For Elastic 8259062's existing evidence, CHECK_MANUALLY/RETAIN remains appropriate
+for the unconfirmed non-priority Spain employment route; its cached authorization
+flag must not be treated as an explicit verified requirement. The earlier
+40-case ledger remains the **earlier scenario**, not a newly repeated replay or
+a claim that all of its restriction flags were source-verified.
+
+Focused verification uses synthetic fixtures and isolated SQLite, covering
+changed/unchanged hashes, sponsorship release, both failure retries, all prior
+delivery states and explicit user decisions, both Habr refresh paths/no-op saves,
+cache restart, CIS/NZ protection, actual restriction wording and provenance-aware
+display. No full regression-suite run was performed. The previous lack of a
+dedicated RETAIN inbox/status is unchanged and is outside these bounded fixes.
+Recognition remains conservative and finite; unusual clauses can still need
+manual confirmation. Existing technical IGNORE/domain/seniority protections are
+not automatically overturned.
+
+Verification: 139 focused tests pass (29 new lifecycle/evidence cases plus the
+directly affected pipeline, Habr, feasibility, cache, selection, rendering and
+Wise/Elastic integration regressions). Ruff and diff checks pass.
+
+Independent consistency commit `55d1c59` is already applied to main as
+`7321e8bc4fca11c5149f9790ea70e2669ff146ae`. Remaining order: `78e431c`,
+`a7969f2`, then the focused RETAIN lifecycle/evidence correction commit containing
+this addendum. No cache reset or bulk reanalysis flag is required.
+Main compatibility was checked in an isolated archive of that main plus both
+pending commits and this correction: all 25 affected files match the worktree;
+31 focused lifecycle/evidence and Wise integration cases pass there. No refs or
+main working-tree files were modified.
+
 ## Scope and evidence
 
 Production `data/jobs.db` was opened with SQLite `mode=ro`, `query_only=ON` and a

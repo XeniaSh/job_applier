@@ -9,7 +9,6 @@ from app.models import Decision
 from app.requirement_evidence import cached_scope, language_clauses, ordinary_benefit
 from app.resume_policy import ResumePolicyInput, decide_resume_variant
 from app.skills_profile_loader import SkillsProfileLoadError, load_candidate_skills
-from app.company_watch.feasibility import has_location_limits
 
 
 @dataclass(frozen=True)
@@ -67,9 +66,7 @@ def apply_cached_technical_evidence(vacancy, evaluation, *, profile=None):
 
 def select_delivery(vacancy, evaluation, feasibility, *, company=None, recommendation=None) -> DeliverySelection:
     text = vacancy.description
-    us_remote_location = bool(re.search(r"\bremote\s*[-–,:()]\s*(?:united states|us|usa)\b", vacancy.location or "", re.I))
-    restricted = (us_remote_location or feasibility.remote_type == "country_limited" or feasibility.work_authorization_requirement == "required"
-                  or has_location_limits(feasibility.location_restrictions))
+    restricted = feasibility.geographic_restriction_verified or feasibility.work_authorization_verified
     # Positive vacancy-side evidence only. Generic remote, office address and a
     # bare sponsorship question do not establish an alternative hiring route.
     visa_route = (feasibility.visa_sponsorship == "yes" and feasibility.work_authorization_requirement != "required"
@@ -95,10 +92,8 @@ def select_delivery(vacancy, evaluation, feasibility, *, company=None, recommend
         return DeliverySelection("RETAIN", "MATCH", evidence, "Sponsorship explicitly unavailable; no evidenced alternative employment route")
     nz = decide_resume_variant(ResumePolicyInput(location=vacancy.location)).is_nz
     if restricted:
-        # NZ unknown sponsorship is protected; explicit existing-rights demands
-        # remain a separate unresolved barrier, never an inferred personal denial.
-        if not (nz and feasibility.work_authorization_requirement != "required"):
-            return DeliverySelection("RETAIN", "MATCH", "RESTRICTED", "Country/local-rights restriction without an evidenced alternative route")
+        # Priority protects missing evidence, not a verified source restriction.
+        return DeliverySelection("RETAIN", "MATCH", "RESTRICTED", "Country/local-rights restriction without an evidenced alternative route")
     russian_cis = company is not None and (
         company.russian_speaking_signal is True or company.cis_employer
         or company.language.casefold() in {"russian", "english_russian_signal"})
@@ -109,4 +104,6 @@ def select_delivery(vacancy, evaluation, feasibility, *, company=None, recommend
     location = (vacancy.location or "").strip().casefold()
     if priority or location in {"", "remote", "unknown", "not specified"}:
         return DeliverySelection("ROUTINE", "MATCH", "UNKNOWN", "Priority/unspecified route: CHECK_MANUALLY, never confirmed eligibility")
+    if feasibility.unverified_restriction_flags:
+        return DeliverySelection("RETAIN", "MATCH", "UNKNOWN", "Unverified cached restrictions; non-priority employment route needs confirmation")
     return DeliverySelection("RETAIN", "MATCH", "UNKNOWN", "Non-priority location with unresolved sponsorship/relocation/contract route")

@@ -434,7 +434,10 @@ def _build_runtime_collectors(
             if deliveries is None:
                 raise ValueError("Habr requires shared delivery history")
             habr = HabrDiscovery(load_habr_config(settings.habr_discovery_config_path),
-                was_sent=lambda vacancy: deliveries.was_sent("habr", vacancy.external_id, _telegram_destination_chat_id(settings)),
+                was_sent=lambda vacancy: (
+                    deliveries.get_message_ref(source="habr", external_id=vacancy.external_id,
+                        chat_id=_telegram_destination_chat_id(settings)) is not None
+                    or deliveries.get_history_status("habr", vacancy.external_id) in {STATUS_APPLIED, STATUS_SKIPPED}),
                 eligible_decision=lambda decision: _meets_telegram_min_match(decision, settings.telegram.job_feed.min_match),
                 log=_component_log("habr"))
             runtime_collectors.append(RuntimeCollector(name="habr", collect_fn=habr.collect, habr_discovery=habr))
@@ -1262,7 +1265,11 @@ def _current_target_company_policy(
                 language_requirements=assessment.language_requirements,
                 alternative_remote_route=assessment.alternative_remote_route,
             )
-            assessment = dataclass_replace(corrected, location_restrictions=assessment.location_restrictions)
+            assessment = dataclass_replace(corrected, location_restrictions=assessment.location_restrictions,
+                remote_type=assessment.remote_type, work_authorization_requirement=assessment.work_authorization_requirement,
+                geographic_restriction_verified=assessment.geographic_restriction_verified,
+                work_authorization_verified=assessment.work_authorization_verified,
+                unverified_restriction_flags=assessment.unverified_restriction_flags)
     target_company = companies_by_name.get((vacancy.company or "").casefold())
     seniority_result = classify_seniority(vacancy.title)
     recommendation_result = recommend_application(
@@ -2024,7 +2031,7 @@ def _deliver_target_company_item(
                 "recommendation_reasons": item.recommendation.reasons,
                 "delivery_selection": item.delivery_selection.to_record() if item.delivery_selection else None,
                 "description_hash": vacancy_description_hash(vacancy)}, ensure_ascii=False))
-    warnings, info_items = card_display_sections(evaluation)
+    warnings, info_items = card_display_sections(evaluation, feasibility=item.feasibility)
     if is_wise_smartrecruiters_source(vacancy.source):
         # Prepended: the formatter keeps only the first 3 warnings / 5 infos.
         wise_correction = detect_wise_sponsorship_correction(vacancy.to_analysis_text())
@@ -2246,6 +2253,9 @@ def _target_company_analysis_payload(item: _TargetCompanyAnalysisItem) -> dict[s
         "language_requirements": item.feasibility.language_requirements if item.feasibility else [],
         "location_restrictions": item.feasibility.location_restrictions if item.feasibility else [],
         "feasibility_warnings": item.feasibility.warnings if item.feasibility else [],
+        "geographic_restriction_verified": item.feasibility.geographic_restriction_verified if item.feasibility else False,
+        "work_authorization_verified": item.feasibility.work_authorization_verified if item.feasibility else False,
+        "unverified_restriction_flags": item.feasibility.unverified_restriction_flags if item.feasibility else False,
         "application_recommendation": item.recommendation.label if item.recommendation else None,
         "recommendation_reasons": item.recommendation.reasons if item.recommendation else [],
         "delivery_selection": item.delivery_selection.to_record() if item.delivery_selection else None,
@@ -3823,13 +3833,18 @@ def _analyze_pipeline_items(
 
         if item.already_seen and skip_seen and item.habr_discovery is None:
             previous = analysis_lookup(item.storage_source, item.storage_external_id) if analysis_lookup else None
+            changed_description = False
             try:
                 saved = json.loads(previous.get("vacancy_json") or "{}") if previous else {}
-                if saved.get("description_hash") == vacancy_description_hash(vacancy) and previous.get("evaluation_json"):
+                old_hash = saved.get("description_hash")
+                current_hash = vacancy_description_hash(vacancy)
+                changed_description = (isinstance(old_hash, str) and re.fullmatch(r"[a-f0-9]{64}", old_hash) is not None
+                                       and old_hash != current_hash)
+                if old_hash == current_hash and previous.get("evaluation_json"):
                     item.cached_evaluation = VacancyEvaluation.model_validate_json(previous["evaluation_json"])
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, AttributeError):
                 pass
-            if item.cached_evaluation is None:
+            if item.cached_evaluation is None and not changed_description:
                 item.preanalysis_outcome = "already_seen"
                 continue
 
@@ -3899,6 +3914,7 @@ def _analyze_pipeline_items(
         item.delivery_selection = select_delivery(vacancy, evaluation, assessment,
             company=companies.get((vacancy.company or "").casefold()),
             recommendation=item.habr_policy.recommendation if item.habr_policy else None)
+        item.feasibility = assessment
         if mark_seen and item.habr_discovery is None:
             seen_jobs.mark_seen(item.storage_source or vacancy.source, item.storage_external_id or vacancy.external_id)
         item.telegram_eligible = _meets_telegram_min_match(
@@ -4019,6 +4035,11 @@ def _deliver_pipeline_items(
                         "analysis_text": item.vacancy.to_analysis_text(),
                         "description_hash": vacancy_description_hash(item.vacancy),
                         "delivery_selection": item.delivery_selection.to_record() if item.delivery_selection else None,
+                        "restriction_evidence": {
+                            "geographic_restriction_verified": item.feasibility.geographic_restriction_verified,
+                            "work_authorization_verified": item.feasibility.work_authorization_verified,
+                            "unverified_restriction_flags": item.feasibility.unverified_restriction_flags,
+                        } if item.feasibility else None,
                     },
                     ensure_ascii=False,
                 ),
@@ -4029,11 +4050,16 @@ def _deliver_pipeline_items(
             continue
         delivery_source = item.storage_source or item.source
         delivery_external_id = item.storage_external_id or item.vacancy.external_id
-        already_delivered = deliveries.was_sent(delivery_source, delivery_external_id, chat_id)
+        history_status = getattr(deliveries, "get_history_status", None)
+        if callable(history_status) and history_status(delivery_source, delivery_external_id) in {"APPLIED", "SKIPPED"}:
+            continue  # A changed description never reverses an explicit user decision.
+        message_lookup = getattr(deliveries, "get_message_ref", None)
+        already_delivered = (message_lookup(source=delivery_source, external_id=delivery_external_id, chat_id=chat_id) is not None
+                             if callable(message_lookup) else deliveries.was_sent(delivery_source, delivery_external_id, chat_id))
         if already_delivered:
             item.telegram_already_delivered = True
             continue
-        warnings, info_items = card_display_sections(item.analysis_result)
+        warnings, info_items = card_display_sections(item.analysis_result, feasibility=item.feasibility)
         card = TelegramVacancyCard(
             source=map_source_to_code(item.source),
             external_id=item.vacancy.external_id,
@@ -6474,6 +6500,7 @@ class PipelineItem:
     habr_policy: HabrPolicy | None = None
     delivery_selection: DeliverySelection | None = None
     cached_evaluation: VacancyEvaluation | None = None
+    feasibility: ApplicationFeasibility | None = None
 
     @property
     def title(self) -> str:

@@ -125,6 +125,9 @@ class TargetCompanyAnalysisCache:
             "location_restrictions": list(feasibility.location_restrictions),
             "feasibility_warnings": list(feasibility.warnings),
             "alternative_remote_route": feasibility.alternative_remote_route,
+            "geographic_restriction_verified": feasibility.geographic_restriction_verified,
+            "work_authorization_verified": feasibility.work_authorization_verified,
+            "unverified_restriction_flags": feasibility.unverified_restriction_flags,
             "application_recommendation": recommendation.label,
             "recommendation_reasons": list(recommendation.reasons),
             "seniority": seniority.label,
@@ -247,6 +250,9 @@ def _record_from_entry(entry: dict[str, object]) -> CachedTargetCompanyAnalysis 
             location_restrictions=_string_list(entry.get("location_restrictions")),
             warnings=_string_list(entry.get("feasibility_warnings")),
             alternative_remote_route=entry.get("alternative_remote_route") is True,
+            geographic_restriction_verified=entry.get("geographic_restriction_verified") is True,
+            work_authorization_verified=entry.get("work_authorization_verified") is True,
+            unverified_restriction_flags=entry.get("unverified_restriction_flags") is True,
         )
         recommendation = ApplicationRecommendation(
             label=str(entry.get("application_recommendation") or "CHECK_MANUALLY"),

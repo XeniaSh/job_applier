@@ -97,6 +97,8 @@ _GEOGRAPHIC_RESTRICTIONS = re.compile(
     r"\b(?:allowed|eligible|excluded|supported) countries\b|"
     r"\b(?:residents|local candidates) only\b|"
     r"\bonly considering local candidates\b|"
+    r"\bonly (?:consider(?:ing)?|hir(?:e|ing)|accept(?:ing)?) (?:us|united states)[ -]based (?:applicants?|candidates?)\b|"
+    r"\b(?:us|united states)[ -]based (?:applicants?|candidates?) only\b|"
     r"\b(?:except|excluding) (?:the )?(?:us|usa|uk|eu|russia|belarus)\b|"
     r"\b(?:not (?:(?:offer |support )(?:a )?|a )?(?:worldwide|globally remote|work[- ]from[- ]anywhere)|cannot work from anywhere)\b|"
     r"(?:удал[её]н\w* (?:работа )?только (?:из|в|по)|"
@@ -104,6 +106,38 @@ _GEOGRAPHIC_RESTRICTIONS = re.compile(
     r"(?:необходимо|нужно|обязательно) прожива\w*|кроме (?:рф|россии|рб|беларуси))",
     re.IGNORECASE,
 )
+
+_RUSSIAN_GEOGRAPHIC_RESTRICTIONS = re.compile(
+    r"(?:строго|только|проживание|нахождение|работа|работать|удал[её]нно,?)\s+вне (?:РФ|РБ|России|Беларуси)\b|"
+    r"(?:только|исключительно) (?:из|в|на территории) (?:РФ|РБ|России|Беларуси|Казахстана|Узбекистана)\b|"
+    r"(?:требуется|необходимо|обязательно|только) (?:гражданство|граждане|резидентство|резиденты) (?:РФ|РБ|России|Беларуси)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_WORK_AUTH = re.compile(
+    r"\b(?:must|need to|required to)\b.{0,40}\b(?:authori[sz](?:ed|ation)|right|eligible).{0,20}\bwork\b|"
+    r"\bwork authori[sz]ation (?:is )?required\b|\b(?:citizens|permanent residents?) only\b|"
+    r"\b(?:existing |valid |current )?work permit (?:is )?required\b|"
+    r"\b(?:require|must have|need) (?:an? |the |existing |valid |current )*(?:work permit|work authori[sz]ation|right to work)\b|"
+    r"(?:требуется|необходимо|обязательно).{0,35}(?:разрешени\w*|прав\w*) на работу",
+    re.IGNORECASE,
+)
+
+
+def _verified_restrictions(text: str, location: str) -> tuple[list[str], bool]:
+    """Source wording, not copied extraction flags or an employer's address."""
+    geography = []
+    for pattern in (_GEOGRAPHIC_RESTRICTIONS, _RUSSIAN_GEOGRAPHIC_RESTRICTIONS):
+        for match in pattern.finditer(text):
+            # Export licensing lists are not hiring/residence requirements.
+            context = text[max(0, match.start() - 120):match.end() + 120]
+            if match.group().lower().endswith("countries") and re.search(r"export.control|sanction|licens", context, re.I):
+                continue
+            geography.append(re.split(r"[.;\n]", text[match.start():], maxsplit=1)[0][:240].strip())
+    if re.search(r"\bremote\s*[-–,:()]\s*(?:united states|us|usa)\b", location, re.I):
+        geography.append(location)
+    authorization = any(not re.search(r"\b(?:no|not|without)\s*$", text[max(0, m.start() - 12):m.start()], re.I)
+                        for m in _EXPLICIT_WORK_AUTH.finditer(text))
+    return list(dict.fromkeys(geography)), authorization
 
 
 @dataclass(frozen=True)
@@ -117,6 +151,9 @@ class ApplicationFeasibility:
     location_restrictions: list[str]
     warnings: list[str]
     alternative_remote_route: bool = False
+    geographic_restriction_verified: bool = False
+    work_authorization_verified: bool = False
+    unverified_restriction_flags: bool = False
 
 
 def assess_application_feasibility(
@@ -131,12 +168,15 @@ def assess_application_feasibility(
     location_restrictions: list[str] | None = None,
     alternative_remote_route: bool | None = None,
 ) -> ApplicationFeasibility:
+    restrictions, verified_auth = _verified_restrictions(vacancy_text, location or "")
+    unverified = ((_normalize_work_auth(work_authorization_requirement) == "required" and not verified_auth)
+                  or (_normalize_remote(remote_type) == "country_limited" and not restrictions)
+                  or (has_location_limits(location_restrictions or []) and not restrictions))
     combined = " ".join(
         part
         for part in (
             vacancy_text,
             location or "",
-            " ".join(location_restrictions or []),
         )
         if part
     ).lower()
@@ -146,13 +186,15 @@ def assess_application_feasibility(
         relocation_support,
         _scan_ternary(combined, _RELOCATION_YES_MARKERS, ()),
     )
-    remote = _merge_remote(remote_type, combined)
-    work_auth = _merge_work_auth(work_authorization_requirement, combined)
+    remote = _merge_remote("unknown" if _normalize_remote(remote_type) == "country_limited" and not restrictions
+                           else remote_type, combined, geographically_restricted=bool(restrictions))
+    work_auth = "required" if verified_auth else "unknown"
     languages = [item for item in (language_requirements or []) if item.strip()]
-    restrictions = [item for item in (location_restrictions or []) if item.strip()]
     if alternative_remote_route is None:
         alternative_remote_route = (
-            _normalize_remote(remote_type) in {"worldwide", "country_limited"}
+            remote == "worldwide"
+            or (bool(restrictions) and _normalize_remote(remote_type) == "country_limited"
+                and bool(re.search(r"\bremote\b|удал[её]н", combined)))
             or bool(re.search(r"\bremote (?:worldwide|contractors?|work|role|within|only|from)\b|"
                               r"\bwork (?:remotely|from anywhere)\b|удал[её]н\w* работ", combined))
         )
@@ -167,6 +209,10 @@ def assess_application_feasibility(
         location_limited=has_location_limits(restrictions),
         alternative_remote_route=alternative_remote_route,
     )
+    if unverified:
+        warnings.append("Cached/extracted restriction flags are unverified; confirm posting/employment eligibility")
+        if label == FEASIBILITY_LIKELY:
+            label = FEASIBILITY_UNCLEAR
     return ApplicationFeasibility(
         label=label,
         visa_sponsorship=visa,
@@ -177,6 +223,9 @@ def assess_application_feasibility(
         location_restrictions=restrictions,
         warnings=warnings,
         alternative_remote_route=alternative_remote_route,
+        geographic_restriction_verified=bool(restrictions),
+        work_authorization_verified=verified_auth,
+        unverified_restriction_flags=bool(unverified),
     )
 
 
@@ -305,9 +354,10 @@ def _merge_ternary(extracted: str, scanned: str) -> str:
     return "unknown"
 
 
-def _merge_remote(extracted: str, text: str) -> str:
+def _merge_remote(extracted: str, text: str, *, geographically_restricted: bool | None = None) -> str:
     extracted_norm = _normalize_remote(extracted)
-    if _GEOGRAPHIC_RESTRICTIONS.search(text):
+    restricted = geographically_restricted if geographically_restricted is not None else bool(_GEOGRAPHIC_RESTRICTIONS.search(text))
+    if restricted:
         return "country_limited"
     if extracted_norm in {"country_limited", "hybrid", "onsite"}:
         return extracted_norm

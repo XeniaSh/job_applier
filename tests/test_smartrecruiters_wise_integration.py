@@ -518,7 +518,11 @@ def test_first_cycle_counts_labels_and_wise_only_allowlist(world: _World, tmp_pa
     work_rights = cache.get_by_identity(WISE_SOURCE, _WORK_RIGHTS.posting_id)
     assert work_rights is not None
     assert work_rights.feasibility.work_authorization_requirement == "required"
-    assert work_rights.feasibility.location_restrictions == [f"{CONDITIONAL_TEXT} {RESTRICTION_TEXT}"]
+    assert work_rights.feasibility.geographic_restriction_verified
+    assert work_rights.feasibility.work_authorization_verified
+    assert work_rights.feasibility.location_restrictions == [
+        "only considering local candidates as relocation support is not provided"]
+    assert work_rights.evaluation.location_restrictions == [f"{CONDITIONAL_TEXT} {RESTRICTION_TEXT}"]
 
     # The unknown-rights cases are retained without cards, not called ineligible.
     # Every delivered card has exactly the opt-in application Prepare action.
