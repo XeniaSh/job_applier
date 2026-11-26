@@ -452,6 +452,19 @@ def test_skip_callback_is_blocked(tmp_path: Path) -> None:
     assert client.texts[0]["text"] == BLOCKED_SKIP
 
 
+def test_changed_skip_card_loses_prepare_button_without_duplicate_vacancy(tmp_path: Path) -> None:
+    class Client(_FakeClient):
+        def edit_message_reply_markup(self, **kwargs):
+            self.edits.append(kwargs)
+    client, autofill, _, _ = _process(tmp_path=tmp_path, recommendation=RECOMMENDATION_SKIP, client=Client())
+    assert autofill.calls == []
+    assert client.texts[0]["text"] == BLOCKED_SKIP
+    assert len(client.edits) == 1
+    callbacks = [button.callback_data for row in client.edits[0]["buttons"] for button in row if button.callback_data]
+    assert not any(value.startswith(("prepapp:", "prepare:")) for value in callbacks)
+    assert len(client.texts) == 1  # blocked outcome only, never another vacancy card
+
+
 def test_unknown_recommendation_fails_closed(tmp_path: Path) -> None:
     empty = TargetCompanyAnalysisCache(tmp_path / "empty.json")
     empty.load()

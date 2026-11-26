@@ -25,9 +25,11 @@ from app.collectors.hh_client import HHClient
 from app.collectors.hh_collector import DEFAULT_HH_QUERIES, HHCollector, HHCollectReport
 from app.collectors.greenhouse_collector import GreenhouseCollectionError, GreenhouseCollector
 from app.collectors.habr_discovery import HabrDiscovery, HabrPolicy, load_habr_config
+from app.application.prepare_application import BLOCKED_SKIP
 from app.company_watch.analysis_cache import (
     DEFAULT_TARGET_COMPANY_ANALYSIS_CACHE_PATH,
     TargetCompanyAnalysisCache,
+    vacancy_description_hash,
 )
 from app.company_watch.application_recommendation import (
     RECOMMENDATION_APPLY_NOW,
@@ -1190,10 +1192,14 @@ def _analyze_target_company_vacancy(
     if read_cache and analysis_cache is not None:
         cached = analysis_cache.get(vacancy)
         if cached is not None:
-            return _current_target_company_policy(
+            current = _current_target_company_policy(
                 vacancy, evaluation=cached.evaluation, constraints=constraints,
                 companies_by_name=companies_by_name, from_cache=True,
             )
+            if write_cache and analysis_cache.refresh_policy(vacancy, feasibility=current.feasibility,
+                    recommendation=current.recommendation, seniority=current.seniority):
+                analysis_cache.save()
+            return current
 
     try:
         evaluation = get_analyzer().analyze(
@@ -1777,11 +1783,20 @@ def _run_target_companies_cycle(
     dropped_cached_skip = 0
     dropped_unsupported_form = 0
     dropped_domain_policy = 0
+    policy_cache_changed = False
     for vacancy in watched_vacancies:
         if excluded_domain_reason(company=vacancy.company, source=vacancy.source,
                                   text=vacancy.description or "", policy=domain_policy):
             dropped_domain_policy += 1
             continue
+        # Delivered cards keep their identity/history, but their Prepare lookup
+        # must see the same current policy as rediscovery. No LLM or resend.
+        cached = analysis_cache.get(vacancy)
+        if cached is not None:
+            current = _current_target_company_policy(vacancy, evaluation=cached.evaluation,
+                constraints=constraints, companies_by_name=companies_by_name, from_cache=True)
+            policy_cache_changed |= analysis_cache.refresh_policy(vacancy, feasibility=current.feasibility,
+                recommendation=current.recommendation, seniority=current.seniority)
         if _target_company_already_delivered(
             deliveries,
             source=vacancy.source,
@@ -1800,6 +1815,9 @@ def _run_target_companies_cycle(
             continue
         candidates.append(vacancy)
         provider_funnels[_target_company_form_provider(vacancy.source)].post_gate_candidates += 1
+
+    if policy_cache_changed:
+        analysis_cache.save()  # persisted before any card/active Prepare control is sent
 
     selection_order = _normalize_analyze_selection_order(
         None,
@@ -1956,7 +1974,10 @@ def _deliver_target_company_item(
 ) -> bool:
     vacancy = item.vacancy
     evaluation = item.evaluation
-    if evaluation is None:
+    if evaluation is None or not _should_send_target_company_item(item):
+        return False
+    if _target_company_already_delivered(deliveries, source=vacancy.source,
+                                        external_id=vacancy.external_id, chat_id=chat_id):
         return False
     deliveries.upsert_application_history(
         source=vacancy.source,
@@ -1969,6 +1990,15 @@ def _deliver_target_company_item(
         decision_reason=evaluation.decision_reason,
         recommended_resume=evaluation.recommended_resume.value,
     )
+    save_snapshot = getattr(deliveries, "save_prepare_cache", None)
+    if callable(save_snapshot):
+        save_snapshot(source=vacancy.source, external_id=vacancy.external_id,
+            evaluation_json=evaluation.model_dump_json(), analysis_text=vacancy.to_analysis_text(),
+            title=vacancy.title, company=vacancy.company, location=vacancy.location, url=vacancy.url,
+            content_completeness=vacancy.content_completeness or "FULL",
+            vacancy_json=json.dumps({"application_recommendation": item.recommendation.label,
+                "recommendation_reasons": item.recommendation.reasons,
+                "description_hash": vacancy_description_hash(vacancy)}, ensure_ascii=False))
     warnings, info_items = card_display_sections(evaluation)
     if is_wise_smartrecruiters_source(vacancy.source):
         # Prepended: the formatter keeps only the first 3 warnings / 5 infos.
@@ -4879,6 +4909,15 @@ def _dispatch_target_company_application_prepare(
                 recommendation_lookup=cache,
                 keep_open=True,
             )
+            if (outcome.prepare_result is not None and outcome.prepare_result.blocked_reason == BLOCKED_SKIP
+                    and vacancy_url and message_id > 0):
+                edit = getattr(client, "edit_message_reply_markup", None)
+                if callable(edit):
+                    try:
+                        _send_with_bounded_retry(lambda: edit(chat_id=chat_id, message_id=message_id,
+                            buttons=build_action_buttons(source, external_id, vacancy_url, allow_prepare=False)))
+                    except Exception as exc:  # gate outcome survives a best-effort UI failure
+                        logger.warning("Blocked Prepare control update failed: %s", type(exc).__name__)
             send_outcome(outcome.text)
         except Exception as exc:  # noqa: BLE001
             logger.exception(

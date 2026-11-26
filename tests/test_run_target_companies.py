@@ -402,7 +402,7 @@ def test_supported_route_wins_selection_across_providers_without_new_quota(monke
     assert len(analyzer.calls) == 1
 
 
-def test_cached_policy_is_refreshed_without_llm_or_disk_reset(monkeypatch, tmp_path):
+def test_cached_policy_is_persisted_for_prepare_without_llm_or_cache_reset(monkeypatch, tmp_path):
     geo = _vacancy(external_id="geo", description="Work from anywhere. Must be based in the US.")
     senior = _vacancy(external_id="senior-i", title="Senior Software Engineer I")
     junior = _vacancy(external_id="junior-i", title="Software Engineer I")
@@ -414,7 +414,7 @@ def test_cached_policy_is_refreshed_without_llm_or_disk_reset(monkeypatch, tmp_p
                   seniority=SeniorityClassification(label="JUNIOR", reasons=["old Engineer I rule"]))
     cache.save()
     before = cache.path.read_bytes()
-    result, analyzer, telegram, _ = _run_cycle(monkeypatch, tmp_path, vacancies=[geo, senior, junior])
+    result, analyzer, telegram, storage = _run_cycle(monkeypatch, tmp_path, vacancies=[geo, senior, junior])
     assert result.dropped_cached_skip == 1
     assert result.cache_hits == 2
     assert result.cache_misses == 0
@@ -422,7 +422,19 @@ def test_cached_policy_is_refreshed_without_llm_or_disk_reset(monkeypatch, tmp_p
     assert {card.external_id for card in telegram.cards} == {"geo", "senior-i"}
     assert all(card.employment_route == "Manual confirmation required" for card in telegram.cards)
     assert all(card.match_percentage == evaluation.match_percentage for card in telegram.cards)
-    assert cache.path.read_bytes() == before
+    assert cache.path.read_bytes() != before
+    reloaded = TargetCompanyAnalysisCache(cache.path)
+    reloaded.load()
+    assert reloaded.get_by_identity(geo.source, geo.external_id).recommendation.label == "CHECK_MANUALLY"
+    assert reloaded.get_by_identity(senior.source, senior.external_id).recommendation.label == "CHECK_MANUALLY"
+    assert reloaded.get_by_identity(junior.source, junior.external_id).recommendation.label == "SKIP"
+    assert all(reloaded.get(v).evaluation == evaluation for v in (geo, senior, junior))
+    import json
+    for v in (geo, senior):
+        snapshot = storage.get_prepare_cache(v.source, v.external_id)
+        assert json.loads(snapshot["vacancy_json"])["application_recommendation"] == "CHECK_MANUALLY"
+        assert snapshot["analysis_text"] == v.to_analysis_text()
+    assert storage.get_prepare_cache(junior.source, junior.external_id) is None
 
 
 def test_priority_happens_before_existing_per_company_cap():
@@ -433,6 +445,31 @@ def test_priority_happens_before_existing_per_company_cap():
         [unknown, supported], analyze_limit=1, analyze_limit_per_company=1, priority_key=employment_priority,
     )
     assert selected == [supported]
+
+
+def test_delivered_policy_change_refreshes_prepare_snapshot_without_redelivery(monkeypatch, tmp_path):
+    vacancy = _vacancy(title="Senior Java Engineer", description="Java backend. No visa sponsorship.")
+    cache = TargetCompanyAnalysisCache(tmp_path / "analysis_cache.json")
+    cache.put(vacancy, evaluation=_evaluation(Decision.STRONG_MATCH), feasibility=_feasibility(),
+              recommendation=ApplicationRecommendation("APPLY_NOW", []), seniority=_seniority())
+    cache.save()
+    deliveries = TelegramDeliveryStorage(tmp_path / "jobs.db")
+    deliveries.save_sent(source=vacancy.source, external_id=vacancy.external_id, chat_id="222", message_id=42)
+    result, analyzer, telegram, _ = _run_cycle(monkeypatch, tmp_path, vacancies=[vacancy], deliveries=deliveries)
+    assert result.dropped_delivered == 1 and result.sent == 0
+    assert analyzer.calls == [] and telegram.cards == []
+    cache.load()
+    assert cache.get_by_identity(vacancy.source, vacancy.external_id).recommendation.label == "SKIP"
+    assert deliveries.get_message_ref(source=vacancy.source, external_id=vacancy.external_id, chat_id="222")[1] == 42
+
+
+def test_direct_delivery_boundary_rejects_skip_even_if_caller_forgets_gate(tmp_path):
+    item = cli_module._TargetCompanyAnalysisItem(vacancy=_vacancy(), evaluation=_evaluation(Decision.STRONG_MATCH),
+        feasibility=_feasibility(), recommendation=ApplicationRecommendation("SKIP", ["explicit refusal"]), seniority=_seniority())
+    telegram = _FakeTelegram()
+    storage = TelegramDeliveryStorage(tmp_path / "jobs.db")
+    assert not cli_module._deliver_target_company_item(item, deliveries=storage, telegram_client=telegram, chat_id="222")
+    assert telegram.cards == []
 
 
 class _FakeTelegram:

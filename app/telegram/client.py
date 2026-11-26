@@ -387,13 +387,13 @@ class TelegramClient:
         )
 
 
-def build_action_buttons(source: str, external_id: str, url: str) -> list[list[TelegramInlineButton]]:
+def build_action_buttons(source: str, external_id: str, url: str, *, allow_prepare: bool = True) -> list[list[TelegramInlineButton]]:
     validated_url = validate_vacancy_url(url)
     compact_source = map_source_to_code(source)
     skip_data = _callback_data("skip", compact_source, external_id)
     applied_data = _callback_data("applied", compact_source, external_id)
     rows: list[list[TelegramInlineButton]] = []
-    if source_supports_application_prepare(source) and (
+    if allow_prepare and source_supports_application_prepare(source) and (
         not _canonical_source(source).startswith(_TARGET_COMPANY_SMARTRECRUITERS_SOURCE_PREFIX)
         or supports_prepare_vacancy(_canonical_source(source), external_id, validated_url)
     ):
@@ -401,7 +401,7 @@ def build_action_buttons(source: str, external_id: str, url: str) -> list[list[T
         rows.append(
             [TelegramInlineButton(text=APPLICATION_PREPARE_BUTTON_TEXT, callback_data=prepare_data)]
         )
-    elif source_supports_prepare(source):
+    elif allow_prepare and source_supports_prepare(source):
         prepare_data = _callback_data("prepare", compact_source, external_id)
         rows.append([TelegramInlineButton(text="🛠 Prepare", callback_data=prepare_data)])
     rows.append([TelegramInlineButton(text="✅ Applied", callback_data=applied_data)])

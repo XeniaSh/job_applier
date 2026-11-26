@@ -25,6 +25,30 @@ def test_analysis_cache_module_is_importable() -> None:
     assert analysis_cache.TargetCompanyAnalysisCache is TargetCompanyAnalysisCache
 
 
+def test_changed_policy_is_persistable_for_identity_lookup_and_unchanged_hit_is_readonly(tmp_path):
+    import json
+    cache = TargetCompanyAnalysisCache(tmp_path / "cache.json")
+    seniority = SeniorityClassification(label="SENIOR", reasons=[])
+    cache.put(_vacancy(), evaluation=_evaluation(), feasibility=_feasibility(),
+              recommendation=ApplicationRecommendation("SKIP", ["old policy"]), seniority=seniority)
+    cache.save()
+    assert cache.refresh_policy(_vacancy(), feasibility=_feasibility(),
+        recommendation=ApplicationRecommendation("CHECK_MANUALLY", ["country status unknown"]), seniority=seniority)
+    cache.save()
+    loaded = TargetCompanyAnalysisCache(cache.path)
+    loaded.load()
+    record = loaded.get_by_identity(_vacancy().source, _vacancy().external_id)
+    assert record.recommendation.label == "CHECK_MANUALLY"
+    assert record.evaluation == _evaluation()
+    observed = json.loads(cache.path.read_text())["entries"][0]["recommendation_observations"]
+    assert observed[-1]["from"] == "SKIP" and observed[-1]["to"] == "CHECK_MANUALLY"
+    assert "observed_at" in observed[-1]
+    before = cache.path.read_bytes()
+    assert not loaded.refresh_policy(_vacancy(), feasibility=record.feasibility,
+                                    recommendation=record.recommendation, seniority=record.seniority)
+    assert cache.path.read_bytes() == before
+
+
 def test_optional_remote_alternative_survives_cache_and_legacy_records(tmp_path):
     from dataclasses import replace
     import json

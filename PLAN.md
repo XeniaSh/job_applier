@@ -1,5 +1,16 @@
 # JobApplier — Implementation Plan
 
+## P0 — Delivery quality and recommendation consistency (2026-11-27)
+
+Current approved priority: read-only recent-production audit, then separate
+consistency and selection-policy commits. No production writes, cache resets,
+mass LLM analysis, live Telegram or applications. Existing four resumes/domain
+policy/Prepare protection remain. See [P0 evidence](docs/delivery-quality-p0-2026-11-27.md).
+Consistency is implemented locally: persist changed derived policy before sending,
+refresh delivered identities without resend, guard the send boundary, preserve
+SKIP and remove stale Prepare controls on blocked callbacks. Selection/scoring
+corrections and bounded before/after replay are in progress; no activation.
+
 This plan compares `PRODUCT_SPEC.md` with the implementation. Historical task
 entries retain their original scope; current status was reconciled against
 code, recent commits and the NZ audit on 2026-10-27. See `PROGRESS.md` for exact

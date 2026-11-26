@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 import hashlib
 import json
@@ -85,6 +86,13 @@ class TargetCompanyAnalysisCache:
         seniority: SeniorityClassification,
     ) -> None:
         desc_hash = vacancy_description_hash(vacancy)
+        previous = self._entry_for_identity(vacancy.source, vacancy.external_id)
+        observations = list(previous.get("recommendation_observations", [])) if previous else []
+        observed_at = datetime.now(timezone.utc).isoformat()
+        if previous and previous.get("application_recommendation") != recommendation.label:
+            observations.append({"observed_at": observed_at, "from": previous.get("application_recommendation"),
+                                 "to": recommendation.label, "previous_description_hash": previous.get("description_hash"),
+                                 "description_hash": desc_hash})
         self._drop_identity(vacancy.source, vacancy.external_id)
         entry: dict[str, object] = {
             "source": vacancy.source,
@@ -116,8 +124,21 @@ class TargetCompanyAnalysisCache:
             "seniority": seniority.label,
             "seniority_reasons": list(seniority.reasons),
             "evaluation": evaluation.model_dump(mode="json"),
+            "policy_updated_at": observed_at,
+            # Observation time is not a reconstructed historical decision time.
+            "recommendation_observations": observations[-5:],
         }
         self._entries[_entry_key(vacancy.source, vacancy.external_id, desc_hash)] = entry
+
+    def refresh_policy(self, vacancy: NormalizedVacancy, *, feasibility: ApplicationFeasibility,
+                       recommendation: ApplicationRecommendation, seniority: SeniorityClassification) -> bool:
+        cached = self.get(vacancy)
+        if cached is None or (cached.feasibility == feasibility and cached.recommendation == recommendation
+                              and cached.seniority == seniority):
+            return False
+        self.put(vacancy, evaluation=cached.evaluation, feasibility=feasibility,
+                 recommendation=recommendation, seniority=seniority)
+        return True  # caller persists once before delivery, never calls an LLM
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
