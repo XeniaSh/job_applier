@@ -1,5 +1,22 @@
 # JobApplier — Implementation Plan
 
+## P1 — Uzum discovery pilot (2026-11-27)
+
+Bounded read-only pilot complete: 71 unique public vacancies; four full detail
+pages; one promising worldwide-remote Java IC opening (1958, Senior/Staff), three
+primary ML/DS openings. Supported mechanism: rendered public ru HTML and the UI's
+cumulative `page` parameter; disallowed internal `/api/` was not called.
+Regular integration is blocked by existing shared title policy: `staff` rejects
+1958 before analysis despite explicit alternative Senior scope. No currently
+admissible JVM/backend-AI source candidate remains under unchanged rules. No
+global policy change is authorized in this task, so stop after the pilot rather
+than register an idle source. This is not an unknown cross-border eligibility
+blocker. See [Uzum pilot](docs/uzum-discovery-pilot-2026-11-27.md).
+Next human decision: separately approve or reject narrowly scoped mixed
+Senior/Staff title handling; then resume small source wiring if applicable.
+No regular runtime registration, production activation, Prepare or new employer
+research was performed. Prior P0 work remains independent.
+
 ## P0 — Delivery quality and recommendation consistency (2026-11-27)
 
 Current approved priority: read-only recent-production audit, then separate
