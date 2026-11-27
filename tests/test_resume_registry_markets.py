@@ -47,6 +47,7 @@ def test_all_markets_and_specializations_use_metadata_and_distinct_actual_pdf(tm
 @pytest.mark.parametrize("description,expected", [
     ("Разработка Java сервисов. Удалённая работа, обсуждение задач и интервью на русском языке.", "java_backend_ru"),
     ("Java backend services. Our company is based in Kazakhstan.", "java_backend"),
+    ("Company: Очень длинное русскоязычное название международной компании\nLocation: Казахстан, Алматы\nDescription: Build Java backend APIs.", "java_backend"),
     ("Разработка Java сервисов для команды. Отправляйте резюме на английском языке.", "java_backend"),
     ("We are a bank using AI coding assistants. Build ordinary backend APIs.", "java_backend"),
     ("We build payment processing software. Build internal employee tooling.", "java_backend"),
@@ -79,6 +80,12 @@ def test_custom_configured_id_is_selected_by_metadata(tmp_path):
     assert decision.variant.value == "custom_ru" and not decision.profile_warning
     # Structural validation deferred to actual use, not startup/discovery.
     assert resolve_configured_resume_variant(profiles, "custom_ru")[1] is None
+
+
+def test_optional_financial_domain_in_another_bullet_does_not_hide_material_payment_duties():
+    decision = decide_resume_variant(ResumePolicyInput(title="Java Backend Engineer",
+        responsibilities=["Build payment processing services", "Optional: assist banking analytics team"]))
+    assert decision.variant.value == "fintech_backend"
 
 
 @pytest.mark.parametrize("variant", ["java_backend", "ai_backend", "java_backend_nz", "ai_backend_nz", "java", "java_ai"])

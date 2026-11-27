@@ -602,7 +602,9 @@ def _profile_for_dimensions(specialization: str, market: str, profiles):
 def _russian_application(signals: ResumePolicyInput) -> bool:
     if signals.application_language:
         return signals.application_language.casefold() in {"ru", "russian", "русский"}
-    text = " ".join((signals.title, signals.description, *signals.responsibilities))
+    description = "\n".join(line for line in signals.description.splitlines()
+        if not re.match(r"\s*(?:company|location|url|source|external[_ ]id|published(?:_at)?|employment)\s*:", line, re.I))
+    text = " ".join((signals.title, description, *signals.responsibilities))
     if re.search(r"(?:resume|cv|application)\s+(?:must be |in )*(?:english)|резюме\s+на\s+английском", text, re.I):
         return False
     if re.search(r"(?:resume|cv|application)\s+(?:must be |in )*russian|резюме\s+на\s+русском", text, re.I):
@@ -617,7 +619,7 @@ def _financial_role(signals: ResumePolicyInput) -> bool:
     # Role duties/mandatory domain knowledge, never a financial employer alone,
     # optional qualifications or generic fintech marketing in a description.
     terms = r"\b(?:payments?|lending|loans?|banking|ledger|settlements?|financial infrastructure)\b|плат[её]ж\w*|кредит\w*|банковск\w*|процессинг\w*"
-    duties = " ".join((signals.title, *signals.responsibilities, *signals.mandatory_skills))
+    duties = "\n".join((signals.title, *signals.responsibilities, *signals.mandatory_skills))
     for text, raw in ((duties, False), (signals.description, True)):
         for sentence in _split_sentences(text):
             sentence = sentence.casefold()

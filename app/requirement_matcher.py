@@ -503,6 +503,12 @@ def compare_requirements(
         _canonicalize(skill, aliases)
         for skill in [*candidate_skills.strong_skills, *candidate_skills.practical_skills]
     }
+    # One-way foundation only: known relational DB experience covers basic SQL,
+    # not every dialect/optimization skill or unrelated build tools. Explicit
+    # candidate absence wins; the factual profile itself is never rewritten.
+    absent = {_canonicalize(skill, aliases) for skill in candidate_skills.absent_skills}
+    if present_skills & {"postgresql", "postgres", "oracle"} and "sql" not in absent:
+        present_skills.add("sql")
     extraction = resolve_requirement_logic(extraction, present_skills, requirement_text)
     technical_blockers, technical_review_points = technical_scope(
         title=vacancy_title or "", role_type=extraction.role_type, text=vacancy_text or " ".join(extraction.responsibilities),

@@ -10,8 +10,12 @@ identities, validated configured PDFs and cached recommendations without Prepare
 LLM/browser calls or lifecycle writes. Discovery-only Habr/Uzum supported through
 the same handler as ATS. User supplies PDFs/private configuration; live Telegram
 acceptance pending. See [registry and migration](docs/resume-registry-and-retrieval.md).
-Local BFT SQL/Maven and restriction-presentation diagnostics follow separately;
-no HH integration or global policy audit in this task.
+Local BFT diagnostics complete: one-way basic SQL foundation from known
+PostgreSQL/Oracle, Maven left unconfirmed, unsupported cached restriction claims
+presented as unresolved questions. Verified restrictions/policy unchanged. Latest
+production extraction was unavailable in existing sanitized evidence, so no
+historical score change is claimed. See [bounded diagnostics](docs/resume-bft-diagnostics-2026-11-27.md).
+No HH integration or global policy audit in this task.
 
 ## P1 — Uzum discovery pilot (2026-11-27)
 

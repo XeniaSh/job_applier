@@ -15,7 +15,7 @@ def card_display_sections(evaluation, *, feasibility=None) -> tuple[list[str], l
         warnings.append(evaluation.resume_selection_warning)
     unverified = feasibility is not None and feasibility.unverified_restriction_flags
     if unverified:
-        warnings.append("Cached/extracted restrictions are unverified; confirm employment eligibility")
+        warnings.append("Some cached/extracted restriction flags are unverified; confirm employment eligibility")
     info_items = list(getattr(evaluation, "info_items", []) or [])
     seen_info = {" ".join(item.split()).lower() for item in info_items if item}
     seen_warn: set[str] = set()
@@ -31,9 +31,11 @@ def card_display_sections(evaluation, *, feasibility=None) -> tuple[list[str], l
             authorization_claim = any(marker in evidence.casefold() for marker in (
                 "work authorization", "work authorisation", "right to work", "work permit",
                 "authorized to work", "authorised to work", "право на работу", "разрешение на работу"))
-            if ((code == "location_constraint" and not feasibility.geographic_restriction_verified)
-                    or (authorization_claim and not feasibility.work_authorization_verified)):
-                evidence = "Unverified cached restriction: " + evidence
+            if code == "location_constraint" and not feasibility.geographic_restriction_verified:
+                evidence = "Hiring countries / contract entity need confirmation; cached geographic restriction is not verified."
+            elif authorization_claim and not feasibility.work_authorization_verified:
+                evidence = "An existing work-authorization requirement is not verified; confirm with the employer."
+            key = evidence.lower()
         if code == "incomplete_description" or _is_completeness_metadata(evidence):
             if key not in seen_info:
                 info_items.append(

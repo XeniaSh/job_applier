@@ -288,7 +288,10 @@ def test_cached_location_warning_is_labeled_unverified_but_verified_source_warni
     f = assess_application_feasibility(vacancy_text="Java backend", location="Auckland",
         location_restrictions=["New Zealand"], work_authorization_requirement="required")
     warnings, _ = card_display_sections(e, feasibility=f)
-    assert warnings[0].startswith("Cached/extracted restrictions are unverified")
-    assert warnings[1] == "Unverified cached restriction: " + claim
+    assert warnings[0].startswith("Some cached/extracted restriction flags are unverified")
+    assert warnings[1] == (
+        "Hiring countries / contract entity need confirmation; cached geographic restriction is not verified."
+        if code == "location_constraint" else
+        "An existing work-authorization requirement is not verified; confirm with the employer.")
     proven = assess_application_feasibility(vacancy_text=claim + ".", location="Auckland")
     assert card_display_sections(e, feasibility=proven)[0] == [claim]
