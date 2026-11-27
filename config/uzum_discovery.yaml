@@ -1,0 +1,11 @@
+# Public HTML only. No /api/ calls, applications, or automatic submission.
+# Runtime opt-in is UZUM_DISCOVERY_ENABLED=false by default.
+interval_seconds: 3600
+detail_ttl_seconds: 21600
+request_interval_seconds: 1
+request_timeout_seconds: 10
+collection_timeout_seconds: 45
+max_page: 5
+max_detail_requests: 5
+search_queries: [""]
+state_dir: data/uzum

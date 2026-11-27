@@ -8,6 +8,7 @@ Job Applier is a local automation service with two parallel discovery paths — 
 - LinkedIn Job Alert ingestion from mailbox labels/folders through IMAP ("current discovery").
 - Structured vacancy parsing from email HTML with safe fallbacks.
 - Optional generic Greenhouse collector (`collect-greenhouse`, `GREENHOUSE_BOARDS`) delivered through the same LinkedIn/current-discovery Telegram destination.
+- Optional [Uzum public-page discovery](docs/uzum-discovery.md), default off (`UZUM_DISCOVERY_ENABLED=false`), using shared analysis/delivery and manual applications only.
 - Target Companies discovery from `config/target_companies.yaml`: a dedicated Greenhouse watcher, plus standalone Lever/Ashby/SmartRecruiters watchers that exist but are **not yet wired into `run` or Telegram**. Workday is not implemented.
 - Hybrid evaluation for every source: LLM extracts structured facts; a deterministic matcher makes the final `STRONG_MATCH` / `POTENTIAL_MATCH` / `IGNORE` decision. Target Companies additionally get a deterministic seniority/feasibility pass and an `APPLY_NOW` / `CHECK_MANUALLY` / `SKIP` application recommendation.
 - Two separate Telegram destinations: LinkedIn/current-discovery chat and a dedicated Target Companies chat (`TELEGRAM__TARGET_COMPANIES_CHAT_ID`) with no silent fallback between them.

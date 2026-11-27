@@ -1,5 +1,11 @@
 # Uzum discovery pilot — 2026-11-27
 
+**Continuation:** following the user's request to continue, independent regular
+source wiring was implemented default-off; see [Uzum discovery](uzum-discovery.md).
+The source access/yield below remains the original read-only measurement. The
+user separately approved a narrow mixed Senior/Staff correction; it is independent
+of the HTTP collector and does not justify accepting pure Staff/management roles.
+
 ## Outcome
 
 Public access is technically suitable. One genuinely promising JVM IC opening
@@ -10,7 +16,8 @@ There are **zero currently admissible JVM/backend-AI openings** in the measured
 listing under unchanged rules. This is a policy-path blocker, not proof that the
 Java opening is unsuitable for the candidate and not an eligibility rejection.
 
-The task prohibits global scoring/eligibility changes. Accordingly the work stops
+The original task prohibited global scoring/eligibility changes. At this pilot
+checkpoint the work stopped
 after the bounded read-only pilot: no regular collector, source registration,
 Telegram buttons, Prepare adapter or production activation was added. Installing
 an idle regular source would not create a viable application opportunity.

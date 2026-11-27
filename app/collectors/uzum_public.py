@@ -155,6 +155,15 @@ class UzumPublicPilot:
         self.config, self.client, self.log = config, client, log
         self.monotonic, self.sleep = monotonic, sleep
 
+    def _inspect(self, card):
+        return inspect_title(card["title"])
+
+    def _detail(self, client, card):
+        if self.diagnostics["detail_requests"] >= self.config.max_detail_requests:
+            return None
+        self.diagnostics["detail_requests"] += 1
+        return parse_detail(self._get(client, canonical_uzum_url(card["url"])[1]), card)
+
     def _get(self, client, url):
         remaining = self.deadline - self.monotonic()
         if self.requests:
@@ -182,7 +191,7 @@ class UzumPublicPilot:
         self.requests, self.last_request = 0, 0
         self.deadline = self.monotonic() + self.config.collection_timeout_seconds
         self.diagnostics = {"raw": 0, "unique": 0, "candidates": 0, "full": 0, "detail_errors": 0,
-                            "detail_requests": 0, "truncated": False}
+                            "detail_requests": 0, "detail_cache_hits": 0, "truncated": False}
         vacancies = []
         listing = []
         error = None
@@ -220,17 +229,16 @@ class UzumPublicPilot:
                         "seniority": classify_seniority(card["title"]).label,
                         "runtime_title_gate": asdict(evaluate_title(card["title"])),
                         "strict_candidate": relevant_title(card["title"])})
-                    if not inspect_title(card["title"]):
+                    if not self._inspect(card):
                         continue
                     self.diagnostics["candidates"] += 1
-                    if self.diagnostics["detail_requests"] >= self.config.max_detail_requests:
-                        continue
-                    self.diagnostics["detail_requests"] += 1
                     try:
                         url = canonical_uzum_url(card["url"])[1]
                         if not robots.can_fetch(AGENT, url):
                             raise ValueError("Uzum robots restriction")
-                        vacancy = parse_detail(self._get(client, url), card)
+                        vacancy = self._detail(client, card)
+                        if vacancy is None:
+                            continue
                         vacancies.append({"vacancy": asdict(vacancy), "domain_exclusion": excluded_domain_reason(
                             company=vacancy.company, source=vacancy.source, text=vacancy.description, policy=policy)})
                     except (httpx.HTTPError, ValueError, TimeoutError, UnicodeError):
@@ -241,5 +249,5 @@ class UzumPublicPilot:
             self.log(f"Uzum collection failed: type={type(exc).__name__}")
         finally:
             self.diagnostics["requests"] = self.requests
-            self.log("Uzum pilot: " + " ".join(f"{k}={v}" for k, v in self.diagnostics.items()))
+            self.log("Uzum public pages: " + " ".join(f"{k}={v}" for k, v in self.diagnostics.items()))
         return {"diagnostics": self.diagnostics, "listing": listing, "details": vacancies, "error": error}

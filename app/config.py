@@ -97,6 +97,8 @@ class Settings(PrepareFeatureSettings):
     greenhouse_boards: Annotated[list[str], NoDecode] = []
     habr_discovery_enabled: bool = False
     habr_discovery_config_path: Path = Path("config/habr_discovery.yaml")
+    uzum_discovery_enabled: bool = False
+    uzum_discovery_config_path: Path = Path("config/uzum_discovery.yaml")
 
     @field_validator(
         "linkedin_email_imap_timeout_seconds",

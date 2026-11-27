@@ -23,6 +23,18 @@
 # role_description_keywords is reserved and is not a hard filter yet.
 
 companies:
+  - name: Uzum
+    priority: A
+    language: unknown
+    cis_employer: true
+    russian_speaking_signal: true
+    relocation_status: mixed_check_per_role
+    watcher_type: manual
+    career_url: https://people.uzum.com/career/ru/vacancies
+    notes:
+      - Public Russian-language employer postings; confirm actual working language and legal entity.
+      - Uzbek ecosystem; company metadata is not candidate residence or authorization evidence.
+      - Collected only through separately enabled Uzum discovery, not ATS watchers.
   - name: Agoda
     priority: A
     category: travel_product

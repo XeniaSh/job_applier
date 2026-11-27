@@ -25,6 +25,7 @@ from app.collectors.hh_client import HHClient
 from app.collectors.hh_collector import DEFAULT_HH_QUERIES, HHCollector, HHCollectReport
 from app.collectors.greenhouse_collector import GreenhouseCollectionError, GreenhouseCollector
 from app.collectors.habr_discovery import HabrDiscovery, HabrPolicy, load_habr_config
+from app.collectors.uzum_discovery import UzumDiscovery, load_uzum_config
 from app.application.prepare_application import BLOCKED_SKIP
 from app.company_watch.analysis_cache import (
     DEFAULT_TARGET_COMPANY_ANALYSIS_CACHE_PATH,
@@ -443,6 +444,19 @@ def _build_runtime_collectors(
             runtime_collectors.append(RuntimeCollector(name="habr", collect_fn=habr.collect, habr_discovery=habr))
         except Exception as exc:  # configuration failure must not disable other sources
             _run_log(f"Habr unavailable: configuration_error={type(exc).__name__}", component="habr")
+    if getattr(settings, "uzum_discovery_enabled", False):
+        try:
+            if deliveries is None:
+                raise ValueError("Uzum requires shared delivery history")
+            uzum = UzumDiscovery(load_uzum_config(settings.uzum_discovery_config_path),
+                was_delivered=lambda job_id: (
+                    deliveries.get_message_ref(source="uzum", external_id=job_id,
+                        chat_id=_telegram_destination_chat_id(settings)) is not None
+                    or deliveries.get_history_status("uzum", job_id) in {STATUS_APPLIED, STATUS_SKIPPED}),
+                log=_component_log("uzum"))
+            runtime_collectors.append(RuntimeCollector(name="uzum", collect_fn=uzum.collect))
+        except Exception as exc:
+            _run_log(f"Uzum unavailable: configuration_error={type(exc).__name__}", component="uzum")
     return runtime_collectors
 
 
@@ -4074,7 +4088,7 @@ def _deliver_pipeline_items(
             warnings=warnings,
             info_items=info_items,
             recommended_resume=(item.analysis_result.resume_variant or item.analysis_result.recommended_resume.value)
-                if item.habr_policy is not None else item.analysis_result.recommended_resume.value,
+                if item.source in {"habr", "uzum"} else item.analysis_result.recommended_resume.value,
             employment_route=(item.habr_policy.recommendation.label if item.habr_policy is not None else
                               "Manual confirmation required" if _pipeline_employment_priority(item, companies)[0] == 3
                               else "Support stated in posting; verify personal eligibility"),
@@ -4497,8 +4511,8 @@ def _sanitize_text(value: str, *, secrets: list[str]) -> str:
 
 
 def _format_collector_error(*, source: str, exc: Exception, imap_host: str, secrets: list[str]) -> str:
-    if source == "habr":
-        return "Habr collection failed: " + type(exc).__name__
+    if source in {"habr", "uzum"}:
+        return ("Habr" if source == "habr" else "Uzum") + " collection failed: " + type(exc).__name__
     if source == "linkedin-email":
         if isinstance(exc, EmailAuthenticationError):
             return "IMAP authentication failure."
@@ -5158,9 +5172,9 @@ def _process_callback_update(
             client.answer_callback_query(callback_id, text="Некорректное действие")
         return
 
-    if source == "habr" and action not in {"applied", "skip", "undo"}:
+    if source in {"habr", "uzum"} and action not in {"applied", "skip", "undo"}:
         if callback_id:
-            client.answer_callback_query(callback_id, text="Для Habr доступен только ручной отклик")
+            client.answer_callback_query(callback_id, text="Для " + ("Habr" if source == "habr" else "Uzum") + " доступен только ручной отклик")
         return
 
     message_id = int(message.get("message_id", 0))
@@ -5928,10 +5942,10 @@ def _rebuild_sent_card(
                 warnings=warnings,
                 info_items=info_items,
                 recommended_resume=(evaluation.resume_variant or evaluation.recommended_resume.value)
-                    if source == "habr" else evaluation.recommended_resume.value,
+                    if source in {"habr", "uzum"} else evaluation.recommended_resume.value,
                 content_completeness=str(cached.get("content_completeness") or "PARTIAL"),
                 decision_reason=evaluation.decision_reason,
-                employment_route="CHECK_MANUALLY" if source == "habr" else None,
+                employment_route="CHECK_MANUALLY" if source in {"habr", "uzum"} else None,
             )
             return format_telegram_card_html(card), build_action_buttons(source, external_id, url)
         except Exception:  # noqa: BLE001
@@ -6331,7 +6345,7 @@ def _upsert_history_item(item: LinkedInProcessedVacancy) -> None:
         url=item.url,
         decision=evaluation.decision.value if evaluation else None,
         decision_reason=(evaluation.decision_reason if evaluation else item.decision_reason),
-        recommended_resume=((evaluation.resume_variant or evaluation.recommended_resume.value) if item.source == "habr"
+        recommended_resume=((evaluation.resume_variant or evaluation.recommended_resume.value) if item.source in {"habr", "uzum"}
                             else evaluation.recommended_resume.value) if evaluation else None,
     )
     analysis_text = item.analysis_text
