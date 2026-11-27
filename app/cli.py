@@ -100,7 +100,7 @@ from app.collectors.linkedin_email_collector import (
     LinkedInSyncDiagnostics,
 )
 from app.collectors.linkedin_email_parser import extract_email_text_parts, parse_linkedin_email
-from app.collectors.title_filter import evaluate_title
+from app.collectors.title_filter import evaluate_title, is_mixed_senior_staff
 from app.collectors.vacancy_collector import Collector, CollectorResult, NormalizedVacancy, VacancyCollector, vacancy_identity
 from app.application.preparation_service import (
     ApplicationPreparationError,
@@ -3858,7 +3858,7 @@ def _analyze_pipeline_items(
                     item.cached_evaluation = VacancyEvaluation.model_validate_json(previous["evaluation_json"])
             except (ValueError, TypeError, AttributeError):
                 pass
-            if item.cached_evaluation is None and not changed_description:
+            if item.cached_evaluation is None and not changed_description and not is_mixed_senior_staff(vacancy.title):
                 item.preanalysis_outcome = "already_seen"
                 continue
 
@@ -3925,9 +3925,30 @@ def _analyze_pipeline_items(
             visa_sponsorship=evaluation.visa_sponsorship, relocation_support=evaluation.relocation_support,
             remote_type=evaluation.remote_type, work_authorization_requirement=evaluation.work_authorization_requirement,
             location_restrictions=evaluation.location_restrictions)
+        recommendation = item.habr_policy.recommendation if item.habr_policy else None
+        if is_mixed_senior_staff(vacancy.title):
+            try:
+                if recommendation is None:
+                    recommendation = recommend_application(decision=evaluation.decision, feasibility=assessment,
+                        constraints=load_candidate_constraints(),
+                        company=companies.get((vacancy.company or "").casefold()), location=vacancy.location,
+                        seniority=classify_seniority(vacancy.title))
+            except CandidateConstraintsLoadError:
+                item.analysis_result = None
+                item.error, item.error_stage = "Mixed-title candidate constraints unavailable", "analyze"
+                continue
+            if recommendation.label != RECOMMENDATION_SKIP:
+                recommendation = ApplicationRecommendation(RECOMMENDATION_CHECK_MANUALLY,
+                    ["Mixed Senior/Staff title: confirm Senior IC scope and Staff expectations", *recommendation.reasons])
+            evaluation = evaluation.model_copy(update={"warning_signals": [
+                {"code": "mixed_seniority", "source": "title",
+                 "evidence": "Mixed Senior/Staff title: confirm Senior IC scope and Staff expectations"},
+                *(s for s in evaluation.warning_signals if s.get("code") != "mixed_seniority")]})
+            item.analysis_result = evaluation
+        item.recommendation = recommendation
         item.delivery_selection = select_delivery(vacancy, evaluation, assessment,
             company=companies.get((vacancy.company or "").casefold()),
-            recommendation=item.habr_policy.recommendation if item.habr_policy else None)
+            recommendation=recommendation)
         item.feasibility = assessment
         if mark_seen and item.habr_discovery is None:
             seen_jobs.mark_seen(item.storage_source or vacancy.source, item.storage_external_id or vacancy.external_id)
@@ -3936,6 +3957,8 @@ def _analyze_pipeline_items(
             telegram_min_match,
         )
         if item.habr_policy is not None and item.habr_policy.recommendation.label == "SKIP":
+            item.telegram_eligible = False
+        if recommendation is not None and recommendation.label == RECOMMENDATION_SKIP:
             item.telegram_eligible = False
         if item.delivery_selection.disposition != "ROUTINE":
             item.telegram_eligible = False
@@ -4049,6 +4072,8 @@ def _deliver_pipeline_items(
                         "analysis_text": item.vacancy.to_analysis_text(),
                         "description_hash": vacancy_description_hash(item.vacancy),
                         "delivery_selection": item.delivery_selection.to_record() if item.delivery_selection else None,
+                        "application_recommendation": item.recommendation.label if item.recommendation else None,
+                        "recommendation_reasons": item.recommendation.reasons if item.recommendation else [],
                         "restriction_evidence": {
                             "geographic_restriction_verified": item.feasibility.geographic_restriction_verified,
                             "work_authorization_verified": item.feasibility.work_authorization_verified,
@@ -4089,7 +4114,8 @@ def _deliver_pipeline_items(
             info_items=info_items,
             recommended_resume=(item.analysis_result.resume_variant or item.analysis_result.recommended_resume.value)
                 if item.source in {"habr", "uzum"} else item.analysis_result.recommended_resume.value,
-            employment_route=(item.habr_policy.recommendation.label if item.habr_policy is not None else
+            employment_route=("Manual confirmation required" if is_mixed_senior_staff(item.vacancy.title) else
+                              item.habr_policy.recommendation.label if item.habr_policy is not None else
                               "Manual confirmation required" if _pipeline_employment_priority(item, companies)[0] == 3
                               else "Support stated in posting; verify personal eligibility"),
             content_completeness=getattr(item.vacancy, "content_completeness", None) or "FULL",
@@ -6515,6 +6541,7 @@ class PipelineItem:
     delivery_selection: DeliverySelection | None = None
     cached_evaluation: VacancyEvaluation | None = None
     feasibility: ApplicationFeasibility | None = None
+    recommendation: ApplicationRecommendation | None = None
 
     @property
     def title(self) -> str:

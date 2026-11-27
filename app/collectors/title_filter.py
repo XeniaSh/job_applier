@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from app.company_watch.seniority import classify_seniority
+
 from app.title_rules import (
     ABOVE_SENIORITY_MARKERS,
     AI_ONLY_MARKERS,
@@ -56,10 +58,22 @@ def should_accept_title(title: str) -> bool:
     return evaluate_title(title).accepted
 
 
+def is_mixed_senior_staff(title: str) -> bool:
+    """Explicit alternative engineering levels, not the rank 'Senior Staff'."""
+    normalized = normalize_title(title)
+    return (bool(re.search(r"\b(?:senior\s*(?:/|\bor\b)\s*staff|staff\s*(?:/|\bor\b)\s*senior)\b", normalized))
+            and set(matched_whole_words(normalized, ABOVE_SENIORITY_MARKERS)) == {"staff"}
+            and classify_seniority(title).label == "STAFF_PLUS"
+            and not re.search(r"\b(?:junior|graduate|intern(?:ship)?|entry[ -]?level|associate|teamlead|techlead|"
+                              r"engineeringmanager|руководител\w*|начальник\w*|директор\w*|тимлид\w*|стаж[её]р\w*|младш\w*)\b", normalized)
+            and bool(re.search(r"\b(?:engineer|developer|backend|разработчик|инженер|бэкенд|бекенд)\b", normalized))
+            and bool(jvm_title_hits(normalized) or re.search(r"\bbackend\b|back-end|бэкенд|бекенд", normalized)))
+
+
 def evaluate_title(title: str) -> TitleFilterDecision:
     normalized = normalize_title(title)
     seniority_hits = matched_whole_words(normalized, ABOVE_SENIORITY_MARKERS)
-    if seniority_hits:
+    if seniority_hits and not is_mixed_senior_staff(title):
         return TitleFilterDecision(
             accepted=False,
             reason="Above target seniority",

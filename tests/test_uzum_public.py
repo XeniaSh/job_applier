@@ -62,10 +62,11 @@ def test_only_canonical_public_ru_details_are_fetchable(url):
     assert canonical_uzum_url(url) is None
 
 
-def test_pilot_documents_mixed_seniority_blocker_without_modifying_shared_policy():
+def test_approved_mixed_seniority_handling_keeps_pure_staff_and_management_protected():
     title = "Senior/Staff Java Engineer (Uzum Market)"
     assert inspect_title(title)  # inspect full evidence, not permission to deliver
-    assert not relevant_title(title)
+    assert relevant_title(title)
+    assert not relevant_title("Staff Java Engineer")
     assert relevant_title("Senior Java Backend Engineer")
     assert not relevant_title("Java TeamLead/Engineering Manager")
     assert not relevant_title("Senior ML-инженер в CVM")
@@ -94,7 +95,7 @@ def test_supported_cumulative_pagination_and_cross_query_dedup_never_call_api():
     assert result["diagnostics"]["truncated"]  # explicit bounded sample of advertised 16
     assert len(calls) == 7  # robots + two listings/query + two unique details
     assert [row["id"] for row in result["listing"]] == ["1958", "1959"]
-    assert not any(row["strict_candidate"] for row in result["listing"])
+    assert all(row["strict_candidate"] and row["seniority"] == "STAFF_PLUS" for row in result["listing"])
 
 
 def test_changed_pagination_shape_stops_instead_of_silently_omitting_middle_pages():

@@ -3,17 +3,20 @@
 **Continuation:** following the user's request to continue, independent regular
 source wiring was implemented default-off; see [Uzum discovery](uzum-discovery.md).
 The source access/yield below remains the original read-only measurement. The
-user separately approved a narrow mixed Senior/Staff correction; it is independent
-of the HTTP collector and does not justify accepting pure Staff/management roles.
+user separately approved a narrow mixed Senior/Staff correction, now implemented
+offline. A frozen title-only replay changes only 1958 to eligible for analysis
+and manual stretch review, retaining STAFF_PLUS. This is independent of the HTTP
+collector and does not justify accepting pure Staff/management roles. The
+historical measurements and pre-correction results below are preserved.
 
 ## Outcome
 
 Public access is technically suitable. One genuinely promising JVM IC opening
 is still listed: **1958, Senior/Staff Java Engineer (Uzum Market)**. It explicitly
-offers worldwide remote work. However, the existing generic discovery title gate
-rejects every title containing Staff, including this mixed Senior/Staff title.
-There are **zero currently admissible JVM/backend-AI openings** in the measured
-listing under unchanged rules. This is a policy-path blocker, not proof that the
+offers worldwide remote work. At the original pilot checkpoint, the generic
+discovery title gate rejected every title containing Staff, including this mixed
+Senior/Staff title. There were **zero admissible JVM/backend-AI openings** in the
+measured listing under those rules. This was a policy-path blocker, not proof that the
 Java opening is unsuitable for the candidate and not an eligibility rejection.
 
 The original task prohibited global scoring/eligibility changes. At this pilot
@@ -80,7 +83,7 @@ and junior roles were not promoted to JVM opportunities. The pilot uses a wider
 **inspection selection** for four descriptions, clearly separate from runtime
 delivery eligibility; it never bypasses the runtime title rejection.
 
-## Confirmed blocker and smallest next step
+## Original blocker and proposed next step (historical)
 
 For the exact 1958 title:
 
@@ -130,6 +133,8 @@ not counted as extra openings. Tashkent is a vacancy location, not a candidate
 residence or authorization fact. Group label Uzum does not identify the legal
 contracting entity. Broad compensation marketing is not a salary range.
 
-There is **no regular-source activation setting yet**: Phase B stopped at the
-policy blocker. No runtime source is registered, so the pilot commit alone cannot
+At this pilot-only checkpoint there was **no regular-source activation setting**:
+Phase B stopped at the policy blocker. The pilot commit alone cannot
 activate discovery, trigger LLM analysis, send Telegram messages or submit anything.
+The subsequent default-off integration and approved correction are documented in
+[Uzum discovery](uzum-discovery.md).

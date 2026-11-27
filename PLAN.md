@@ -10,9 +10,12 @@ Regular source wiring is implemented offline and disabled by default, reusing
 the generic analysis/cache/delivery flow. See [Uzum discovery](docs/uzum-discovery.md).
 The user separately approved the narrow mixed Senior/Staff title-gate correction:
 manual stretch review, unchanged title/STAFF_PLUS, pure Staff/Principal/management
-still excluded. That bounded correction is next; it is required for current 1958
-to reach analysis. Unknown cross-border arrangements are not the blocker.
-No production activation, Prepare adapter or unrelated employer research.
+still excluded. That correction is implemented and tested offline. A frozen
+71-title replay changes only 1958 to eligible for analysis/manual stretch, not a
+confirmed delivery. 140 focused cases pass across related test runs. Unknown
+cross-border arrangements remain manual, not a source blocker. Production
+activation and live delivery acceptance remain pending user installation/review.
+No Prepare adapter or unrelated employer research.
 Prior P0 work remains independent.
 
 ## P0 — Delivery quality and recommendation consistency (2026-11-27)

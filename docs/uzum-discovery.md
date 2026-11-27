@@ -4,16 +4,20 @@ The [bounded pilot](uzum-discovery-pilot-2026-11-27.md) verified public HTML acc
 71 unique postings and one promising Java IC opening, plus three primary ML/DS
 roles unsuitable for backend-first AI integration. No internal `/api/` is used.
 
-This source-wiring checkpoint keeps all existing title/scoring/eligibility rules.
-The mixed Senior/Staff gate correction has now been explicitly approved as a
-separate bounded change. Until installed, the current 1958 title is still rejected
-before analysis. Do not claim a useful Telegram delivery has been live-verified.
+Regular discovery and the separately approved mixed Senior/Staff correction are
+complete offline. Explicit alternative levels such as Senior/Staff or Senior or
+Staff may reach manual stretch review for JVM/backend engineering roles. The
+original title and STAFF_PLUS classification remain unchanged. Pure Staff,
+Principal, the rank Senior Staff (without an alternative separator), junior and
+management roles remain excluded. Technical, domain, geographic and candidate
+constraint vetoes still apply; a non-SKIP mixed role is always CHECK_MANUALLY.
+No useful Telegram delivery or hiring compatibility has been live-verified.
 
 ## Configuration and activation
 
 Default is **off**. Source construction/fetching/state creation do not occur when
-`UZUM_DISCOVERY_ENABLED=false`. After reviewing/installing the commits and the
-separate mixed-title correction, opt in through the existing local configuration:
+`UZUM_DISCOVERY_ENABLED=false`. After reviewing/installing the pilot, source and
+mixed-title commits, opt in through the existing local configuration:
 
 ```dotenv
 UZUM_DISCOVERY_ENABLED=true
@@ -49,6 +53,10 @@ manual review remain necessary. No publication date or salary range is invented.
   matching/domain exclusions, eligibility safeguards, batch ordering, SQLite seen
   snapshots and Telegram delivery identity checks are reused. Unchanged hashes
   reuse existing analysis; changed descriptions follow normal bounded analysis.
+  Previously title-filtered mixed Senior/Staff identities without an evaluation
+  can be reconsidered within the normal collection/batch limits, without a sweep
+  or reset. Their next successful analysis is cached normally; explicit user
+  decisions and delivery identities remain protected.
   Failed send retries reuse cached analysis. Applied/Skipped and existing cards
   prevent repeat delivery and early refetch. Failures stay independent of other
   collectors and appear in source-specific sanitized logs/counters.
@@ -84,4 +92,17 @@ Telegram delivery, application session or production activation ran.
 
 Source-wiring verification: 37 Uzum tests pass, with 71 directly related existing
 Habr/Telegram/SmartRecruiters cases passing in the focused regression run. Ruff
-and diff checks pass. The mixed-title change is reviewed/tested separately.
+and diff checks pass. Including the mixed-title correction, 140 distinct focused
+cases pass across the title/classification, pipeline, Uzum and seniority runs.
+An offline title-only replay of the frozen 71-posting pilot changes exactly one
+gate result: 1958, rejected to accepted for analysis, still STAFF_PLUS and manual
+stretch. This is not an LLM score, delivery result or production outcome.
+
+Compatibility was checked without changing Git refs or the main checkout: an
+isolated archive of main `79e178c68d4667cc8421d448bc175ab2471987a8` accepts the
+pilot, source and mixed-title patches cleanly; all 17 affected files matched the
+agent worktree, and all 56 Uzum/mixed-title tests passed there. Install in order:
+`f27ba43d10b79fa3be5a4aaad952c402572f11a2` (public pilot),
+`dfb6563dc12d82c77f4bb8c86f371025f4840d33` (default-off source), then the
+accompanying mixed Senior/Staff correction commit. The prior P0 fixes are already
+present on that main revision and must not be cherry-picked again.

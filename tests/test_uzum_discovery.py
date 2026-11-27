@@ -194,10 +194,11 @@ def test_source_failure_is_sanitized_and_does_not_stop_other_collectors(tmp_path
     s.client.close()
 
 
-def test_current_mixed_staff_title_filter_is_not_bypassed_by_source(tmp_path):
+def test_approved_mixed_staff_title_uses_shared_filter_and_preserves_title(tmp_path):
     s = source(tmp_path, title="Senior/Staff Java Engineer (Uzum Market)")
-    assert s.adapter.collect() == []
-    assert len(s.calls) == 2  # no detail/LLM workaround for a rejected title
+    jobs = s.adapter.collect()
+    assert len(jobs) == 1 and jobs[0].title == "Senior/Staff Java Engineer (Uzum Market)"
+    assert len(s.calls) == 3
     s.client.close()
 
 
