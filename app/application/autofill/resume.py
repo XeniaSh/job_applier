@@ -76,7 +76,7 @@ def resolve_autofill_resume_selection(
     any other variant's file.
     """
     if override_variant is not None:
-        variant_id = normalize_resume_variant_id(override_variant)
+        variant_id = normalize_resume_variant_id(override_variant, profiles.ids)
         if variant_id is None:
             raise ResumeResolutionError(
                 f"Unknown resume variant override: {override_variant!r}", variant=override_variant
@@ -84,10 +84,13 @@ def resolve_autofill_resume_selection(
         reason = f"Resume variant explicitly overridden to '{variant_id}'."
         location_warning = None
     else:
-        decision = decide_resume_variant(_resume_policy_signals_from_vacancy(vacancy))
+        decision = decide_resume_variant(_resume_policy_signals_from_vacancy(vacancy), profiles=profiles.profiles)
         variant_id = decision.variant.value
         reason = decision.reason
         location_warning = decision.location_warning
+        if decision.profile_warning:
+            raise ResumeResolutionError(decision.profile_warning, variant=variant_id,
+                                        reason=reason, location_warning=location_warning)
 
     _profile, path, warning = resolve_configured_resume_variant(profiles, variant_id)
     if path is None:

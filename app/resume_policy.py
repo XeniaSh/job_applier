@@ -1,8 +1,8 @@
-"""Shared, deterministic resume-variant policy.
+"""Shared, deterministic resume-profile policy.
 
-Single source of truth for choosing one of four canonical resume variants --
-`java_backend`, `ai_backend`, `java_backend_nz`, `ai_backend_nz` -- from two
-independent dimensions:
+Choose a configured profile from independent role-specialization and
+market/application-language evidence. Existing identifiers/aliases retain their
+meaning; profile metadata and vacancy characteristics are the only inputs.
 
 - AI dimension: does the role involve *substantial, hands-on* AI/LLM
   integration or automation work, not a casual employer AI mention, an
@@ -27,6 +27,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from typing import Protocol
 
 
 class ResumeVariant(StrEnum):
@@ -34,6 +35,11 @@ class ResumeVariant(StrEnum):
     AI_BACKEND = "ai_backend"
     JAVA_BACKEND_NZ = "java_backend_nz"
     AI_BACKEND_NZ = "ai_backend_nz"
+    JAVA_BACKEND_RU = "java_backend_ru"
+    FINTECH_BACKEND = "fintech_backend"
+    FINTECH_BACKEND_NZ = "fintech_backend_nz"
+    FINTECH_BACKEND_RU = "fintech_backend_ru"
+    AI_BACKEND_RU = "ai_backend_ru"
 
 
 RESUME_VARIANT_IDS: tuple[str, ...] = tuple(variant.value for variant in ResumeVariant)
@@ -50,14 +56,16 @@ LEGACY_RESUME_VARIANT_ALIASES: dict[str, str] = {
 }
 
 
-def normalize_resume_variant_id(value: str) -> str | None:
+def normalize_resume_variant_id(value: str, configured_ids: Sequence[str] = ()) -> str | None:
     """Canonical variant id for `value`, honoring legacy aliases, or None."""
     cleaned = (value or "").strip().lower()
     if not cleaned:
         return None
     if cleaned in RESUME_VARIANT_IDS:
         return cleaned
-    return LEGACY_RESUME_VARIANT_ALIASES.get(cleaned)
+    if cleaned in LEGACY_RESUME_VARIANT_ALIASES:
+        return LEGACY_RESUME_VARIANT_ALIASES[cleaned]
+    return cleaned if cleaned in configured_ids and re.fullmatch(r"[a-z0-9_-]+", cleaned) else None
 
 
 # Reverse of `LEGACY_RESUME_VARIANT_ALIASES`: the legacy ids that map to each
@@ -105,11 +113,26 @@ class ResumePolicyInput:
     # Caller-compatibility only -- see class docstring. Never read by
     # `decide_resume_variant`/`_decide_nz`.
     location_restrictions: Sequence[str] = field(default_factory=tuple)
+    application_language: str | None = None
+
+
+class ProfileMetadata(Protocol):
+    id: str
+    market: str
+    specialization: str
+    language: str
+
+
+class ProfileId(str):
+    """Configured extension identifier; compatible with legacy `.variant.value`."""
+    @property
+    def value(self) -> str:
+        return str(self)
 
 
 @dataclass(frozen=True)
 class ResumeVariantDecision:
-    variant: ResumeVariant
+    variant: ResumeVariant | ProfileId
     is_ai: bool
     ai_reason: str
     is_nz: bool
@@ -118,10 +141,13 @@ class ResumeVariantDecision:
     # New Zealand alongside another location (conflicting/multiple-country
     # location) -- never set for an ordinary non-NZ location.
     location_warning: str | None = None
+    market: str = "international"
+    specialization: str = "java"
+    profile_warning: str | None = None
 
     @property
     def reason(self) -> str:
-        return f"{self.ai_reason} {self.nz_reason}".strip()
+        return f"{self.ai_reason} {self.nz_reason} Resume market: {self.market}; specialization: {self.specialization}.".strip()
 
 
 # Deliberately specific, hands-on phrases -- never a bare "ai" or "artificial
@@ -278,7 +304,8 @@ def _is_employer_self_description(lowered_sentence: str, verb_start: int) -> boo
 
 
 def _has_qualifying_hands_on_verb(lowered_sentence: str) -> bool:
-    return any(
+    return (bool(re.search(r"\b(?:разработ\w*|интегрир\w*|внедр\w*|реализ\w*)\b", lowered_sentence))
+            and not re.search(r"\bмы\b", lowered_sentence)) or any(
         not _is_employer_self_description(lowered_sentence, match.start())
         for match in _HANDS_ON_VERB_RE.finditer(lowered_sentence)
     )
@@ -299,7 +326,8 @@ def _find_hands_on_ai_marker(text: str, *, require_hands_on_verb: bool = False) 
         return None
     for sentence in _split_sentences(text):
         lowered_sentence = sentence.lower()
-        if _has_disqualifying_context(lowered_sentence):
+        if (_has_disqualifying_context(lowered_sentence)
+                or re.search(r"будет плюсом|желательно|не требуется|ассистент\w*\s+(?:для\s+)?(?:код|программ)", lowered_sentence)):
             continue
         if require_hands_on_verb and not _has_qualifying_hands_on_verb(lowered_sentence):
             continue
@@ -341,7 +369,8 @@ def _decide_ai(signals: ResumePolicyInput) -> tuple[bool, str]:
     return False, "No substantial hands-on AI/LLM evidence found; defaulting to the Java/Kotlin backend resume."
 
 
-def force_non_ai(decision: ResumeVariantDecision, *, reason: str) -> ResumeVariantDecision:
+def force_non_ai(decision: ResumeVariantDecision, *, reason: str,
+                 profiles: Sequence[ProfileMetadata] | None = None) -> ResumeVariantDecision:
     """Explicitly override the AI dimension to False, keeping the NZ dimension.
 
     Used by callers that already have an independent, stronger reason to
@@ -350,11 +379,14 @@ def force_non_ai(decision: ResumeVariantDecision, *, reason: str) -> ResumeVaria
     """
     if not decision.is_ai:
         return decision
+    variant, warning = _profile_for_dimensions("java", decision.market, profiles)
     return replace(
         decision,
         is_ai=False,
         ai_reason=reason,
-        variant=canonical_variant(is_ai=False, is_nz=decision.is_nz),
+        variant=variant,
+        specialization="java",
+        profile_warning=warning,
     )
 
 
@@ -526,7 +558,7 @@ def canonical_variant(*, is_ai: bool, is_nz: bool) -> ResumeVariant:
     return ResumeVariant.JAVA_BACKEND
 
 
-def decide_resume_variant(signals: ResumePolicyInput) -> ResumeVariantDecision:
+def decide_resume_variant(signals: ResumePolicyInput, *, profiles: Sequence[ProfileMetadata] | None = None) -> ResumeVariantDecision:
     """Decide the canonical resume variant for one vacancy. Pure, deterministic,
     makes no LLM call, and never raises on malformed/empty input.
     """
@@ -534,7 +566,9 @@ def decide_resume_variant(signals: ResumePolicyInput) -> ResumeVariantDecision:
     # `signals.location_restrictions` is deliberately never read here -- see
     # `ResumePolicyInput`'s docstring.
     is_nz, nz_reason, location_warning = _decide_nz(signals.location)
-    variant = canonical_variant(is_ai=is_ai, is_nz=is_nz)
+    market = "nz" if is_nz else "ru" if _russian_application(signals) else "international"
+    specialization = "ai" if is_ai else "fintech" if _financial_role(signals) else "java"
+    variant, warning = _profile_for_dimensions(specialization, market, profiles)
     return ResumeVariantDecision(
         variant=variant,
         is_ai=is_ai,
@@ -542,4 +576,58 @@ def decide_resume_variant(signals: ResumePolicyInput) -> ResumeVariantDecision:
         is_nz=is_nz,
         nz_reason=nz_reason,
         location_warning=location_warning,
+        market=market,
+        specialization=specialization,
+        profile_warning=warning,
     )
+
+
+def _profile_for_dimensions(specialization: str, market: str, profiles):
+    suffix = "" if market == "international" else f"_{market}"
+    variant_id = f"{specialization}_backend{suffix}"
+    warning = None
+    if profiles is not None:
+        language = "ru" if market == "ru" else "en"
+        matches = [p for p in profiles if p.market == market and p.specialization == specialization and p.language == language]
+        if len(matches) == 1:
+            variant_id = normalize_resume_variant_id(matches[0].id) or matches[0].id
+        elif not matches:
+            warning = f"Recommended {specialization}/{market}/{language} resume is not configured; select a profile manually."
+        else:
+            warning = f"Multiple {specialization}/{market}/{language} profiles are configured; select a profile manually."
+    variant = ResumeVariant(variant_id) if variant_id in RESUME_VARIANT_IDS else ProfileId(variant_id)
+    return variant, warning
+
+
+def _russian_application(signals: ResumePolicyInput) -> bool:
+    if signals.application_language:
+        return signals.application_language.casefold() in {"ru", "russian", "русский"}
+    text = " ".join((signals.title, signals.description, *signals.responsibilities))
+    if re.search(r"(?:resume|cv|application)\s+(?:must be |in )*(?:english)|резюме\s+на\s+английском", text, re.I):
+        return False
+    if re.search(r"(?:resume|cv|application)\s+(?:must be |in )*russian|резюме\s+на\s+русском", text, re.I):
+        return True
+    # The posting's own language is evidence; country/company/candidate facts are not.
+    cyrillic = len(re.findall(r"[а-яё]", text, re.I))
+    letters = len(re.findall(r"[^\W\d_]", text))
+    return cyrillic >= 40 and cyrillic / max(letters, 1) >= .2
+
+
+def _financial_role(signals: ResumePolicyInput) -> bool:
+    # Role duties/mandatory domain knowledge, never a financial employer alone,
+    # optional qualifications or generic fintech marketing in a description.
+    terms = r"\b(?:payments?|lending|loans?|banking|ledger|settlements?|financial infrastructure)\b|плат[её]ж\w*|кредит\w*|банковск\w*|процессинг\w*"
+    duties = " ".join((signals.title, *signals.responsibilities, *signals.mandatory_skills))
+    for text, raw in ((duties, False), (signals.description, True)):
+        for sentence in _split_sentences(text):
+            sentence = sentence.casefold()
+            if re.search(r"optional|nice.to.have|preferred|будет плюсом|желательно|не требуется", sentence):
+                continue
+            match = re.search(terms, sentence, re.I)
+            if not match or _is_negated(sentence, match.start()):
+                continue
+            if raw and (not re.search(r"(?:build|develop|implement|design|разработ\w*|реализ\w*)", sentence)
+                        or re.search(r"\bwe (?:are |build|develop)|мы (?:созда[её]м|разрабатываем)", sentence)):
+                continue
+            return True
+    return False

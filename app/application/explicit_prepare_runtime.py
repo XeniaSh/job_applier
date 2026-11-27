@@ -22,6 +22,7 @@ def build_prepare_application_service(
     *,
     on_ready: Callable[[AutofillResult], None] | None = None,
     wait_for_review: Callable[[], None] | None = None,
+    resume_variant_override: str | None = None,
 ) -> PrepareApplicationService:
     """Wire the production AutofillService.
 
@@ -54,6 +55,7 @@ def build_prepare_application_service(
         cover_letter_language=cover_letter_language,
         cover_letter_pdf_font_path=cover_letter_pdf_font_path,
         resume_profiles=resume_profiles,
+        resume_variant_override=resume_variant_override,
         **autofill_kwargs,
     )
     return PrepareApplicationService(autofill, lifecycle)

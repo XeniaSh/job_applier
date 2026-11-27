@@ -63,7 +63,7 @@ class ResumeCacheService:
         force_upload: bool = False,
         upload_if_missing: bool = True,
     ) -> ResumeDeliveryResult:
-        canonical_name = normalize_resume_variant_id(resume_name)
+        canonical_name = normalize_resume_variant_id(resume_name, tuple(self._resume_paths))
         if canonical_name is None:
             raise ValueError(f"Unknown resume identifier: {resume_name}")
 

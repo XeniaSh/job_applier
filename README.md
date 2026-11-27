@@ -236,8 +236,12 @@ Buttons and statuses:
 
 ## Resume Setup
 
-There are exactly four canonical resume variants, configured in
-`resume_profiles.yaml` under these four keys, each in its own directory:
+The registry now supports Java, fintech and AI profiles for international, NZ
+and Russian-language applications. See [current configuration, nine-profile
+example and standalone Telegram Get resume](docs/resume-registry-and-retrieval.md)
+for migration and selection rules; Russian AI is optional. The compatibility
+details below describe the original four profiles, whose IDs and directories
+remain unchanged:
 
 | Key | Expected file | Resume title |
 | --- | --- | --- |

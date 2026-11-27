@@ -1,5 +1,8 @@
 profiles:
   - id: java_backend
+    market: international
+    specialization: java
+    language: en
     description: |
       General Java/Kotlin/Spring backend profile.
       Emphasizes banking, distributed systems, microservices and backend engineering.
@@ -7,6 +10,9 @@ profiles:
     pdf: resumes/java_backend/FirstName_LastName_Resume.pdf
 
   - id: ai_backend
+    market: international
+    specialization: ai
+    language: en
     description: |
       Same backend experience plus an AI-powered workflow automation project.
       Use only when the vacancy requires substantial, hands-on AI/LLM
@@ -16,13 +22,56 @@ profiles:
     pdf: resumes/ai_backend/FirstName_LastName_Resume.pdf
 
   - id: java_backend_nz
+    market: nz
+    specialization: java
+    language: en
     description: |
       Same as java_backend, for a Java/Kotlin/Spring backend position whose
       actual location is New Zealand.
     pdf: resumes/java_backend_nz/FirstName_LastName_Resume.pdf
 
   - id: ai_backend_nz
+    market: nz
+    specialization: ai
+    language: en
     description: |
       Same as ai_backend, for a substantial AI/LLM-integration position whose
       actual location is New Zealand.
     pdf: resumes/ai_backend_nz/FirstName_LastName_Resume.pdf
+
+  - id: java_backend_ru
+    market: ru
+    specialization: java
+    language: ru
+    description: Russian-language general Java/Kotlin backend profile.
+    pdf: resumes/java_backend_ru/FirstName_LastName_Resume.pdf
+
+  - id: fintech_backend
+    market: international
+    specialization: fintech
+    language: en
+    description: English backend profile for material banking, lending, payments or financial infrastructure duties.
+    pdf: resumes/fintech_backend/FirstName_LastName_Resume.pdf
+
+  - id: fintech_backend_nz
+    market: nz
+    specialization: fintech
+    language: en
+    description: Financial-domain backend profile for New Zealand vacancies.
+    pdf: resumes/fintech_backend_nz/FirstName_LastName_Resume.pdf
+
+  - id: fintech_backend_ru
+    market: ru
+    specialization: fintech
+    language: ru
+    description: Russian-language backend profile for material financial-domain duties.
+    pdf: resumes/fintech_backend_ru/FirstName_LastName_Resume.pdf
+
+  # Optional: omit this entry until the user supplies the Russian AI PDF.
+  # Missing PDFs are reported on retrieval/preparation, never at startup.
+  - id: ai_backend_ru
+    market: ru
+    specialization: ai
+    language: ru
+    description: Russian-language backend profile for substantial hands-on AI/LLM integration duties.
+    pdf: resumes/ai_backend_ru/FirstName_LastName_Resume.pdf

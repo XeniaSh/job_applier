@@ -68,7 +68,7 @@ def test_buttons_are_controlled_by_current_flag(monkeypatch, enabled, source):
     monkeypatch.setenv(FLAG, str(enabled))
     labels = [b.text for row in build_action_buttons(source, ID, POSTING) for b in row]
     assert (APPLICATION_PREPARE_BUTTON_TEXT in labels) is enabled
-    assert labels[-3:] == ["✅ Applied", "⏭ Skip", "🔗 Open vacancy"]
+    assert labels[-5:] == ["✅ Applied", "⏭ Skip", "📎 Get resume", "Other profile", "🔗 Open vacancy"]
     assert not source_supports_application_prepare("target_company:smartrecruiters:canva")
 
 

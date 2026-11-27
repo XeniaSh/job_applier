@@ -263,7 +263,9 @@ def test_raw_fallback_for_an_llm_powered_platform_stays_java() -> None:
         )
     )
     assert decision.is_ai is False
-    assert decision.variant is ResumeVariant.JAVA_BACKEND
+    # Payment API duties now select the financial-domain backend profile;
+    # the employer's LLM-powered product still does not select AI.
+    assert decision.variant is ResumeVariant.FINTECH_BACKEND
 
 
 def test_raw_fallback_at_our_llm_powered_company_stays_java() -> None:

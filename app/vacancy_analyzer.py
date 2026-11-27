@@ -18,6 +18,7 @@ from app.requirement_matcher import (
 )
 from app.resume_policy import ResumePolicyInput, decide_resume_variant, force_non_ai
 from app.skills_profile_loader import CandidateSkillsProfile
+from app.resume_profiles import ResumeProfiles
 from app.requirement_evidence import ordinary_benefit
 from app.title_rules import (
     RULE_EXPLICIT_JVM_BACKEND,
@@ -48,10 +49,12 @@ class VacancyAnalyzer:
         llm_client: LLMAnalyzerClient,
         skills_loader: Callable[[], CandidateSkillsProfile],
         prompt_loader: Callable[[], str],
+        resume_profiles: ResumeProfiles | None = None,
     ) -> None:
         self._llm_client = llm_client
         self._skills_loader = skills_loader
         self._prompt_loader = prompt_loader
+        self._resume_profiles = resume_profiles
 
     def analyze(self, vacancy: str, content_completeness: str = "FULL") -> VacancyEvaluation:
         completeness = content_completeness.upper().strip()
@@ -72,6 +75,7 @@ class VacancyAnalyzer:
                 content_completeness=completeness,
                 title=title_from_text or "",
                 vacancy_text=vacancy,
+                resume_profiles=self._resume_profiles,
             )
         if title_from_text:
             log_classification_rule(
@@ -130,7 +134,8 @@ class VacancyAnalyzer:
                 description=vacancy,
                 location=vacancy_location,
                 location_restrictions=extraction.location_restrictions,
-            )
+            ),
+            profiles=self._resume_profiles.profiles if self._resume_profiles else None,
         )
         recommended_resume = RecommendedResume.JAVA_AI if resume_decision.is_ai else RecommendedResume.JAVA
 
@@ -299,6 +304,7 @@ class VacancyAnalyzer:
             recommended_cover_template=_recommend_cover_template(extraction.role_type, extraction.short_summary),
             resume_variant=resume_decision.variant.value,
             resume_variant_reason=resume_decision.reason,
+            resume_selection_warning=resume_decision.profile_warning,
             resume_location_warning=resume_decision.location_warning,
             warning_signals=warning_signals,
             technical_blockers=comparison.technical_blockers,
@@ -319,6 +325,7 @@ def _build_deterministic_evaluation(
     content_completeness: str,
     title: str,
     vacancy_text: str = "",
+    resume_profiles: ResumeProfiles | None = None,
 ) -> VacancyEvaluation:
     decision = classification.match_strength
     assert decision is not None
@@ -346,9 +353,10 @@ def _build_deterministic_evaluation(
             ResumePolicyInput(
                 title=title,
                 location=_extract_location_from_vacancy_text(vacancy_text),
-            )
+            ), profiles=resume_profiles.profiles if resume_profiles else None,
         ),
         reason="Deterministic title-only classification always uses the Java/Kotlin backend resume.",
+        profiles=resume_profiles.profiles if resume_profiles else None,
     )
     return VacancyEvaluation(
         decision=decision,
@@ -367,6 +375,7 @@ def _build_deterministic_evaluation(
         recommended_cover_template=RecommendedCoverTemplate.GENERIC,
         resume_variant=resume_decision.variant.value,
         resume_variant_reason=resume_decision.reason,
+        resume_selection_warning=resume_decision.profile_warning,
         resume_location_warning=resume_decision.location_warning,
         warning_signals=[],
     )

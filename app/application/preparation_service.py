@@ -17,7 +17,6 @@ from app.llm_client import LLMClient
 from app.models import CoverLetterResult, VacancyEvaluation
 from app.profile_loader import CandidateProfileContext, load_candidate_profile_context
 from app.resume_policy import (
-    RESUME_VARIANT_IDS,
     ResumePolicyInput,
     decide_resume_variant,
     normalize_resume_variant_id,
@@ -265,17 +264,18 @@ class PreparationService:
                     f"Resume profiles configuration could not be loaded: {exc}"
                 ) from exc
 
+        if analysis.resume_selection_warning:
+            raise ApplicationPreparationError(analysis.resume_selection_warning, resume_variant=analysis.resume_variant)
         variant_id = analysis.resume_variant
         if variant_id:
             # An existing canonical choice is still validated against the
-            # four known variants (honoring legacy aliases), never trusted
+            # known/configured variants (honoring legacy aliases), never trusted
             # and passed through as an arbitrary string -- and never
             # silently substituted with a default on mismatch.
-            normalized_variant_id = normalize_resume_variant_id(variant_id)
+            normalized_variant_id = normalize_resume_variant_id(variant_id, profiles.ids)
             if normalized_variant_id is None:
                 raise ApplicationPreparationError(
-                    f"Cached resume variant {variant_id!r} is not one of the four canonical "
-                    f"resume variants (expected one of: {', '.join(RESUME_VARIANT_IDS)})."
+                    f"Cached resume variant {variant_id!r} is unknown or unconfigured."
                 )
             variant_id = normalized_variant_id
         else:
@@ -297,9 +297,11 @@ class PreparationService:
                     title=vacancy_meta.title,
                     description=analysis_text,
                     location=vacancy_meta.location,
-                )
+                ), profiles=profiles.profiles,
             )
             variant_id = decision.variant.value
+            if decision.profile_warning:
+                raise ApplicationPreparationError(decision.profile_warning, resume_variant=variant_id)
             analysis = analysis.model_copy(
                 update={
                     "resume_variant": variant_id,

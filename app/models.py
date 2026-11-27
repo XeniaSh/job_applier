@@ -209,6 +209,7 @@ class VacancyEvaluation(BaseModel):
     # silently treating an absent field as "java_backend".
     resume_variant: str = ""
     resume_variant_reason: str = ""
+    resume_selection_warning: str | None = None
     # Set only when the vacancy's location was missing, unparsable, or named
     # New Zealand alongside another location -- never set for an ordinary
     # non-NZ location. See app.resume_policy.ResumeVariantDecision.

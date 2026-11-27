@@ -156,6 +156,7 @@ from app.telegram.destinations import (
     configured_telegram_chat_ids,
     resolve_telegram_chat_id,
 )
+from app.telegram.resume_retrieval import handle_resume_retrieval
 from app.telegram.application_prepare import (
     FAILED_TEXT,
     STARTING_TEXT,
@@ -212,6 +213,7 @@ def build_analyzer(settings: Settings) -> VacancyAnalyzer:
         llm_client=llm_client,
         skills_loader=load_candidate_skills,
         prompt_loader=load_analysis_prompt,
+        resume_profiles=_load_configured_resume_profiles(settings),
     )
 
 
@@ -2033,7 +2035,7 @@ def _deliver_target_company_item(
         url=vacancy.url,
         decision=evaluation.decision.value,
         decision_reason=evaluation.decision_reason,
-        recommended_resume=evaluation.recommended_resume.value,
+        recommended_resume=evaluation.resume_variant or evaluation.recommended_resume.value,
     )
     save_snapshot = getattr(deliveries, "save_prepare_cache", None)
     if callable(save_snapshot):
@@ -2070,7 +2072,7 @@ def _deliver_target_company_item(
         nuances=evaluation.nuances,
         warnings=warnings,
         info_items=info_items,
-        recommended_resume=evaluation.recommended_resume.value,
+        recommended_resume=evaluation.resume_variant or evaluation.recommended_resume.value,
         employment_route=("Manual confirmation required" if item.recommendation is None
                           or item.recommendation.label == RECOMMENDATION_CHECK_MANUALLY
                           else "Support stated in posting; verify personal eligibility"),
@@ -4112,8 +4114,7 @@ def _deliver_pipeline_items(
             nuances=item.analysis_result.nuances,
             warnings=warnings,
             info_items=info_items,
-            recommended_resume=(item.analysis_result.resume_variant or item.analysis_result.recommended_resume.value)
-                if item.source in {"habr", "uzum"} else item.analysis_result.recommended_resume.value,
+            recommended_resume=item.analysis_result.resume_variant or item.analysis_result.recommended_resume.value,
             employment_route=("Manual confirmation required" if is_mixed_senior_staff(item.vacancy.title) else
                               item.habr_policy.recommendation.label if item.habr_policy is not None else
                               "Manual confirmation required" if _pipeline_employment_priority(item, companies)[0] == 3
@@ -5011,17 +5012,27 @@ def _dispatch_target_company_application_prepare(
             )
 
         try:
+            if cache is None:
+                cache = TargetCompanyAnalysisCache(DEFAULT_TARGET_COMPANY_ANALYSIS_CACHE_PATH)
+                cache.load()
             if service is None:
                 from app.application.explicit_prepare_runtime import build_prepare_application_service
 
+                resume_options = {}
+                cached_analysis = cache.get_by_identity(source, external_id)
+                cached_evaluation = getattr(cached_analysis, "evaluation", None)
+                if isinstance(cached_evaluation, VacancyEvaluation):
+                    if cached_evaluation.resume_selection_warning:
+                        send_outcome("Resume selection requires manual action. Use Get resume / Other profile; no browser was opened.")
+                        return
+                    if cached_evaluation.resume_variant:
+                        resume_options["resume_variant_override"] = cached_evaluation.resume_variant
                 service = build_prepare_application_service(
                     storage,
                     on_ready=on_ready,
                     wait_for_review=lambda: registry.wait_for_done(session_id),
+                    **resume_options,
                 )
-            if cache is None:
-                cache = TargetCompanyAnalysisCache(DEFAULT_TARGET_COMPANY_ANALYSIS_CACHE_PATH)
-                cache.load()
             outcome = run_explicit_application_prepare(
                 source=source,
                 external_id=external_id,
@@ -5196,6 +5207,21 @@ def _process_callback_update(
     except ValueError:
         if callback_id:
             client.answer_callback_query(callback_id, text="Некорректное действие")
+        return
+
+    if action in {"getcv", "cvmenu"}:
+        sender = callback.get("from", {})
+        if not isinstance(sender, dict) or str(sender.get("id", "")) not in allowed:
+            if callback_id:
+                client.answer_callback_query(callback_id, text="Получение резюме недоступно для этого пользователя")
+            return
+        cache = application_prepare_cache
+        if cache is None and source.startswith("target_company:"):
+            cache = TargetCompanyAnalysisCache(DEFAULT_TARGET_COMPANY_ANALYSIS_CACHE_PATH)
+            cache.load()  # read only; never refresh or save on retrieval
+        handle_resume_retrieval(action=action, token=action_token, source=source, external_id=external_id,
+            chat_id=callback_chat_id, message_id=int(message.get("message_id", 0)), callback_id=callback_id,
+            client=client, storage=storage, profiles_path=Settings().resume_profiles_path, analysis_cache=cache)
         return
 
     if source in {"habr", "uzum"} and action not in {"applied", "skip", "undo"}:
@@ -5967,8 +5993,7 @@ def _rebuild_sent_card(
                 nuances=evaluation.nuances,
                 warnings=warnings,
                 info_items=info_items,
-                recommended_resume=(evaluation.resume_variant or evaluation.recommended_resume.value)
-                    if source in {"habr", "uzum"} else evaluation.recommended_resume.value,
+                recommended_resume=evaluation.resume_variant or evaluation.recommended_resume.value,
                 content_completeness=str(cached.get("content_completeness") or "PARTIAL"),
                 decision_reason=evaluation.decision_reason,
                 employment_route="CHECK_MANUALLY" if source in {"habr", "uzum"} else None,
@@ -6371,8 +6396,7 @@ def _upsert_history_item(item: LinkedInProcessedVacancy) -> None:
         url=item.url,
         decision=evaluation.decision.value if evaluation else None,
         decision_reason=(evaluation.decision_reason if evaluation else item.decision_reason),
-        recommended_resume=((evaluation.resume_variant or evaluation.recommended_resume.value) if item.source in {"habr", "uzum"}
-                            else evaluation.recommended_resume.value) if evaluation else None,
+        recommended_resume=(evaluation.resume_variant or evaluation.recommended_resume.value) if evaluation else None,
     )
     analysis_text = item.analysis_text
     if not analysis_text and item.vacancy_json:

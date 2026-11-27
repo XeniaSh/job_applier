@@ -9,7 +9,6 @@ import yaml
 from app.pdf_validation import InvalidPdfError, validate_pdf_file
 from app.resume_policy import (
     LEGACY_RESUME_VARIANT_ALIASES_BY_CANONICAL,
-    RESUME_VARIANT_IDS,
     normalize_resume_variant_id,
 )
 
@@ -27,6 +26,21 @@ class ResumeProfile:
     id: str
     description: str
     pdf: Path
+    market: str = ""
+    specialization: str = ""
+    language: str = ""
+
+    def __post_init__(self) -> None:
+        # Old four-profile files remain valid; explicit metadata wins. No PDF
+        # contents are used to classify a profile.
+        canonical = normalize_resume_variant_id(self.id)
+        if canonical:
+            market = "nz" if canonical.endswith("_nz") else "ru" if canonical.endswith("_ru") else "international"
+            defaults = {"market": market, "specialization": canonical.split("_", 1)[0],
+                        "language": "ru" if market == "ru" else "en"}
+            for key, value in defaults.items():
+                if not getattr(self, key):
+                    object.__setattr__(self, key, value)
 
 
 @dataclass(frozen=True)
@@ -47,7 +61,7 @@ class ResumeProfiles:
         found = next((profile for profile in self.profiles if profile.id == normalized), None)
         if found is not None:
             return found
-        canonical = normalize_resume_variant_id(normalized)
+        canonical = normalize_resume_variant_id(normalized, self.ids)
         if canonical is None:
             return None
         if canonical != normalized:
@@ -122,9 +136,17 @@ def load_resume_profiles(
                 id=profile_id,
                 description=description,
                 pdf=pdf_path,
+                market=str(item.get("market") or "").strip(),
+                specialization=str(item.get("specialization") or "").strip(),
+                language=str(item.get("language") or "").strip(),
             )
         )
         seen_ids.add(profile_id)
+        profile = profiles[-1]
+        if (profile.market not in {"international", "nz", "ru"}
+                or profile.specialization not in {"java", "fintech", "ai"}
+                or profile.language not in {"en", "ru"}):
+            raise ResumeProfilesLoadError(f"Resume profile '{profile_id}' requires valid market, specialization and language metadata.")
 
     loaded = ResumeProfiles(tuple(profiles), default_profile_id=default_profile_id)
     _ = loaded.default
@@ -152,7 +174,7 @@ def resolve_configured_resume_variant(
     profiles: ResumeProfiles,
     variant_id: str,
 ) -> tuple[ResumeProfile | None, Path | None, str | None]:
-    """Resolve one of the four canonical variant ids (or a legacy alias) to
+    """Resolve a configured profile id (or a legacy alias) to
     its configured, strictly validated PDF. Fails closed with an actionable
     warning naming the missing/invalid variant -- never substitutes the
     default profile or any other variant.
@@ -161,7 +183,7 @@ def resolve_configured_resume_variant(
     if profile is None:
         return None, None, (
             f"Resume variant '{variant_id}' is not configured in the resume profiles "
-            f"(expected one of: {', '.join(RESUME_VARIANT_IDS)})."
+            f"(configured: {', '.join(profiles.ids)})."
         )
     path, warning = resolve_validated_resume_path(profile)
     return profile, path, warning

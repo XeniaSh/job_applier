@@ -11,6 +11,8 @@ MAX_MESSAGE_LEN = 3500
 def card_display_sections(evaluation, *, feasibility=None) -> tuple[list[str], list[str]]:
     """Split evaluation into Telegram warnings vs informational metadata."""
     warnings: list[str] = []
+    if getattr(evaluation, "resume_selection_warning", None):
+        warnings.append(evaluation.resume_selection_warning)
     unverified = feasibility is not None and feasibility.unverified_restriction_flags
     if unverified:
         warnings.append("Cached/extracted restrictions are unverified; confirm employment eligibility")
@@ -280,6 +282,11 @@ def _human_resume_name(value: str) -> str:
         "ai_backend": "Software Engineer | AI Automation & LLM Integration",
         "java_backend_nz": "Java Backend Engineer (New Zealand)",
         "ai_backend_nz": "Software Engineer | Backend & AI Integration (New Zealand)",
+        "java_backend_ru": "Java Backend Engineer (Russian)",
+        "fintech_backend": "Financial-domain Backend Engineer",
+        "fintech_backend_nz": "Financial-domain Backend Engineer (New Zealand)",
+        "fintech_backend_ru": "Financial-domain Backend Engineer (Russian)",
+        "ai_backend_ru": "Backend & AI Integration (Russian)",
         # Persisted records created before resume profiles used profile IDs.
         "java-backend": "Java Backend",
         "kotlin-backend": "Kotlin Backend",

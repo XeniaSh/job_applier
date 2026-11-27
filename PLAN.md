@@ -1,5 +1,18 @@
 # JobApplier — Implementation Plan
 
+## P1 — Resume registry and independent Telegram retrieval (2026-11-27)
+
+Implemented offline: configurable market/language/specialization metadata,
+Java/fintech/AI × international/NZ/RU IDs, backward-compatible original four IDs
+and cached choices, optional Russian AI, explicit missing-profile handling.
+Standalone authorized Get resume/Other profile controls use existing delivery
+identities, validated configured PDFs and cached recommendations without Prepare,
+LLM/browser calls or lifecycle writes. Discovery-only Habr/Uzum supported through
+the same handler as ATS. User supplies PDFs/private configuration; live Telegram
+acceptance pending. See [registry and migration](docs/resume-registry-and-retrieval.md).
+Local BFT SQL/Maven and restriction-presentation diagnostics follow separately;
+no HH integration or global policy audit in this task.
+
 ## P1 — Uzum discovery pilot (2026-11-27)
 
 Bounded read-only pilot complete: 71 unique public vacancies; four full detail

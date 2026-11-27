@@ -275,7 +275,8 @@ def test_habr_source_mapping_and_manual_buttons_only():
     assert map_source_to_code("habr") == "hb" and map_code_to_source("hb") == "habr"
     rows = build_action_buttons("habr", "1000000001", vacancy().url)
     callbacks = [b.callback_data for row in rows for b in row if b.callback_data]
-    assert callbacks == ["applied:hb:1000000001", "skip:hb:1000000001"]
+    assert callbacks == ["applied:hb:1000000001", "skip:hb:1000000001",
+                         "getcv:hb:1000000001", "cvmenu:hb:1000000001"]
     undo = build_archived_buttons(vacancy().url, source="habr", external_id="1000000001", action_id="token")
     assert parse_callback_data(undo[0][0].callback_data) == ("undo", "habr", "1000000001", "token")
 

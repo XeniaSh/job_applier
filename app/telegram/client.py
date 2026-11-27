@@ -406,8 +406,15 @@ def build_action_buttons(source: str, external_id: str, url: str, *, allow_prepa
         rows.append([TelegramInlineButton(text="🛠 Prepare", callback_data=prepare_data)])
     rows.append([TelegramInlineButton(text="✅ Applied", callback_data=applied_data)])
     rows.append([TelegramInlineButton(text="⏭ Skip", callback_data=skip_data)])
+    rows.append(resume_action_row(source, external_id))
     rows.append([TelegramInlineButton(text="🔗 Open vacancy", url=validated_url)])
     return rows
+
+
+def resume_action_row(source: str, external_id: str) -> list[TelegramInlineButton]:
+    code = map_source_to_code(source)
+    return [TelegramInlineButton(text="📎 Get resume", callback_data=_callback_data("getcv", code, external_id)),
+            TelegramInlineButton(text="Other profile", callback_data=_callback_data("cvmenu", code, external_id))]
 
 
 def build_prepared_application_buttons(source: str, external_id: str, url: str) -> list[list[TelegramInlineButton]]:
@@ -423,6 +430,7 @@ def build_prepared_application_buttons(source: str, external_id: str, url: str) 
         [TelegramInlineButton(text="🔗 Open vacancy", url=validated_url)],
         [TelegramInlineButton(text="✅ Applied", callback_data=applied_data)],
         [TelegramInlineButton(text="⏭ Skip", callback_data=skip_data)],
+        resume_action_row(source, external_id),
     ]
 
 
@@ -619,11 +627,11 @@ def parse_callback_data(value: str) -> tuple[str, str, str, str | None]:
     if len(parts) == 3:
         action, source_code, external_id = parts
         action_id = None
-    elif len(parts) == 4 and parts[0] == "undo":
+    elif len(parts) == 4 and parts[0] in {"undo", "getcv", "cvmenu"}:
         action, source_code, external_id, action_id = parts
     else:
         raise ValueError("Malformed callback data.")
-    if action not in {"skip", "prepare", "applied", "copy", "resume", "undo", APPLICATION_PREPARE_ACTION}:
+    if action not in {"skip", "prepare", "applied", "copy", "resume", "undo", "getcv", "cvmenu", APPLICATION_PREPARE_ACTION}:
         raise ValueError("Unsupported callback action.")
     if not external_id.strip():
         raise ValueError("Invalid external id in callback data.")
@@ -631,6 +639,10 @@ def parse_callback_data(value: str) -> tuple[str, str, str, str | None]:
         external_id = _expand_compact_external_id(external_id)
     if action == "undo" and (not action_id or not action_id.strip()):
         raise ValueError("Invalid undo action id.")
+    if action == "getcv" and action_id is not None and not re.fullmatch(r"[a-f0-9]{8}", action_id):
+        raise ValueError("Invalid profile token.")
+    if action == "cvmenu" and action_id is not None and not re.fullmatch(r"[0-9]{1,4}", action_id):
+        raise ValueError("Invalid menu page.")
     source = map_code_to_source(source_code)
     return action, source, external_id, action_id
 

@@ -136,7 +136,7 @@ def test_source_identity_and_action_buttons_are_discovery_only():
     assert map_code_to_source("uz") == "uzum"
     buttons = build_action_buttons("uzum", "1958", "https://people.uzum.com/career/ru/vacancies/1958")
     actions = [parse_callback_data(b.callback_data)[0] for row in buttons for b in row if b.callback_data]
-    assert actions == ["applied", "skip"]
+    assert actions == ["applied", "skip", "getcv", "cvmenu"]
 
 
 def test_default_off_and_configuration_failure_do_not_disable_other_collectors(tmp_path, monkeypatch):
