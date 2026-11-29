@@ -96,7 +96,7 @@ def test_ashby_boards_cover_verified_companies_with_unique_slugs() -> None:
     config = load_target_companies_config(DEFAULT_TARGET_COMPANIES_PATH)
 
     ashby_companies = [company for company in config.companies if company.watcher_type == "ashby"]
-    assert len(ashby_companies) == 19
+    assert len(ashby_companies) == 20
 
     expected_name_to_slug = {
         "TravelPerk / Perk": "Perk",
@@ -118,6 +118,7 @@ def test_ashby_boards_cover_verified_companies_with_unique_slugs() -> None:
         "Airwallex": "airwallex",
         "Partly": "partly.com",
         "Halter": "halter",
+        "Xero": "xero",
     }
     assert {company.name for company in ashby_companies} == set(expected_name_to_slug)
 
@@ -143,19 +144,26 @@ def test_ashby_boards_cover_verified_companies_with_unique_slugs() -> None:
         for company in ashby_companies
         if company.name not in {"TravelPerk / Perk", "Airwallex"}
     ]
-    assert len(newly_added_ashby_companies) == 17
+    assert len(newly_added_ashby_companies) == 18
 
-    # Halter is the sole explicit exception: its public "Senior Engineers -
-    # Product & Engineering" listing (job 47506f11-a952-4b34-9672-75195b50566c)
-    # only matches hiring criteria via one extra, Halter-specific full-title
-    # phrase appended after the standard keywords; every other Ashby board
-    # still uses the standard list verbatim.
+    # Only Halter and Xero add narrow, reviewed title phrases to the standard
+    # backend keywords; no shared title policy is widened.
     for company in newly_added_ashby_companies:
         assert company.relocation_status in {"mixed_check_per_role", "remote_global"}
         if company.name == "Halter":
             assert company.role_title_keywords == [
                 *_STANDARD_ROLE_TITLE_KEYWORDS,
                 "senior engineers - product & engineering",
+            ]
+        elif company.name == "Xero":
+            assert company.role_title_keywords == [
+                *_STANDARD_ROLE_TITLE_KEYWORDS,
+                "senior full stack engineer - ai harness",
+                "senior engineer - product & tech: operations",
+            ]
+            assert company.remote == "limited"
+            assert company.known_hiring_locations == [
+                "Auckland, New Zealand", "Wellington, New Zealand",
             ]
         else:
             assert company.role_title_keywords == _STANDARD_ROLE_TITLE_KEYWORDS

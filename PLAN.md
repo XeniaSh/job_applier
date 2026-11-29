@@ -2125,3 +2125,17 @@ application cohorts using human responses, screens, interviews and viable offers
 F2 lead-warning and F3/F4 AI evidence fixes remain separate bounded follow-ups.
 Endava and EROAD/Workday move below this revised employment roadmap. No new
 SmartRecruiters Prepare browser work, submission, cache reset or broad refactor.
+
+
+## P1 — Xero New Zealand discovery (2026-11-29)
+
+Locally integrated through existing Ashby configuration: live feed 200, 117
+normalized postings, 23 NZ metadata matches, four NZ engineering ads reviewed.
+Two Xero-only title phrases admit three backend/AI ads; no current NZ Java/Kotlin
+opening. C#/.NET and production-AI experience gaps still need normal technical
+review; unknown sponsorship remains CHECK_MANUALLY if technically suitable.
+No accreditation-based sponsorship inference or shared policy/adapter changes.
+Sixty focused tests pass. Activation pending normal installation/restart with
+existing Target Companies settings; no production writes or resume changes.
+See [pilot and activation](docs/xero-discovery.md).
+HH stays independently paused on approved API access.

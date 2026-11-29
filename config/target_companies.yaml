@@ -1003,6 +1003,37 @@ companies:
       - Verified public Ashby job board (slug halter) via the read-only postings API on 2026-10-08; 257 open postings, 82 in New Zealand, and the standard 8-keyword title filter passed 5 of the NZ postings.
       - Observed Auckland roles list an OnSite workplace. Remote policy is not confirmed company-wide beyond these roles; check per role. Relocation/visa sponsorship is not confirmed company-wide; check per role.
 
+  - name: Xero
+    priority: A
+    category: accounting_software
+    language: english
+    russian_speaking_signal: false
+    hiring_modes: [hybrid, remote]
+    relocation_status: mixed_check_per_role
+    known_hiring_locations: ["Auckland, New Zealand", "Wellington, New Zealand"]
+    remote: limited
+    java_backend_relevance: medium
+    role_keywords: [backend, java, kotlin, distributed systems, ai integration]
+    role_title_keywords:
+      - backend
+      - back-end
+      - java
+      - jvm
+      - kotlin
+      - server
+      - platform engineer
+      - software engineer
+      - senior full stack engineer - ai harness
+      - "senior engineer - product & tech: operations"
+    ats: ashby
+    watcher_type: ashby
+    career_url: https://jobs.ashbyhq.com/xero
+    job_board_url: https://jobs.ashbyhq.com/xero
+    notes:
+      - Public Ashby feed verified 2026-11-29; two Xero-only title phrases admit reviewed backend/AI integration roles without accepting generic full-stack titles.
+      - AI Harness involves C#/.NET/SQL Server modernisation; Operations requires shipped production AI systems, with Python/TypeScript or similar. Normal technical assessment still applies.
+      - NZ/Australia remote and hybrid work is location-limited, not worldwide. Sponsorship and work authorization remain unknown unless evidenced per vacancy; employer accreditation is not sponsorship confirmation.
+
   - name: PayPay
     priority: A
     category: fintech_payments
