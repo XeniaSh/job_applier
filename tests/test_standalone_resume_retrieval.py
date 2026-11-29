@@ -54,7 +54,8 @@ def invoke(tmp_path, monkeypatch, *, source="habr", variant="java_backend_ru", a
 
 
 @pytest.mark.parametrize("source", ["habr", "uzum", "linkedin-email", "target_company:greenhouse:acme",
-    "target_company:lever:acme", "target_company:ashby:acme", "target_company:smartrecruiters:Wise"])
+    "target_company:lever:acme", "target_company:ashby:acme", "target_company:smartrecruiters:Wise",
+    "target_company:workable:datacom1"])
 def test_retrieve_without_prepare_or_lifecycle_changes(tmp_path, monkeypatch, source):
     profiles, client, click, storage = invoke(tmp_path, monkeypatch, source=source)
     click()

@@ -17,6 +17,18 @@ production extraction was unavailable in existing sanitized evidence, so no
 historical score change is claimed. See [bounded diagnostics](docs/resume-bft-diagnostics-2026-11-27.md).
 No HH integration or global policy audit in this task.
 
+## P1 — Datacom New Zealand discovery (2026-11-29)
+
+Local default-off Datacom public Workable discovery is implemented through the
+existing Target Companies pipeline. Pilot: 181 location rows / 72 shortcodes,
+34 NZ identities; three backend review candidates, no backend AI opening identified.
+Java contracts require integration expertise and have unconfirmed employee/visa
+routes; the Tauranga full-time developer role does not state permanence or visa
+support. Unknown eligibility stays manual; accreditation is not sponsorship.
+No shared policy or Prepare adapter changes. Activation pending installation and
+`DATACOM_DISCOVERY_ENABLED=true`; preserve private resumes/cache/history.
+See [pilot and activation](docs/datacom-discovery.md).
+
 ## P1 — Uzum discovery pilot (2026-11-27)
 
 Bounded read-only pilot complete: 71 unique public vacancies; four full detail

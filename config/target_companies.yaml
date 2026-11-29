@@ -1077,3 +1077,26 @@ companies:
       - Current Auckland Senior Software Engineer posting (id 0e7dd2e6-aeea-426c-b46c-f1293da08bd0) names Java in the stack; two India Senior Software Engineer Backend & AI-Enabled postings are also current. These three postings are labeled remote within their listed locations.
       - Sponsorship/relocation is NOT confirmed company-wide; relocation_status is mixed_check_per_role and eligibility must be checked per role.
       - exclude_title_keywords excludes a French-speaking platform role and a full-stack role, in addition to the standard title filter, to keep the conservative backend/Java focus.
+
+
+  - name: Datacom
+    priority: A
+    category: technology_services
+    language: english
+    russian_speaking_signal: false
+    hiring_modes: [on_site, hybrid]
+    relocation_status: mixed_check_per_role
+    known_hiring_locations: ["Auckland, New Zealand", "Wellington, New Zealand", "Christchurch, New Zealand", "Tauranga, New Zealand"]
+    remote: limited
+    java_backend_relevance: high
+    role_title_keywords: [java, kotlin, backend, back-end, software engineer, senior developer]
+    exclude_title_keywords: [technical lead]
+    ats: workable
+    watcher_type: workable
+    career_url: https://apply.workable.com/datacom1/
+    job_board_url: https://apply.workable.com/datacom1/
+    notes:
+      - Public Workable feed verified 2026-11-29. NZ-only discovery is gated by DATACOM_DISCOVERY_ENABLED=false by default; no Workable Prepare support.
+      - Deduplicate location rows by shortcode and retain all advertised locations. Full-time labels do not prove permanence or an employee agreement; contract terms in the full description take precedence.
+      - Java/Spring contract roles may require MuleSoft/CloudHub or another integration platform and existing Auckland presence. A daily-rate or independent engagement is not a confirmed employee visa route.
+      - Sponsorship, job-check support and legal engagement must be confirmed per vacancy. Employer accreditation alone is not sponsorship; technically suitable unresolved cases remain manual review.

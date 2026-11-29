@@ -98,6 +98,7 @@ class Settings(PrepareFeatureSettings):
     habr_discovery_enabled: bool = False
     habr_discovery_config_path: Path = Path("config/habr_discovery.yaml")
     uzum_discovery_enabled: bool = False
+    datacom_discovery_enabled: bool = False
     uzum_discovery_config_path: Path = Path("config/uzum_discovery.yaml")
 
     @field_validator(

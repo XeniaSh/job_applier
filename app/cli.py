@@ -26,6 +26,10 @@ from app.collectors.hh_collector import DEFAULT_HH_QUERIES, HHCollector, HHColle
 from app.collectors.greenhouse_collector import GreenhouseCollectionError, GreenhouseCollector
 from app.collectors.habr_discovery import HabrDiscovery, HabrPolicy, load_habr_config
 from app.collectors.uzum_discovery import UzumDiscovery, load_uzum_config
+from app.company_watch.watchers.datacom import (
+    DATACOM_SOURCE, DatacomTargetWatcher, DatacomWatchResult,
+    is_datacom_target, is_datacom_vacancy_url,
+)
 from app.application.prepare_application import BLOCKED_SKIP
 from app.company_watch.analysis_cache import (
     DEFAULT_TARGET_COMPANY_ANALYSIS_CACHE_PATH,
@@ -1426,6 +1430,9 @@ def _has_unconfirmed_application_form(vacancy: NormalizedVacancy) -> bool:
     for the matching vacancy external_id as a delivery signal. The registered
     Wise Prepare path separately revalidates fresh identity and the rendered form.
     """
+    if vacancy.source == DATACOM_SOURCE:
+        # Public discovery link only; never a Workable Prepare capability.
+        return not is_datacom_vacancy_url(vacancy.url, vacancy.external_id)
     if vacancy.source.startswith(_TARGET_COMPANY_LEVER_SOURCE_PREFIX):
         return not is_canonical_lever_hosted_url(vacancy.url)
     if vacancy.source.startswith(_TARGET_COMPANY_ASHBY_SOURCE_PREFIX):
@@ -1473,6 +1480,8 @@ def _target_company_form_provider(source: str) -> str:
     Falls back to "unknown" for any source outside the Target Companies
     watchers so the diagnostic never guesses at an unrecognized provider.
     """
+    if source == DATACOM_SOURCE:
+        return "workable"
     if source.startswith(_TARGET_COMPANY_GREENHOUSE_SOURCE_PREFIX):
         return "greenhouse"
     if source.startswith(_TARGET_COMPANY_LEVER_SOURCE_PREFIX):
@@ -1705,6 +1714,7 @@ def _run_target_companies_cycle(
     lever_watcher: LeverTargetWatcher | None = None,
     ashby_watcher: AshbyTargetWatcher | None = None,
     smartrecruiters_watcher: SmartRecruitersTargetWatcher | None = None,
+    datacom_watcher: DatacomTargetWatcher | None = None,
     telegram_client: TelegramClient | None = None,
 ) -> _TargetCompaniesCycleResult:
     chat_id = _target_companies_run_chat_id(settings)
@@ -1731,12 +1741,16 @@ def _run_target_companies_cycle(
     greenhouse_companies = [item for item in allowed_companies if is_greenhouse_target(item)]
     lever_companies = [item for item in allowed_companies if is_lever_target(item)]
     ashby_companies = [item for item in allowed_companies if is_ashby_target(item)]
+    datacom_companies = [item for item in allowed_companies if is_datacom_target(item)] if getattr(
+        settings, "datacom_discovery_enabled", False
+    ) else []
     smartrecruiters_companies = [
         item
         for item in allowed_companies
         if is_smartrecruiters_target(item) and _is_approved_smartrecruiters_company(item)
     ]
-    if not greenhouse_companies and not lever_companies and not ashby_companies and not smartrecruiters_companies:
+    if not any((greenhouse_companies, lever_companies, ashby_companies,
+                smartrecruiters_companies, datacom_companies)):
         _run_log("Target companies: skipped (no supported target companies)", component="main")
         return _TargetCompaniesCycleResult(enabled=False, skip_reason="no_supported_target_companies")
 
@@ -1760,13 +1774,18 @@ def _run_target_companies_cycle(
     analysis_cache.load()
     companies_by_name = {
         item.name.casefold(): item
-        for item in (*greenhouse_companies, *lever_companies, *ashby_companies, *smartrecruiters_companies)
+        for item in (*greenhouse_companies, *lever_companies, *ashby_companies,
+                     *smartrecruiters_companies, *datacom_companies)
     }
     greenhouse_watch_result = _run_watch_stage(
         "greenhouse", greenhouse_companies, (watcher or GreenhouseTargetWatcher()).watch
     )
     lever_watch_result = _run_watch_stage("lever", lever_companies, (lever_watcher or LeverTargetWatcher()).watch)
     ashby_watch_result = _run_watch_stage("ashby", ashby_companies, (ashby_watcher or AshbyTargetWatcher()).watch)
+    datacom_watch_result = (
+        _run_watch_stage("workable", datacom_companies, (datacom_watcher or DatacomTargetWatcher()).watch)
+        if datacom_companies else DatacomWatchResult([], [])
+    )
     if smartrecruiters_watcher is None and smartrecruiters_companies:
         smartrecruiters_watcher = SmartRecruitersTargetWatcher(
             page_limit=100, max_pages=10, max_detail_fetches=100
@@ -1781,12 +1800,14 @@ def _run_target_companies_cycle(
         *lever_watch_result.vacancies,
         *ashby_watch_result.vacancies,
         *smartrecruiters_watch_result.vacancies,
+        *datacom_watch_result.vacancies,
     ]
     watch_errors = [
         *greenhouse_watch_result.errors,
         *lever_watch_result.errors,
         *ashby_watch_result.errors,
         *smartrecruiters_watch_result.errors,
+        *datacom_watch_result.errors,
     ]
 
     provider_funnels: dict[str, _ProviderFunnelCounts] = {
@@ -1813,6 +1834,12 @@ def _run_target_companies_cycle(
             raw_fetched=smartrecruiters_watch_result.raw_fetched,
             title_prefilter_pass=smartrecruiters_watch_result.title_matched_count,
             watcher_errors=len(smartrecruiters_watch_result.errors) + len(smartrecruiters_watch_result.job_errors),
+        ),
+        "workable": _ProviderFunnelCounts(
+            configured_companies=len(datacom_companies),
+            raw_fetched=datacom_watch_result.raw_fetched,
+            title_prefilter_pass=len(datacom_watch_result.vacancies),
+            watcher_errors=len(datacom_watch_result.errors),
         ),
     }
 
@@ -1963,6 +1990,8 @@ def _run_target_companies_cycle(
     )
     for provider_name in ("greenhouse", "lever", "ashby", "smartrecruiters"):
         _log_provider_funnel(provider_name, provider_funnels[provider_name])
+    if datacom_companies:
+        _log_provider_funnel("workable", provider_funnels["workable"])
     _log_smartrecruiters_bounds(smartrecruiters_watch_result)
     _log_target_company_outcomes(outcome_counts)
     if verbose:
@@ -5224,9 +5253,10 @@ def _process_callback_update(
             client=client, storage=storage, profiles_path=Settings().resume_profiles_path, analysis_cache=cache)
         return
 
-    if source in {"habr", "uzum"} and action not in {"applied", "skip", "undo"}:
+    if (source in {"habr", "uzum"} or source.startswith("target_company:workable:")) and action not in {"applied", "skip", "undo"}:
         if callback_id:
-            client.answer_callback_query(callback_id, text="Для " + ("Habr" if source == "habr" else "Uzum") + " доступен только ручной отклик")
+            label = "Habr" if source == "habr" else "Uzum" if source == "uzum" else "Datacom"
+            client.answer_callback_query(callback_id, text="Для " + label + " доступен только ручной отклик")
         return
 
     message_id = int(message.get("message_id", 0))
