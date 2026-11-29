@@ -139,22 +139,23 @@ def test_history_filtering_and_stats(monkeypatch, tmp_path: Path) -> None:
     filtered_company = storage.list_application_history(company="company a", limit=10)
     assert len(filtered_company) == 2
 
-    monkeypatch.setattr(cli_module, "TelegramDeliveryStorage", lambda: TelegramDeliveryStorage(db_path=db_path))
-    stats_output = CliRunner().invoke(cli_module.app, ["application-stats", "--days", "30"])
+    monkeypatch.chdir(tmp_path)
+    stats_output = CliRunner().invoke(cli_module.app, ["application-stats", "--days", "30", "--db-path", str(db_path), "--group-by", "employer"])
     assert stats_output.exit_code == 0
-    assert "Found: 3" in stats_output.output
-    assert "Sent to Telegram: 3" in stats_output.output
-    assert "Prepared: 2" in stats_output.output
-    assert "Applied: 1" in stats_output.output
-    assert "Skipped: 1" in stats_output.output
-    assert "Sent -> Prepared: 66.7%" in stats_output.output
-    assert "Prepared -> Applied: 50.0%" in stats_output.output
+    assert "history_recorded: 3" in stats_output.output
+    assert "sent: 3" in stats_output.output
+    assert "prepared: 2" in stats_output.output
+    assert "applied_mark: 1" in stats_output.output
+    assert "skipped_mark: 1" in stats_output.output
+    assert "Sent -> Prepared: 66.7% (2/3)" in stats_output.output
+    assert "Prepared -> Applied mark: 50.0% (1/2)" in stats_output.output
     assert "Company A: 2" in stats_output.output
-    assert "java-backend: 2" in stats_output.output
+    profiles = CliRunner().invoke(cli_module.app, ["application-stats", "--db-path", str(db_path), "--group-by", "recommended_resume"])
+    assert "java_backend: 2" in profiles.output
 
     history_output = CliRunner().invoke(
         cli_module.app,
-        ["application-history", "--status", "APPLIED", "--limit", "10"],
+        ["application-history", "--status", "APPLIED", "--limit", "10", "--db-path", str(db_path)],
     )
     assert history_output.exit_code == 0
     assert "APPLIED" in history_output.output
@@ -163,13 +164,14 @@ def test_history_filtering_and_stats(monkeypatch, tmp_path: Path) -> None:
 
 def test_empty_stats_and_empty_history(monkeypatch, tmp_path: Path) -> None:
     db_path = tmp_path / "jobs.db"
-    monkeypatch.setattr(cli_module, "TelegramDeliveryStorage", lambda: TelegramDeliveryStorage(db_path=db_path))
-    stats = CliRunner().invoke(cli_module.app, ["application-stats", "--days", "30"])
+    TelegramDeliveryStorage(db_path=db_path)
+    monkeypatch.chdir(tmp_path)
+    stats = CliRunner().invoke(cli_module.app, ["application-stats", "--days", "30", "--db-path", str(db_path)])
     assert stats.exit_code == 0
-    assert "Sent -> Prepared: 0.0%" in stats.output
-    assert "Prepared -> Applied: 0.0%" in stats.output
+    assert "Sent -> Prepared: n/a (0/0)" in stats.output
+    assert "Prepared -> Applied mark: n/a (0/0)" in stats.output
 
-    history = CliRunner().invoke(cli_module.app, ["application-history"])
+    history = CliRunner().invoke(cli_module.app, ["application-history", "--db-path", str(db_path)])
     assert history.exit_code == 0
     assert "Application history is empty." in history.output
 

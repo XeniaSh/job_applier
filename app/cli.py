@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -120,7 +121,7 @@ from app.models import Decision, VacancyEvaluation
 from app.prompt_loader import PromptLoadError, load_analysis_prompt
 from app.resume_profiles import ResumeProfiles, load_resume_profiles
 from app.skills_profile_loader import SkillsProfileLoadError, load_candidate_skills
-from app.storage.seen_jobs import SeenJobsStorage
+from app.storage.seen_jobs import DEFAULT_DB_PATH, SeenJobsStorage
 from app.storage.imap_checkpoint import ImapCheckpointStorage
 from app.storage.telegram_delivery import (
     ALLOWED_STATUSES,
@@ -181,7 +182,6 @@ from app.telegram.formatter import (
     format_telegram_card_html,
 )
 from app.telegram.models import (
-    ApplicationHistoryRecord,
     TelegramDeliveryRecord,
     TelegramInlineButton,
     TelegramResumeCacheRecord,
@@ -3397,61 +3397,112 @@ def telegram_debug(
     _print_delivery_debug_table(rows)
 
 
+def _application_report_reader(db_path: Path, cache_path: Path | None = None):
+    from app.storage.application_reporting import ApplicationReportReader
+
+    try:
+        return ApplicationReportReader(db_path, analysis_cache_path=cache_path)
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        typer.secho(f"Report unavailable ({type(exc).__name__}). Use an existing database; no database was created.",
+                    err=True, fg=typer.colors.RED)
+        raise typer.Exit(code=2) from exc
+
+
 @app.command("application-history")
 def application_history(
-    status: str | None = typer.Option(None, "--status"),
+    status: str | None = typer.Option(None, "--status", help="Filter current identity status, not historical events."),
     source: str | None = typer.Option(None, "--source"),
     company: str | None = typer.Option(None, "--company"),
     limit: int = typer.Option(50, "--limit", min=1),
+    days: int | None = typer.Option(None, "--days", min=1, help="Rolling UTC days, e.g. 1, 7, 30; default all time."),
+    all_time: bool = typer.Option(False, "--all-time"),
+    date_field: str = typer.Option("activity", "--date-field", help="activity (latest retained milestone), first_seen_at, sent_at, prepared_at, applied_at, skipped_at."),
+    db_path: Path = typer.Option(DEFAULT_DB_PATH, "--db-path"),
+    json_output: bool = typer.Option(False, "--json"),
 ) -> None:
-    rows = TelegramDeliveryStorage().list_application_history(
-        status=status.strip() if status else None,
-        source=source.strip() if source else None,
-        company=company.strip() if company else None,
-        limit=limit,
-    )
+    if all_time and days is not None:
+        raise typer.BadParameter("Choose --days or --all-time, not both.")
+    reader = _application_report_reader(db_path)
+    try:
+        rows = reader.history(status=status.strip().upper() if status else None,
+            source=source.strip() if source else None, company=company.strip() if company else None,
+            limit=limit, days=days, date_field=date_field)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if json_output:
+        typer.echo(json.dumps({"rows": rows, "date_basis": date_field, "days": days,
+                              "notes": reader.notes + ["Current statuses; retained timestamps are not a full event history.",
+                              "Period filters omit undated records; selected milestone fields require a valid recorded timestamp.",
+                              "Submitted resume and manual/Prepare-assisted method are unknown."]}, ensure_ascii=False, indent=2))
+        return
+    typer.echo(f"Current status history; date basis: {date_field}; period: " + (f"last {days} UTC days" if days else "all time"))
+    typer.echo("Dates are retained milestones, not current-status change times. Applied is a user mark, not submission verification.")
+    for note in reader.notes:
+        typer.echo(note)
     if not rows:
-        typer.echo("Application history is empty.")
+        typer.echo("Application history unavailable." if not reader.columns["application_history"] else "No matching history rows for these current-status/date filters."
+                   if reader.history_rows else "Application history is empty.")
         return
     _print_application_history_table(rows)
+    typer.echo("Recommended resumes are not submitted resumes. Submitted profile and application method: unknown.")
 
 
 @app.command("application-stats")
 def application_stats(
-    days: int = typer.Option(30, "--days", min=1),
+    days: int | None = typer.Option(None, "--days", min=1, help="Rolling UTC days, e.g. 1, 7, 30; default 30."),
     source: str | None = typer.Option(None, "--source"),
+    company: str | None = typer.Option(None, "--company"),
+    all_time: bool = typer.Option(False, "--all-time"),
+    group_by: str = typer.Option("source", "--group-by", help="source, employer, geography (recorded location), nz, recommended_resume."),
+    db_path: Path = typer.Option(DEFAULT_DB_PATH, "--db-path"),
+    analysis_cache: Path = typer.Option(DEFAULT_TARGET_COMPANY_ANALYSIS_CACHE_PATH, "--analysis-cache"),
+    json_output: bool = typer.Option(False, "--json"),
 ) -> None:
-    stats = TelegramDeliveryStorage().get_application_stats(
-        days=days,
-        source=source.strip() if source else None,
-    )
-    sent = stats["sent"]
-    prepared = stats["prepared"]
-    applied = stats["applied"]
-    sent_to_prepared = _safe_percent(prepared, sent)
-    prepared_to_applied = _safe_percent(applied, prepared)
-    typer.echo(f"Period: last {days} days\n")
-    typer.echo(f"Found: {stats['found']}")
-    typer.echo(f"Sent to Telegram: {sent}")
-    typer.echo(f"Prepare requested: {stats['prepare_requested']}")
-    typer.echo(f"Prepared: {prepared}")
-    typer.echo(f"Applied: {applied}")
-    typer.echo(f"Skipped: {stats['skipped']}\n")
-    typer.echo("Conversion:")
-    typer.echo(f"Sent -> Prepared: {sent_to_prepared:.1f}%")
-    typer.echo(f"Prepared -> Applied: {prepared_to_applied:.1f}%\n")
-    typer.echo("Top companies:")
-    if stats["top_companies"]:
-        for name, count in stats["top_companies"]:
-            typer.echo(f"{name}: {count}")
-    else:
-        typer.echo("n/a")
-    typer.echo("\nTop recommended resumes:")
-    if stats["top_resumes"]:
-        for name, count in stats["top_resumes"]:
-            typer.echo(f"{name}: {count}")
-    else:
-        typer.echo("n/a")
+    from app.storage.application_reporting import GROUPS
+
+    if all_time and days is not None:
+        raise typer.BadParameter("Choose --days or --all-time, not both.")
+    if group_by not in GROUPS:
+        raise typer.BadParameter("Unknown grouping; choose " + ", ".join(GROUPS))
+    reader = _application_report_reader(db_path, analysis_cache)
+    stats = reader.stats(days=None if all_time else (days or 30),
+                         source=source.strip() if source else None, company=company.strip() if company else None)
+    if json_output:
+        typer.echo(json.dumps(stats, ensure_ascii=False, indent=2))
+        return
+    def shown(value):
+        return "unavailable" if value is None else str(value)
+    period = stats["period"]
+    typer.echo(f"Period UTC (inclusive): {period['start_inclusive'] or 'all time'} -> {period['end_inclusive']}")
+    typer.echo(f"Current history identities (all time): {shown(stats['history_identities_current'])}")
+    typer.echo("Current statuses (all time): " + json.dumps(stats["current_statuses_all_time"], sort_keys=True))
+    typer.echo("First recorded milestones IN PERIOD (distinct identities, not event totals):")
+    for name, count in stats["first_milestones_in_period"].items():
+        typer.echo(f"  {name}: {shown(count)}")
+    typer.echo("Cumulative retained first milestones (all time): " + json.dumps(stats["cumulative_first_milestones"], sort_keys=True))
+    typer.echo(f"Of period Applied marks, still currently APPLIED: {shown(stats['first_applied_marks_still_currently_applied'])}")
+    typer.echo(f"Prior Prepared timestamp evidence: {shown(stats['prepared_before_first_applied_evidence'])}; without prior evidence: {shown(stats['applied_marks_without_prior_prepared_evidence'])} (neither proves submission method)")
+    typer.echo("Prepare-request event totals / complete lifecycle events / confirmed submissions: unavailable")
+    typer.echo("Documented milestone cohorts (denominator entered first stage in period; follow-up through report time):")
+    for label, key in [("Sent -> Prepared", "sent_prepared"), ("Sent -> Applied mark", "sent_applied"), ("Prepared -> Applied mark", "prepared_applied")]:
+        cohort = stats["cohorts"][key]
+        ratio = "n/a" if cohort["percent"] is None else f"{cohort['percent']:.1f}%"
+        typer.echo(f"  {label}: {ratio} ({shown(cohort['numerator'])}/{shown(cohort['denominator'])})")
+    typer.echo("Latest available policy snapshots (all time, partial inventory; NOT period events): " + json.dumps(stats["latest_policy_snapshot"], sort_keys=True))
+    typer.echo("History first-recorded analysis decisions (all time, may be stale): " + json.dumps(stats["history_first_decisions_all_time"], sort_keys=True))
+    typer.echo(f"Breakdown by {group_by}: history identities now | first Applied marks in period | cached ROUTINE / RETAIN / SKIP / unknown")
+    for key, group in stats["breakdowns"][group_by].items():
+        dispositions = group["delivery_dispositions"]
+        policy = "unavailable" if not group["latest_policy_snapshots"] else " / ".join(str(dispositions.get(k, 0)) for k in ("ROUTINE", "RETAIN", "SKIP", "unknown"))
+        typer.echo(f"  {key}: {shown(group['history_identities_current'])} | {shown(group['first_milestones_in_period']['applied_mark'])} | {policy}")
+    typer.echo("Latest prepared-package profiles (all time snapshot, NOT submitted): " + json.dumps(stats["latest_prepared_package_profiles_all_time"], sort_keys=True))
+    typer.echo("Actual submitted resumes / manual versus Prepare-assisted submissions: unavailable")
+    typer.echo("Timestamp coverage, all filtered history (missing / invalid-or-naive / future):")
+    for name, coverage in stats["timestamp_coverage"].items():
+        value = " / ".join(str(coverage[k]) for k in ("missing", "invalid_or_no_timezone", "future")) if coverage["column_available"] else "column unavailable"
+        typer.echo(f"  {name}: {value}")
+    for note in stats["notes"]:
+        typer.echo("Note: " + note)
 
 
 @app.command("telegram-reset")
@@ -6465,33 +6516,15 @@ def _analysis_text_from_vacancy_json(vacancy_json: str) -> str | None:
     return str(text) if text else None
 
 
-def _safe_percent(numerator: int, denominator: int) -> float:
-    if denominator <= 0:
-        return 0.0
-    return (numerator / denominator) * 100.0
-
-
-def _print_application_history_table(rows: list[ApplicationHistoryRecord]) -> None:
-    headers = ("date", "status", "title", "company", "source", "external_id")
-    rendered_rows = [
-        (
-            row.display_date,
-            row.current_status,
-            row.title or "n/a",
-            row.company or "n/a",
-            row.source,
-            row.external_id,
-        )
-        for row in rows
-    ]
-    widths = [len(header) for header in headers]
+def _print_application_history_table(rows: list[dict]) -> None:
+    headers = ("recorded_date", "current_status", "title", "company", "source", "external_id", "recommended_profile")
+    rendered_rows = [tuple(str(value or "unknown") for value in (
+        row["display_date"], row.get("current_status"), row.get("title"), row.get("company"),
+        row.get("source"), row.get("external_id"), row.get("recommended_resume"))) for row in rows]
+    widths = [max([len(header), *(len(row[i]) for row in rendered_rows)]) for i, header in enumerate(headers)]
+    typer.echo("  ".join(header.ljust(widths[i]) for i, header in enumerate(headers)))
     for row in rendered_rows:
-        for idx, value in enumerate(row):
-            widths[idx] = max(widths[idx], len(value))
-    typer.echo("  ".join(header.ljust(widths[idx]) for idx, header in enumerate(headers)))
-    typer.echo("  ".join("-" * width for width in widths))
-    for row in rendered_rows:
-        typer.echo("  ".join(value.ljust(widths[idx]) for idx, value in enumerate(row)))
+        typer.echo("  ".join(value.ljust(widths[i]) for i, value in enumerate(row)))
 
 
 def _normalize_resume_name_or_exit(

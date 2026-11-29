@@ -47,6 +47,18 @@ activation and live delivery acceptance remain pending user installation/review.
 No Prepare adapter or unrelated employer research.
 Prior P0 work remains independent.
 
+## P1 — Application statistics correctness (2026-11-29)
+
+Corrected CLI reports separate current identity status, first retained milestones,
+current cached RETAIN/SKIP decisions and matched identity cohorts. Rolling UTC
+1/7/30-day/all-time reports and source/employer/location/NZ/recommended-profile
+breakdowns are read-only, with no schema initialization. Actual submission totals,
+complete lifecycle events, application method and submitted resume remain unknown
+where not recorded; Get resume never counts as Prepared/Applied. No history or
+policy rewrites. Synthetic regressions cover cohorts, Undo, legacy gaps and nine
+resume IDs. Minimal future event/attempt data is identified, not implemented.
+See [report definitions and example](docs/application-reporting.md).
+
 ## P0 — Delivery quality and recommendation consistency (2026-11-27)
 
 Current approved priority: read-only recent-production audit, then separate

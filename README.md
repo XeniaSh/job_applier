@@ -533,7 +533,14 @@ Application history commands:
 uv run python -m app application-history
 uv run python -m app application-history --status APPLIED
 uv run python -m app application-stats --days 30
+uv run python -m app application-stats --all-time --group-by employer
+uv run python -m app application-history --days 7 --date-field applied_at
 ```
+
+Both reports support 1/7/30-day and all-time periods, source/employer filters,
+`--db-path` and `--json`, without creating or migrating a database. Applied marks
+are not verified submissions; recommended/prepared resumes are not proof of the
+submitted file. See [definitions, cohorts and data limits](docs/application-reporting.md).
 
 ## Troubleshooting
 

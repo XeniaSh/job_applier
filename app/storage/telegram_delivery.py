@@ -699,118 +699,31 @@ class TelegramDeliveryStorage:
         company: str | None = None,
         limit: int = 50,
     ) -> list[ApplicationHistoryRecord]:
-        safe_limit = max(1, int(limit))
-        clauses: list[str] = []
-        params: list[object] = []
-        if status:
-            clauses.append("current_status = ?")
-            params.append(status)
-        if source:
-            clauses.append("source = ?")
-            params.append(source)
-        if company:
-            clauses.append("lower(company) like ?")
-            params.append(f"%{company.strip().lower()}%")
-        where_sql = f" where {' and '.join(clauses)}" if clauses else ""
-        with self._connect() as conn:
-            rows = conn.execute(
-                f"""
-                select
-                    source, external_id, title, company, location, url, decision, decision_reason, recommended_resume,
-                    first_seen_at, sent_at, prepared_at, applied_at, skipped_at, current_status,
-                    coalesce(applied_at, skipped_at, prepared_at, sent_at, first_seen_at) as display_date
-                from application_history
-                {where_sql}
-                order by display_date desc, external_id desc
-                limit ?
-                """,
-                (*params, safe_limit),
-            ).fetchall()
-        return [
-            ApplicationHistoryRecord(
-                source=str(row[0]),
-                external_id=str(row[1]),
-                title=str(row[2]) if row[2] is not None else None,
-                company=str(row[3]) if row[3] is not None else None,
-                location=str(row[4]) if row[4] is not None else None,
-                url=str(row[5]) if row[5] is not None else None,
-                decision=str(row[6]) if row[6] is not None else None,
-                decision_reason=str(row[7]) if row[7] is not None else None,
-                recommended_resume=str(row[8]) if row[8] is not None else None,
-                first_seen_at=str(row[9]),
-                sent_at=str(row[10]) if row[10] is not None else None,
-                prepared_at=str(row[11]) if row[11] is not None else None,
-                applied_at=str(row[12]) if row[12] is not None else None,
-                skipped_at=str(row[13]) if row[13] is not None else None,
-                current_status=str(row[14]),
-                display_date=str(row[15]),
-            )
-            for row in rows
-        ]
+        from app.storage.application_reporting import ApplicationReportReader
 
-    def get_application_stats(self, *, days: int, source: str | None = None) -> dict:
-        period_days = max(1, int(days))
-        cutoff = datetime.now(timezone.utc).timestamp() - (period_days * 24 * 60 * 60)
-        cutoff_iso = datetime.fromtimestamp(cutoff, tz=timezone.utc).isoformat()
-        source_clause = " and source = ?" if source else ""
-        source_params: tuple[object, ...] = (source,) if source else ()
-        with self._connect() as conn:
-            found = conn.execute(
-                f"select count(*) from application_history where first_seen_at >= ?{source_clause}",
-                (cutoff_iso, *source_params),
-            ).fetchone()[0]
-            sent = conn.execute(
-                f"select count(*) from application_history where sent_at is not null and sent_at >= ?{source_clause}",
-                (cutoff_iso, *source_params),
-            ).fetchone()[0]
-            prepare_requested = conn.execute(
-                f"select count(*) from application_history where current_status = 'PREPARE_REQUESTED' and first_seen_at >= ?{source_clause}",
-                (cutoff_iso, *source_params),
-            ).fetchone()[0]
-            prepared = conn.execute(
-                f"select count(*) from application_history where prepared_at is not null and prepared_at >= ?{source_clause}",
-                (cutoff_iso, *source_params),
-            ).fetchone()[0]
-            applied = conn.execute(
-                f"select count(*) from application_history where applied_at is not null and applied_at >= ?{source_clause}",
-                (cutoff_iso, *source_params),
-            ).fetchone()[0]
-            skipped = conn.execute(
-                f"select count(*) from application_history where skipped_at is not null and skipped_at >= ?{source_clause}",
-                (cutoff_iso, *source_params),
-            ).fetchone()[0]
-            top_companies_rows = conn.execute(
-                f"""
-                select company, count(*) as cnt
-                from application_history
-                where first_seen_at >= ? and company is not null and trim(company) <> ''{source_clause}
-                group by company
-                order by cnt desc, company asc
-                limit 5
-                """,
-                (cutoff_iso, *source_params),
-            ).fetchall()
-            top_resumes_rows = conn.execute(
-                f"""
-                select recommended_resume, count(*) as cnt
-                from application_history
-                where first_seen_at >= ? and recommended_resume is not null and trim(recommended_resume) <> ''{source_clause}
-                group by recommended_resume
-                order by cnt desc, recommended_resume asc
-                limit 5
-                """,
-                (cutoff_iso, *source_params),
-            ).fetchall()
-        return {
-            "found": int(found),
-            "sent": int(sent),
-            "prepare_requested": int(prepare_requested),
-            "prepared": int(prepared),
-            "applied": int(applied),
-            "skipped": int(skipped),
-            "top_companies": [(str(row[0]), int(row[1])) for row in top_companies_rows],
-            "top_resumes": [(str(row[0]), int(row[1])) for row in top_resumes_rows],
-        }
+        rows = ApplicationReportReader(self._db_path).history(
+            status=status, source=source, company=company, limit=max(1, int(limit)))
+        fields = ApplicationHistoryRecord.__dataclass_fields__
+        return [ApplicationHistoryRecord(**{field: row.get(field) for field in fields}) for row in rows]
+
+    def get_application_stats(self, *, days: int | None = 30, source: str | None = None) -> dict:
+        from app.storage.application_reporting import ApplicationReportReader
+
+        report = ApplicationReportReader(self._db_path).stats(days=days, source=source)
+        milestones = report["first_milestones_in_period"]
+        # Preserve count keys for callers; their definitions are explicitly
+        # first recorded milestones. Prepare-request event totals are unknown.
+        return {**report, "found": milestones["history_recorded"], "sent": milestones["sent"],
+                "prepared": milestones["prepared"], "applied": milestones["applied_mark"],
+                "skipped": milestones["skipped_mark"], "prepare_requested": None,
+                "top_companies": sorted([(key, group["first_milestones_in_period"]["history_recorded"])
+                    for key, group in report["breakdowns"]["employer"].items()
+                    if key != "unknown" and group["first_milestones_in_period"]["history_recorded"]],
+                    key=lambda item: (-item[1], item[0]))[:5] if milestones["history_recorded"] is not None else None,
+                "top_resumes": sorted([(key, group["first_milestones_in_period"]["history_recorded"])
+                    for key, group in report["breakdowns"]["recommended_resume"].items()
+                    if key != "unknown" and group["first_milestones_in_period"]["history_recorded"]],
+                    key=lambda item: (-item[1], item[0]))[:5] if milestones["history_recorded"] is not None else None}
 
     def get_resume_cache(self, resume_name: str) -> TelegramResumeCacheRecord | None:
         with self._connect() as conn:
