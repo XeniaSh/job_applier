@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import sqlite3
 import sys
 import threading
@@ -3416,7 +3417,7 @@ def application_history(
     limit: int = typer.Option(50, "--limit", min=1),
     days: int | None = typer.Option(None, "--days", min=1, help="Rolling UTC days, e.g. 1, 7, 30; default all time."),
     all_time: bool = typer.Option(False, "--all-time"),
-    date_field: str = typer.Option("activity", "--date-field", help="activity (latest retained milestone), first_seen_at, sent_at, prepared_at, applied_at, skipped_at."),
+    date_field: str = typer.Option("activity", "--date-field", help="activity (latest retained milestone), first_seen_at, sent_at, prepared_at, applied_at, skipped_at, outcome_at (recording time)."),
     db_path: Path = typer.Option(DEFAULT_DB_PATH, "--db-path"),
     json_output: bool = typer.Option(False, "--json"),
 ) -> None:
@@ -3433,7 +3434,7 @@ def application_history(
         typer.echo(json.dumps({"rows": rows, "date_basis": date_field, "days": days,
                               "notes": reader.notes + ["Current statuses; retained timestamps are not a full event history.",
                               "Period filters omit undated records; selected milestone fields require a valid recorded timestamp.",
-                              "Submitted resume and manual/Prepare-assisted method are unknown."]}, ensure_ascii=False, indent=2))
+                              "Submitted resume and method remain unknown unless explicitly confirmed in a linked attempt."]}, ensure_ascii=False, indent=2))
         return
     typer.echo(f"Current status history; date basis: {date_field}; period: " + (f"last {days} UTC days" if days else "all time"))
     typer.echo("Dates are retained milestones, not current-status change times. Applied is a user mark, not submission verification.")
@@ -3444,7 +3445,86 @@ def application_history(
                    if reader.history_rows else "Application history is empty.")
         return
     _print_application_history_table(rows)
-    typer.echo("Recommended resumes are not submitted resumes. Submitted profile and application method: unknown.")
+    typer.echo("Recommended resumes are not submitted resumes. Confirmed attempt details appear in --json / application-outcome; unconfirmed values remain unknown.")
+
+
+@app.command("application-outcome")
+def application_outcome(
+    source: str = typer.Argument(...), external_id: str = typer.Argument(...),
+    outcome: str = typer.Argument("show", help="show, applied, human_response, positive_response, hr_screen, technical_interview, other_interview, rejection, offer, withdrawn, acknowledgement, details, correction"),
+    attempt_id: str | None = typer.Option(None, "--attempt"),
+    applied_at: str | None = typer.Option(None, "--applied-at", help="Explicit application date with timezone; unknown clears the tracked date."),
+    occurred_at: str | None = typer.Option(None, "--at", help="Known occurrence time with timezone; otherwise unknown."),
+    scheduled_for: str | None = typer.Option(None, "--scheduled-for"),
+    phase: str = typer.Option("reported", "--phase", help="reported, scheduled, completed"),
+    resume: str | None = typer.Option(None, "--resume", help="Actual submitted profile ID, or unknown; never inferred."),
+    method: str | None = typer.Option(None, "--method", help="manual, prepare_assisted, unknown"),
+    note: str | None = typer.Option(None, "--note"),
+    viable: str | None = typer.Option(None, "--viable", help="yes, no, unknown; offer route confirmation only."),
+    human: bool = typer.Option(False, "--human", help="Explicitly human rejection; automatic acknowledgements never qualify."),
+    correct_event: int | None = typer.Option(None, "--correct-event", help="Append a replacement, or use correction to undo an outcome."),
+    new_attempt: bool = typer.Option(False, "--new-attempt", help="Only with applied: explicitly confirm another real application."),
+    request_id: str | None = typer.Option(None, "--request-id", help="Optional idempotency key for repeated CLI writes."),
+    db_path: Path = typer.Option(DEFAULT_DB_PATH, "--db-path"),
+    json_output: bool = typer.Option(False, "--json"),
+) -> None:
+    from app.storage.application_outcomes import KINDS, project_attempts
+
+    source, external_id = source.strip(), external_id.strip()
+    try:
+        if outcome == "show":
+            reader = _application_report_reader(db_path)
+            attempts = [a for a in project_attempts(reader.attempt_rows, reader.outcome_rows)
+                        if a["source"] == source and a["external_id"] == external_id and (not attempt_id or a["attempt_id"] == attempt_id)]
+        else:
+            if outcome not in KINDS | {"applied", "correction"} or (new_attempt and outcome != "applied"):
+                raise ValueError("Choose a supported outcome; --new-attempt is only for an explicit Applied confirmation")
+            if attempt_id and new_attempt:
+                raise ValueError("Choose --attempt or --new-attempt, not both")
+            details = {}
+            if resume is not None:
+                details["resume_profile"] = None if resume == "unknown" else resume
+            if method is not None:
+                details["method"] = None if method == "unknown" else method
+            if note is not None:
+                details["note"] = note
+            if viable is not None:
+                if viable not in {"yes", "no", "unknown"}:
+                    raise ValueError("Viability must be yes, no or unknown")
+                details["viable_offer"] = {"yes": True, "no": False, "unknown": None}[viable]
+            if human:
+                if outcome != "rejection":
+                    raise ValueError("--human only qualifies an explicitly human rejection")
+                details["human"] = True
+            if applied_at is not None:
+                details["application_date"] = None if applied_at == "unknown" else applied_at
+            store = TelegramDeliveryStorage(db_path=db_path).outcome_store()
+            attempt = store.read(attempt_id) if attempt_id else store.link(source, external_id,
+                applied_at=applied_at if applied_at != "unknown" else None, new=new_attempt, confirmed=outcome == "applied",
+                request_key="cli-applied:" + request_id if outcome == "applied" and request_id else None)
+            if (attempt["source"], attempt["external_id"]) != (source, external_id):
+                raise ValueError("Attempt belongs to another vacancy")
+            if attempt_id and outcome == "applied" and attempt["date_basis"] == "not_applied":
+                if not attempt["is_current"]:
+                    raise ValueError("Only the current preparation attempt can be confirmed Applied")
+                attempt = store.link(source, external_id, confirmed=True)
+            if outcome != "applied" or details:
+                attempt = store.record(attempt["attempt_id"], "details" if outcome == "applied" else outcome,
+                    phase=phase, occurred_at=occurred_at, scheduled_for=scheduled_for, details=details,
+                    correct_event=correct_event, request_key="cli:" + request_id if request_id else None)
+            attempts = [attempt]
+    except (ValueError, sqlite3.Error) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if json_output:
+        typer.echo(json.dumps({"attempts": attempts, "note": "Legacy applications have no inferred outcomes; unknown dates/details stay unknown."}, ensure_ascii=False, indent=2))
+        return
+    if not attempts:
+        typer.echo("No tracked attempt. Historical outcomes are unknown; record an outcome to explicitly link an existing Applied application.")
+    for attempt in attempts:
+        typer.echo(f"Attempt {attempt['attempt_id']}: {attempt['stage']} | Applied date {attempt['applied_at'] or 'unknown'} ({attempt['date_basis']})")
+        typer.echo(f"Confirmed resume: {attempt['resume_profile'] or 'unknown'}; method: {attempt['method'] or 'unknown'}; viable offer: {attempt['viable_offer']}")
+        for event in attempt["events"]:
+            typer.echo(f"  #{event['event_id']} {event['kind']} {event['phase']} | occurrence {event['occurred_at'] or 'unknown'} | recorded {event['recorded_at']} | replaces {event['supersedes_id']}")
 
 
 @app.command("application-stats")
@@ -3453,7 +3533,8 @@ def application_stats(
     source: str | None = typer.Option(None, "--source"),
     company: str | None = typer.Option(None, "--company"),
     all_time: bool = typer.Option(False, "--all-time"),
-    group_by: str = typer.Option("source", "--group-by", help="source, employer, geography (recorded location), nz, recommended_resume."),
+    group_by: str = typer.Option("source", "--group-by", help="source, employer, geography, nz, recommended_resume, market, actual_resume, method."),
+    mature_days: int = typer.Option(14, "--mature-days", min=1, help="Separate recent applications from mature attempt cohorts."),
     db_path: Path = typer.Option(DEFAULT_DB_PATH, "--db-path"),
     analysis_cache: Path = typer.Option(DEFAULT_TARGET_COMPANY_ANALYSIS_CACHE_PATH, "--analysis-cache"),
     json_output: bool = typer.Option(False, "--json"),
@@ -3462,11 +3543,11 @@ def application_stats(
 
     if all_time and days is not None:
         raise typer.BadParameter("Choose --days or --all-time, not both.")
-    if group_by not in GROUPS:
+    if group_by not in {*GROUPS, "market", "actual_resume", "method"}:
         raise typer.BadParameter("Unknown grouping; choose " + ", ".join(GROUPS))
     reader = _application_report_reader(db_path, analysis_cache)
     stats = reader.stats(days=None if all_time else (days or 30),
-                         source=source.strip() if source else None, company=company.strip() if company else None)
+                         source=source.strip() if source else None, company=company.strip() if company else None, mature_days=mature_days)
     if json_output:
         typer.echo(json.dumps(stats, ensure_ascii=False, indent=2))
         return
@@ -3482,7 +3563,7 @@ def application_stats(
     typer.echo("Cumulative retained first milestones (all time): " + json.dumps(stats["cumulative_first_milestones"], sort_keys=True))
     typer.echo(f"Of period Applied marks, still currently APPLIED: {shown(stats['first_applied_marks_still_currently_applied'])}")
     typer.echo(f"Prior Prepared timestamp evidence: {shown(stats['prepared_before_first_applied_evidence'])}; without prior evidence: {shown(stats['applied_marks_without_prior_prepared_evidence'])} (neither proves submission method)")
-    typer.echo("Prepare-request event totals / complete lifecycle events / confirmed submissions: unavailable")
+    typer.echo("Legacy milestones have no Prepare-request totals or complete lifecycle history; submission is not independently verified.")
     typer.echo("Documented milestone cohorts (denominator entered first stage in period; follow-up through report time):")
     for label, key in [("Sent -> Prepared", "sent_prepared"), ("Sent -> Applied mark", "sent_applied"), ("Prepared -> Applied mark", "prepared_applied")]:
         cohort = stats["cohorts"][key]
@@ -3491,17 +3572,45 @@ def application_stats(
     typer.echo("Latest available policy snapshots (all time, partial inventory; NOT period events): " + json.dumps(stats["latest_policy_snapshot"], sort_keys=True))
     typer.echo("History first-recorded analysis decisions (all time, may be stale): " + json.dumps(stats["history_first_decisions_all_time"], sort_keys=True))
     typer.echo(f"Breakdown by {group_by}: history identities now | first Applied marks in period | cached ROUTINE / RETAIN / SKIP / unknown")
-    for key, group in stats["breakdowns"][group_by].items():
+    for key, group in stats["breakdowns"].get(group_by, {}).items():
         dispositions = group["delivery_dispositions"]
         policy = "unavailable" if not group["latest_policy_snapshots"] else " / ".join(str(dispositions.get(k, 0)) for k in ("ROUTINE", "RETAIN", "SKIP", "unknown"))
         typer.echo(f"  {key}: {shown(group['history_identities_current'])} | {shown(group['first_milestones_in_period']['applied_mark'])} | {policy}")
     typer.echo("Latest prepared-package profiles (all time snapshot, NOT submitted): " + json.dumps(stats["latest_prepared_package_profiles_all_time"], sort_keys=True))
-    typer.echo("Actual submitted resumes / manual versus Prepare-assisted submissions: unavailable")
+    typer.echo("Legacy milestones do not establish submitted resume or application method; explicit attempt confirmations are separate below.")
     typer.echo("Timestamp coverage, all filtered history (missing / invalid-or-naive / future):")
     for name, coverage in stats["timestamp_coverage"].items():
         value = " / ".join(str(coverage[k]) for k in ("missing", "invalid_or_no_timezone", "future")) if coverage["column_available"] else "column unavailable"
         typer.echo(f"  {name}: {value}")
     for note in stats["notes"]:
+        typer.echo("Note: " + note)
+    _print_outcome_stats(stats["attempt_outcomes"], group_by)
+
+
+def _print_outcome_stats(outcomes, group_by):
+    if not outcomes["available"]:
+        typer.echo("Outcome tracking unavailable in this database; historical outcomes remain unknown.")
+        return
+    typer.echo(f"Recorded application-attempt cohorts (mature at {outcomes['mature_days']} days):")
+    typer.echo("Observed Prepare stages IN PERIOD (recording time, coverage starts with this feature): " +
+               json.dumps(outcomes["preparation_events_in_period"], sort_keys=True))
+    typer.echo(f"Completed runs with observed assistance: {outcomes['assistance_completed_runs_in_period']}; preparation-only attempts (not Applied): {outcomes['preparation_only_attempts']}")
+    for label in ("all", "mature", "recent"):
+        cohort = outcomes[label]
+        typer.echo(f"  {label}: {cohort['attempts']} attempts; no recorded human response {cohort['no_recorded_human_response']}; awaiting/unknown {cohort['awaiting_or_no_recorded_response']}")
+        typer.echo(f"    observed Prepare assistance: {cohort['recorded_prepare_assistance_attempts']}; user-confirmed Prepare-assisted method: {cohort['user_confirmed_prepare_assisted']} (independent evidence)")
+        for name in ("human_response", "positive_response", "hr_screen_completed", "technical_interview_completed", "offer", "viable_offer"):
+            metric = cohort["metrics"][name]
+            rate = f"{metric['percent']:.1f}%" if metric["percent"] is not None else "n/a"
+            typer.echo(f"    recorded {name}: {metric['recorded_attempts']}/{metric['denominator']} ({rate})")
+        typer.echo("    Scheduled, not completed: " + ", ".join(
+            f"{name}={cohort['metrics'][name + '_scheduled']['recorded_attempts']}" for name in ("hr_screen", "technical_interview", "other_interview")))
+    typer.echo("Time to first response (explicitly dated, days): " + json.dumps(outcomes["all"]["time_to_first_response_days"]))
+    typer.echo("Time to first recorded response (includes recording lag, days): " + json.dumps(outcomes["all"]["time_to_first_recorded_response_days"]))
+    typer.echo(f"Legacy current APPLIED histories without a linked attempt: {outcomes['current_applied_history_without_tracked_attempt']}; undated attempts excluded: {outcomes['undated_attempts_excluded']}")
+    for key, cohort in outcomes["breakdowns"].get(group_by, {}).items():
+        typer.echo(f"  {group_by} {key}: attempts {cohort['attempts']} (mature {cohort['mature_attempts']}), human {cohort['metrics']['human_response']['recorded_attempts']}, offers {cohort['metrics']['offer']['recorded_attempts']}, viable {cohort['metrics']['viable_offer']['recorded_attempts']}")
+    for note in outcomes["notes"]:
         typer.echo("Note: " + note)
 
 
@@ -5004,6 +5113,7 @@ def _dispatch_target_company_application_prepare(
     analysis_cache: TargetCompanyAnalysisCache | None,
     sync: bool,
     vacancy_url: str | None = None,
+    tracking_request_id: str | None = None,
 ) -> None:
     if not source_supports_application_prepare(source):
         answer_once("Preparation is not available for this vacancy.")
@@ -5017,6 +5127,32 @@ def _dispatch_target_company_application_prepare(
             answer_once("Preparation is not available for this Wise posting URL.")
             return
     answer_once(STARTING_TEXT)
+    tracking_id = str(chat_id) + ":" + (tracking_request_id or secrets.token_hex(8))
+
+    def observe(stage, details=None):
+        try:
+            if storage.get_message_ref(source=source, external_id=external_id, chat_id=chat_id) is not None:
+                storage.outcome_store().preparation(source, external_id, stage, run_id=tracking_id, details=details)
+        except Exception as exc:
+            logger.warning("Prepare tracking unavailable: stage=%s error=%s", stage, type(exc).__name__)
+
+    def observe_result(result):
+        from app.application.autofill.models import AutofillStatus
+
+        assisted = bool(result.filled_fields or result.resume_uploaded or result.cover_letter_filled)
+        if result.status == AutofillStatus.FAILED:
+            observe("preparation_failed", {"failure_reason": str(result.failure_reason) if result.failure_reason else "unknown",
+                    "assistance_evidence": assisted, "filled_fields_count": len(result.filled_fields)})
+            return
+        manual = bool(result.status == AutofillStatus.NEEDS_MANUAL_INTERVENTION or result.unresolved_required_fields
+                      or result.unresolved_optional_fields or result.sensitive_fields or result.unsupported_fields
+                      or result.resume_attachment_incomplete)
+        stage = "preparation_manual_required" if manual and not assisted and result.status == AutofillStatus.NEEDS_MANUAL_INTERVENTION else (
+            "autofill_completed_manual" if manual else "autofill_completed_full")
+        observe(stage, {"manual_fields_remaining": manual, "assistance_evidence": assisted,
+                        "filled_fields_count": len(result.filled_fields), "autofill_status": str(result.status)})
+
+    observe("prepare_requested")
     service = prepare_service
     cache = analysis_cache
     registry = default_review_registry()
@@ -5051,6 +5187,7 @@ def _dispatch_target_company_application_prepare(
                 )
 
         def on_ready(result) -> None:
+            observe_result(result)
             # The autofill runner is about to block this thread in
             # wait_for_review (registry.wait_for_done) until the user taps
             # "Done reviewing", so the browser is genuinely still open when
@@ -5103,6 +5240,7 @@ def _dispatch_target_company_application_prepare(
                 cached_evaluation = getattr(cached_analysis, "evaluation", None)
                 if isinstance(cached_evaluation, VacancyEvaluation):
                     if cached_evaluation.resume_selection_warning:
+                        observe("preparation_failed", {"failure_reason": "resume_selection_requires_manual_action"})
                         send_outcome("Resume selection requires manual action. Use Get resume / Other profile; no browser was opened.")
                         return
                     if cached_evaluation.resume_variant:
@@ -5119,7 +5257,13 @@ def _dispatch_target_company_application_prepare(
                 prepare_service=service,
                 recommendation_lookup=cache,
                 keep_open=True,
+                on_start=lambda: observe("prepare_started"),
             )
+            observed = getattr(getattr(outcome, "prepare_result", None), "autofill", None)
+            if observed is not None:
+                observe_result(observed)
+            else:
+                observe("preparation_failed", {"failure_reason": "blocked_or_no_autofill_result"})
             if (outcome.prepare_result is not None and outcome.prepare_result.blocked_reason == BLOCKED_SKIP
                     and vacancy_url and message_id > 0):
                 edit = getattr(client, "edit_message_reply_markup", None)
@@ -5131,6 +5275,7 @@ def _dispatch_target_company_application_prepare(
                         logger.warning("Blocked Prepare control update failed: %s", type(exc).__name__)
             send_outcome(outcome.text)
         except Exception as exc:  # noqa: BLE001
+            observe("preparation_failed", {"failure_reason": "prepare_exception"})
             logger.exception(
                 "Target company application prepare failed for %s:%s: %s",
                 source,
@@ -5271,6 +5416,21 @@ def _process_callback_update(
         return
     configured_chat_id = callback_chat_id
 
+    if callback_data.startswith("ao:"):
+        sender = callback.get("from", {})
+        if not isinstance(sender, dict) or str(sender.get("id", "")) not in allowed or not callback_id:
+            if callback_id:
+                client.answer_callback_query(callback_id, text="Outcome tracking is unavailable for this sender")
+            return
+        from app.telegram.application_outcomes import handle_outcome_callback
+
+        try:
+            handle_outcome_callback(data=callback_data, callback_id=callback_id, chat_id=callback_chat_id,
+                message_id=int(message.get("message_id", 0)), storage=storage, client=client)
+        except (ValueError, KeyError, sqlite3.Error, TelegramRequestError) as exc:
+            client.answer_callback_query(callback_id, text=str(exc) if isinstance(exc, ValueError) else "Outcome update unavailable")
+        return
+
     if callback_data.startswith(REVIEW_DONE_CALLBACK_PREFIX):
         _handle_review_done_callback(
             client=client,
@@ -5287,6 +5447,22 @@ def _process_callback_update(
     except ValueError:
         if callback_id:
             client.answer_callback_query(callback_id, text="Некорректное действие")
+        return
+
+    if action == "outcome":
+        sender = callback.get("from", {})
+        if not isinstance(sender, dict) or str(sender.get("id", "")) not in allowed or not callback_id:
+            if callback_id:
+                client.answer_callback_query(callback_id, text="Outcome tracking is unavailable for this sender")
+            return
+        from app.telegram.application_outcomes import open_outcome_menu
+
+        try:
+            open_outcome_menu(source=source, external_id=external_id, chat_id=callback_chat_id,
+                message_id=int(message.get("message_id", 0)), storage=storage, client=client)
+            client.answer_callback_query(callback_id, text="Application outcomes")
+        except (ValueError, KeyError, sqlite3.Error, TelegramRequestError) as exc:
+            client.answer_callback_query(callback_id, text=str(exc) if isinstance(exc, ValueError) else "Outcome menu unavailable")
         return
 
     if action in {"getcv", "cvmenu"}:
@@ -5461,6 +5637,7 @@ def _process_callback_update(
                 analysis_cache=application_prepare_cache,
                 sync=application_prepare_sync,
                 vacancy_url=url,
+                tracking_request_id=callback_id,
             )
         elif action == "copy":
             get_preparation = getattr(storage, "get_preparation", None)
@@ -6001,6 +6178,7 @@ def _ui_for_delivery_status(
                 source=source,
                 external_id=external_id,
                 action_id=action_id,
+                outcome_available=(status == STATUS_APPLIED),
             ),
         )
     return _rebuild_sent_card(
@@ -6517,10 +6695,10 @@ def _analysis_text_from_vacancy_json(vacancy_json: str) -> str | None:
 
 
 def _print_application_history_table(rows: list[dict]) -> None:
-    headers = ("recorded_date", "current_status", "title", "company", "source", "external_id", "recommended_profile")
+    headers = ("recorded_date", "current_status", "title", "company", "source", "external_id", "recommended_profile", "outcome", "attempt")
     rendered_rows = [tuple(str(value or "unknown") for value in (
         row["display_date"], row.get("current_status"), row.get("title"), row.get("company"),
-        row.get("source"), row.get("external_id"), row.get("recommended_resume"))) for row in rows]
+        row.get("source"), row.get("external_id"), row.get("recommended_resume"), row.get("outcome"), row.get("attempt_id"))) for row in rows]
     widths = [max([len(header), *(len(row[i]) for row in rendered_rows)]) for i, header in enumerate(headers)]
     typer.echo("  ".join(header.ljust(widths[i]) for i, header in enumerate(headers)))
     for row in rendered_rows:
@@ -7600,6 +7778,7 @@ def _expire_undo_buttons(
                 source=delivery.source,
                 external_id=delivery.external_id,
                 action_id=None,
+                outcome_available=(delivery.status == STATUS_APPLIED),
             )
             try:
                 telegram_client.edit_message_reply_markup(

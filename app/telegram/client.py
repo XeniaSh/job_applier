@@ -445,6 +445,7 @@ def build_archived_buttons(
     source: str | None = None,
     external_id: str | None = None,
     action_id: str | None = None,
+    outcome_available: bool = False,
 ) -> list[list[TelegramInlineButton]]:
     validated_url = validate_vacancy_url(url)
     rows: list[list[TelegramInlineButton]] = []
@@ -452,6 +453,8 @@ def build_archived_buttons(
         compact_source = map_source_to_code(source)
         undo_data = _callback_data("undo", compact_source, external_id, action_id=action_id)
         rows.append([TelegramInlineButton(text="↩️ Undo", callback_data=undo_data)])
+    if outcome_available and source and external_id:
+        rows.append([TelegramInlineButton(text="📈 Outcome", callback_data=_callback_data("outcome", map_source_to_code(source), external_id))])
     rows.append([TelegramInlineButton(text="🔗 Open vacancy", url=validated_url)])
     return rows
 
@@ -632,7 +635,7 @@ def parse_callback_data(value: str) -> tuple[str, str, str, str | None]:
         action, source_code, external_id, action_id = parts
     else:
         raise ValueError("Malformed callback data.")
-    if action not in {"skip", "prepare", "applied", "copy", "resume", "undo", "getcv", "cvmenu", APPLICATION_PREPARE_ACTION}:
+    if action not in {"skip", "prepare", "applied", "copy", "resume", "undo", "getcv", "cvmenu", "outcome", APPLICATION_PREPARE_ACTION}:
         raise ValueError("Unsupported callback action.")
     if not external_id.strip():
         raise ValueError("Invalid external id in callback data.")

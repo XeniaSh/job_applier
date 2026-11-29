@@ -75,6 +75,12 @@ class ApplicationReportReader:
                 "source", "external_id", "prepared_at", "resume_name", "status"])
             cached = self._read(conn, "vacancy_prepare_cache", [
                 "source", "external_id", "company", "location", "evaluation_json", "vacancy_json"])
+            self.attempt_rows = self._read(conn, "application_attempts", [
+                "attempt_id", "source", "external_id", "applied_at", "date_basis", "recorded_at", "company",
+                "location", "recommended_resume", "applied_action_id", "is_current", "voided_at"])
+            self.outcome_rows = self._read(conn, "application_outcomes", [
+                "event_id", "attempt_id", "kind", "phase", "recorded_at", "occurred_at", "scheduled_for",
+                "details_json", "supersedes_id", "request_key"])
         if not self.columns["application_history"]:
             self.notes.append("Application history table unavailable; historical metrics are unknown.")
         elif missing := set(MILESTONES.values()) - self.columns["application_history"]:
@@ -126,31 +132,44 @@ class ApplicationReportReader:
                 date_field="activity", now=None):
         if days is not None and days < 1:
             raise ValueError("Days must be positive or all time")
-        if date_field not in {"activity", *MILESTONES.values()}:
+        if date_field not in {"activity", "outcome_at", *MILESTONES.values()}:
             raise ValueError("Unknown date field")
-        if date_field != "activity" and date_field not in self.columns["application_history"]:
+        if date_field not in {"activity", "outcome_at"} and date_field not in self.columns["application_history"]:
             raise ValueError("Selected milestone column unavailable in this database")
         end = now or datetime.now(timezone.utc)
         start = end - timedelta(days=days) if days is not None else None
         result = []
+        from app.storage.application_outcomes import project_attempts
+
+        attempts = project_attempts(self.attempt_rows, self.outcome_rows)
         for row in self._filtered(self.history_rows, source, company):
             if status and row.get("current_status") != status:
                 continue
             dates = [t for field in MILESTONES.values() if (t := utc_timestamp(row.get(field))) and t <= end]
-            date = max(dates, default=None) if date_field == "activity" else utc_timestamp(row.get(date_field))
+            linked = [a for a in attempts if a["source"] == row.get("source") and a["external_id"] == row.get("external_id")]
+            outcome_dates = [t for a in linked for e in a["events"]
+                             if e["kind"] not in {"applied", "linked"} and (t := utc_timestamp(e["recorded_at"])) and t <= end]
+            date = (max(outcome_dates, default=None) if date_field == "outcome_at" else
+                    max(dates, default=None) if date_field == "activity" else utc_timestamp(row.get(date_field)))
             if date_field != "activity" and date is None:
                 continue
             if date is not None and date > end:
                 continue
             if start is not None and (date is None or date < start):
                 continue
-            result.append({**row, "display_date": date.isoformat() if date else "unknown",
-                           "date_basis": date_field, "submitted_resume": None, "application_method": None})
+            valid = [a for a in linked if not a["voided_at"]]
+            current = next((a for a in valid if a["is_current"]), None)
+            result.append({**row, "display_date": date.isoformat() if date else "unknown", "attempts": linked,
+                           "outcome": current["stage"] if current else "unknown", "attempt_id": current["attempt_id"] if current else None,
+                           "date_basis": date_field, "submitted_resume": valid[0]["resume_profile"] if len(valid) == 1 else None,
+                           "application_method": valid[0]["method"] if len(valid) == 1 else None})
         return sorted(result, key=lambda r: (r["display_date"] != "unknown", r["display_date"], _label(r.get("external_id"))), reverse=True)[:limit]
 
-    def stats(self, *, days=30, source=None, company=None, now=None):
+    def stats(self, *, days=30, source=None, company=None, now=None, mature_days=14):
         if days is not None and days < 1:
             raise ValueError("Days must be positive or all time")
+        if mature_days < 1:
+            raise ValueError("Maturity days must be positive")
         end = now or datetime.now(timezone.utc)
         start = end - timedelta(days=days) if days is not None else None
         rows = self._filtered(self.history_rows, source, company)
@@ -213,7 +232,15 @@ class ApplicationReportReader:
         prepared_profiles = Counter(_profile(r.get("resume_name")) for r in self.preparations
                                     if r.get("status") == "PREPARED" and (not source or r.get("source") == source)
                                     and (not company or (r.get("source"), r.get("external_id")) in identities))
+        from app.storage.outcome_reporting import outcome_summary
+
+        outcomes = outcome_summary(self.attempt_rows, self.outcome_rows, start=start, end=end,
+                                  mature_days=mature_days, source=source, company=company) if self.columns["application_attempts"] and self.columns["application_outcomes"] else {"available": False}
+        linked = {(a["source"], a["external_id"]) for a in self.attempt_rows if not a["voided_at"] and a["date_basis"] != "not_applied"}
+        outcomes["current_applied_history_without_tracked_attempt"] = sum(
+            r.get("current_status") == "APPLIED" and (r.get("source"), r.get("external_id")) not in linked for r in rows)
         return {
+            "attempt_outcomes": outcomes,
             "period": {"start_inclusive": start.isoformat() if start else None, "end_inclusive": end.isoformat(), "days": days},
             "history_identities_current": len(rows) if self.columns["application_history"] else None,
             "current_statuses_all_time": dict(Counter(_label(r.get("current_status")) for r in rows))

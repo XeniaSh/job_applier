@@ -1,5 +1,10 @@
 # Troubleshooting
 
+Current HH status: job-seeker API access was discontinued on December 15, 2025,
+per the candidate's current registration-form observation. Older HH registration
+or 403 guidance below is superseded by [HH access status](hh-access-status.md).
+No candidate registration or alternative-access investigation is pending.
+
 ## `uv` Is Not Recognized
 
 Use explicit path:

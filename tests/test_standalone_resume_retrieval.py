@@ -66,6 +66,17 @@ def test_retrieve_without_prepare_or_lifecycle_changes(tmp_path, monkeypatch, so
     assert storage.get_delivery(source, "1").status == "SENT"
 
 
+def test_resume_retrieval_does_not_attribute_resume_or_method_to_an_applied_attempt(tmp_path, monkeypatch):
+    profiles, client, click, storage = invoke(tmp_path, monkeypatch)
+    storage.apply_terminal_action(source="habr", external_id="1", chat_id="123", new_status="APPLIED",
+        previous_status="SENT", action="applied", action_id="confirmed")
+    attempt = storage.outcome_store().link("habr", "1")
+    click()
+    after = storage.outcome_store().read(attempt["attempt_id"])
+    assert client.documents
+    assert after == attempt and after["resume_profile"] is after["method"] is None
+
+
 @pytest.mark.parametrize("variant", ["java_backend", "ai_backend", "java_backend_nz", "ai_backend_nz",
     "java_backend_ru", "fintech_backend", "fintech_backend_nz", "fintech_backend_ru", "ai_backend_ru"])
 def test_old_canonical_selection_is_not_reinterpreted(tmp_path, monkeypatch, variant):

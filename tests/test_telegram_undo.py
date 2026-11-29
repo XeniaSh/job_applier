@@ -98,6 +98,9 @@ def test_sent_applied_undo_restores_sent(tmp_path: Path) -> None:
     assert client.edits[0]["buttons"][0][0].callback_data == (
         f"undo:li:4443325085:{delivery.last_action_id}"
     )
+    assert any(button.callback_data == "outcome:li:4443325085"
+               for row in client.edits[0]["buttons"] for button in row)
+    attempt = storage.outcome_store().link("linkedin-email", "4443325085")
 
     cli_module._process_callback_update(
         update=_callback_update(
@@ -116,6 +119,7 @@ def test_sent_applied_undo_restores_sent(tmp_path: Path) -> None:
     assert restored.last_action_id is None
     assert restored.last_action_at is None
     assert ("cb-undo", "Action undone") in client.answers
+    assert storage.outcome_store().read(attempt["attempt_id"])["voided_at"] is not None
     assert any("🛠 Prepare" in btn.text for row in client.edits[-1]["buttons"] for btn in row)
 
 

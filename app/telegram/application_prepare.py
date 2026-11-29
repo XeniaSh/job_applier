@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Protocol
+from typing import Callable, Protocol
 
 from app.application.autofill.models import AutofillFailureReason, AutofillResult, AutofillStatus
 from app.application.autofill.review_session import ReviewSessionCloseOutcome
@@ -277,6 +277,7 @@ def run_explicit_application_prepare(
     prepare_service: ExplicitPrepareRunner,
     recommendation_lookup: RecommendationLookup | TargetCompanyAnalysisCache,
     keep_open: bool = True,
+    on_start: Callable[[], None] | None = None,
 ) -> TelegramPrepareOutcome:
     """Resolve identity + recommendation and delegate to the application layer."""
     cleaned_source = str(source or "").strip()
@@ -293,10 +294,18 @@ def run_explicit_application_prepare(
     recommendation = resolve_recommendation(recommendation_lookup, cleaned_source, cleaned_id)
     vacancy = RecommendedVacancy.create(cleaned_source, cleaned_id, recommendation)
     try:
+        options = {}
+        # The production service accepts per-call observation without shared
+        # mutable callbacks; older injected runners retain their interface.
+        from app.application.prepare_application import PrepareApplicationService
+
+        if isinstance(prepare_service, PrepareApplicationService):
+            options["on_start"] = on_start
         result = prepare_service.prepare(
             vacancy,
             intent=PrepareIntent.EXPLICIT,
             keep_open=keep_open,
+            **options,
         )
     except Exception:
         return TelegramPrepareOutcome(

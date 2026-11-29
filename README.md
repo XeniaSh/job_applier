@@ -493,6 +493,7 @@ Primary commands:
 - `telegram-delete-delivery`
 - `application-history`
 - `application-stats`
+- `application-outcome SOURCE ID` (read timeline; explicit updates record outcomes)
 - `run`
 
 ## Quick Command Reference
@@ -542,6 +543,11 @@ Both reports support 1/7/30-day and all-time periods, source/employer filters,
 are not verified submissions; recommended/prepared resumes are not proof of the
 submitted file. See [definitions, cohorts and data limits](docs/application-reporting.md).
 
+Applied cards now offer Outcome → response/interview/offer updates, with optional
+submitted-resume and method confirmation. Partial autofill followed by manual
+completion is Prepare-assisted; method remains unknown until confirmed. See
+[workflow, cohort rates, Prepare coverage and rollback](docs/application-outcomes.md).
+
 ## Troubleshooting
 
 Common operational issues and fixes are in [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md).
@@ -561,7 +567,7 @@ Security and privacy practices are documented in [`docs/SECURITY.md`](docs/SECUR
 - If the Telegram "ready" notification for a Target Company autofill run fails to send (for example a transient network error), the headed browser stays open and the review session stays registered, but the "Done reviewing" button/message never reaches you and there is no automatic retry. Closing that browser window yourself does not release the session — nothing calls `registry.mark_done` for it — so the worker stays blocked until you restart the process (its best-effort shutdown cleanup releases any still-open sessions).
 - External ATS forms and flows vary by company.
 - LLM extraction can vary slightly across similar inputs.
-- HeadHunter API availability may produce `403` depending on conditions; HH collection is CLI-only and not part of `run`.
+- HH job-seeker API access was discontinued December 15, 2025, per the candidate's current registration-form evidence. HH is outside `run`; old registration plans are superseded. See [current access status](docs/hh-access-status.md).
 - Auto-submit is not implemented anywhere in the app.
 - Service targets a single configured private Telegram chat per destination (LinkedIn and Target Companies).
 

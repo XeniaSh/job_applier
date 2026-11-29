@@ -13,7 +13,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Protocol
+from typing import Callable, Protocol
+import logging
 
 from app.application.autofill.models import AutofillResult
 from app.company_watch.application_recommendation import (
@@ -140,6 +141,7 @@ class PrepareApplicationService:
         *,
         intent: PrepareIntent = PrepareIntent.AUTONOMOUS,
         keep_open: bool = True,
+        on_start: Callable[[], None] | None = None,
     ) -> PrepareApplicationResult:
         return prepare_application(
             vacancy,
@@ -147,6 +149,7 @@ class PrepareApplicationService:
             autofill=self._autofill,
             lifecycle=self._lifecycle,
             keep_open=keep_open,
+            on_start=on_start,
         )
 
 
@@ -157,6 +160,7 @@ def prepare_application(
     autofill: AutofillRunner,
     lifecycle: ApplicationLifecycleLookup,
     keep_open: bool = True,
+    on_start: Callable[[], None] | None = None,
 ) -> PrepareApplicationResult:
     """Prepare an already recommended vacancy via AutofillService.
 
@@ -181,6 +185,11 @@ def prepare_application(
             allowed=False,
             blocked_reason=reason,
         )
+    if on_start is not None:
+        try:
+            on_start()
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Prepare observation unavailable: %s", type(exc).__name__)
     result = autofill.run(vacancy.source, vacancy.external_id, keep_open=keep_open)
     return PrepareApplicationResult(
         source=vacancy.source,

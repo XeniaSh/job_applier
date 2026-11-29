@@ -59,6 +59,36 @@ policy rewrites. Synthetic regressions cover cohorts, Undo, legacy gaps and nine
 resume IDs. Minimal future event/attempt data is identified, not implemented.
 See [report definitions and example](docs/application-reporting.md).
 
+## P1 — Lightweight application outcomes and Prepare evidence (2026-11-30)
+
+Implemented locally: additive stable attempts and append-only outcome/correction
+records; authorized Applied → Outcome menu, optional actual profile/method/offer
+route confirmations, historical CLI updates, matched response/interview/offer
+cohorts with recent/mature separation. Unknowns remain unknown; Get resume and
+Prepare do not establish submitted profile, method or submission. No backfill,
+history rewrite, scoring/source change, production writes or live sends.
+
+Bounded Prepare diagnosis: Target Companies ATS review handoff did not write the
+separate package/legacy Prepared milestone, explaining missing evidence without
+proving historical method. New request/start/manual-or-full completion/failure
+observations are recorded before review waiting; partial autofill counts as
+assistance. Later Applied promotes the same attempt; confirmed method is separate.
+See [workflow, evidence limits, migration and rollback](docs/application-outcomes.md).
+Offline focused verification passes, including an isolated current-main patch
+check; live acceptance remains user-run after installation.
+
+HH roadmap correction: current registration-form evidence supplied by the user
+states job-seeker API access ended December 15, 2025. This **supersedes all older
+HH registration/access-pending and RU/KZ/UZ pilot instructions in this plan**.
+No registration action or alternative access investigation is pending. HH remains
+outside regular discovery. See [current HH access status](docs/hh-access-status.md).
+
+Follow-up backlog only, from supplied production observations: Uzum 1958 worldwide
+remote still shows unverified restriction warnings; career-growth text appears as
+a warning; Datacom Java/MuleSoft may require missing MuleSoft/CloudHub specialization;
+LinkedIn IMAP timed out while other collectors continued. No fixes/audit for those
+observations are included in outcome tracking.
+
 ## P0 — Delivery quality and recommendation consistency (2026-11-27)
 
 Current approved priority: read-only recent-production audit, then separate

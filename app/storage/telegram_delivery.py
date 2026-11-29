@@ -44,6 +44,11 @@ _AUX_MESSAGE_COLUMNS = {
 
 
 class TelegramDeliveryStorage:
+    def outcome_store(self):
+        from app.storage.application_outcomes import ApplicationOutcomeStore
+
+        return ApplicationOutcomeStore(self._db_path)
+
     def __init__(self, db_path: Path = DEFAULT_DB_PATH) -> None:
         self._db_path = db_path
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -574,6 +579,14 @@ class TelegramDeliveryStorage:
         timestamp_field = "applied_at" if new_status == STATUS_APPLIED else "skipped_at"
         with self._connect() as conn:
             self._ensure_delivery_columns(conn)
+            # The CLI guards repeated taps too, but concurrent callbacks can
+            # read SENT before either writes. Keep the Applied token/attempt
+            # stable so its existing Undo still reverses that same mark.
+            conn.execute("begin immediate")
+            existing = conn.execute("""select status, last_action_id from telegram_deliveries
+                where source=? and external_id=? and chat_id=?""", (source, external_id, str(chat_id))).fetchone()
+            if new_status == STATUS_APPLIED and existing and existing[0] == STATUS_APPLIED:
+                return existing[1] or token
             cursor = conn.execute(
                 """
                 update telegram_deliveries
@@ -615,6 +628,10 @@ class TelegramDeliveryStorage:
                 """,
                 (new_status, now, source, external_id),
             )
+            if new_status == STATUS_APPLIED:
+                from app.storage.application_outcomes import ensure_attempt
+
+                ensure_attempt(conn, source, external_id, now=now, action_id=token)
             conn.commit()
         return token
 
@@ -673,6 +690,11 @@ class TelegramDeliveryStorage:
                 """,
                 (previous_status, source, external_id),
             )
+            if current_status == STATUS_APPLIED:
+                from app.storage.application_outcomes import undo_applied_attempt
+
+                undo_applied_attempt(conn, source, external_id, expected_action_id,
+                                     datetime.now(timezone.utc).isoformat())
             conn.commit()
         _ = current_status
         return "ok", previous_status
@@ -1323,6 +1345,9 @@ class TelegramDeliveryStorage:
                 """
             )
             self._ensure_prepare_cache_columns(conn)
+            from app.storage.application_outcomes import ensure_outcome_schema
+
+            ensure_outcome_schema(conn)
             conn.commit()
 
     def _ensure_delivery_columns(self, conn: sqlite3.Connection) -> None:

@@ -27,6 +27,7 @@ uv run python -m app <command> [options]
 | `telegram-delete-delivery` | Delete one delivery row (with confirmation) | `uv run python -m app telegram-delete-delivery 4439900667 --yes` | No | Yes | No | No |
 | `application-history` | Show current identity status and retained milestone dates | `uv run python -m app application-history --days 30 --date-field applied_at` | No | No | No | Always read-only, no schema initialization |
 | `application-stats` | Separate snapshots, first milestones and matched identity cohorts | `uv run python -m app application-stats --days 30` | No | No | No | Always read-only, no schema initialization |
+| `application-outcome` | Read attempt timeline or explicitly record/correct outcomes and confirmations | `uv run python -m app application-outcome SOURCE ID human_response` | No | Explicit updates only | No | Default `show` is read-only; [workflow and options](application-outcomes.md) |
 | `run` | Start continuous automation service | `uv run python -m app run` | Yes | Yes | Yes | No |
 
 ## Status Lifecycle

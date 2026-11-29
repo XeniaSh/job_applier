@@ -1,5 +1,10 @@
 # Application statistics and history
 
+This document describes the `9e2cd95` statistics baseline. The subsequent
+[outcome extension](application-outcomes.md) adds explicit attempts, confirmations,
+human-entered outcomes and future ATS Prepare observations. Its new evidence is
+reported separately; the historical limitations below still apply to legacy data.
+
 The supplied 348/199/41/0/1 figures are historical observations, not current
 production measurements. No production inspection was necessary: the old CLI
 computed `Applied timestamps in period / Prepared timestamps in period`.
