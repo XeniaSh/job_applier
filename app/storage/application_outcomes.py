@@ -87,10 +87,63 @@ def ensure_attempt(conn, source, external_id, *, now, action_id=None, applied_at
     return dict(conn.execute("select * from application_attempts where attempt_id=?", (identity,)).fetchone())
 
 
+def link_legacy_applied_mark(conn, source, external_id, now, *, expected_action_id=None):
+    """Associate an observed, uniquely identified legacy mark; never infer one."""
+    from app.storage.telegram_delivery import ALLOWED_STATUSES
+
+    conn.row_factory = sqlite3.Row
+    history = conn.execute("select current_status, applied_at from application_history where source=? and external_id=?",
+                           (source, external_id)).fetchone()
+    marks = conn.execute("""select chat_id, last_action, last_action_id, last_action_at, previous_status
+        from telegram_deliveries where source=? and external_id=? and status='APPLIED'""", (source, external_id)).fetchall()
+    if not history or history["current_status"] != "APPLIED" or len(marks) != 1:
+        return
+    mark = marks[0]
+    token = mark["last_action_id"]
+    if (not token or str(mark["last_action"]).upper() != "APPLIED"
+            or mark["previous_status"] not in ALLOWED_STATUSES or mark["previous_status"] == "APPLIED"
+            or (expected_action_id is not None and token != expected_action_id)):
+        return
+    try:
+        stamp = _date(history["applied_at"])
+        if stamp is None or stamp != _date(mark["last_action_at"]):
+            return
+    except ValueError:
+        return
+    # An independently confirmed application has its own token/date basis or
+    # explicit application-date event. Never borrow its identity for an Undo.
+    candidates = conn.execute("""select * from application_attempts a where source=? and external_id=?
+        and date_basis='legacy_first_mark' and applied_action_id is null and voided_at is null
+        and exists(select 1 from application_outcomes e where e.attempt_id=a.attempt_id and e.kind='linked')
+        and not exists(select 1 from application_outcomes e where e.attempt_id=a.attempt_id
+            and e.kind='applied')""",
+        (source, external_id)).fetchall()
+    if len(candidates) != 1:
+        return
+    attempt = candidates[0]
+    if any("application_date" in json.loads(row[0]) for row in conn.execute(
+            "select details_json from application_outcomes where attempt_id=?", (attempt["attempt_id"],))):
+        return
+    try:
+        if _date(attempt["applied_at"]) != stamp:
+            return
+    except ValueError:
+        return
+    if conn.execute("""select 1 from application_attempts where source=? and external_id=? and applied_action_id=?""",
+                    (source, external_id, token)).fetchone():
+        return
+    conn.execute("update application_attempts set applied_action_id=? where attempt_id=?", (token, attempt["attempt_id"]))
+    evidence = {"legacy_applied_mark": {"chat_id": mark["chat_id"], "action_id": token, "marked_at": mark["last_action_at"]}}
+    conn.execute("""insert into application_outcomes(attempt_id,kind,phase,recorded_at,details_json,request_key)
+        values(?,'linked','reported',?,?,?)""", (attempt["attempt_id"], now, json.dumps(evidence),
+        "legacy-mark:" + attempt["attempt_id"] + ":" + token))
+
+
 def undo_applied_attempt(conn, source, external_id, action_id, now):
-    row = conn.execute("""select attempt_id from application_attempts where source=? and external_id=?
-        and is_current=1 and applied_action_id=? and voided_at is null""", (source, external_id, action_id)).fetchone()
-    if row:
+    rows = conn.execute("""select attempt_id from application_attempts where source=? and external_id=?
+        and applied_action_id=? and voided_at is null""", (source, external_id, action_id)).fetchall()
+    if len(rows) == 1:
+        row = rows[0]
         conn.execute("update application_attempts set voided_at=?,is_current=0 where attempt_id=?", (now, row[0]))
         conn.execute("""insert into application_outcomes(attempt_id,kind,phase,recorded_at,details_json,request_key)
             values(?,'applied_undone','reported',?,'{}',?)""", (row[0], now, "undo:" + row[0] + ":" + action_id))
@@ -111,7 +164,7 @@ def project_attempts(attempts, events):
                 active[event["event_id"]] = event
         profile = method = note = viable = None
         applied_at, date_basis = attempt.get("applied_at"), attempt["date_basis"]
-        stage = "not_applied" if attempt["date_basis"] == "not_applied" else "applied" if attempt.get("date_basis") != "unknown" else "linked; application date unknown"
+        stage = None
         offer = False
         for event in active.values():
             detail = json.loads(event["details_json"])
@@ -130,6 +183,8 @@ def project_attempts(attempts, events):
                 viable = detail["viable_offer"]
             if event["kind"] in KINDS - {"details"}:
                 stage = event["kind"] + (":" + event["phase"] if event["kind"] in INTERVIEWS else "")
+        if stage is None:
+            stage = "not_applied" if date_basis == "not_applied" else "applied" if date_basis != "unknown" else "linked; application date unknown"
         result.append({**attempt, "applied_at": applied_at, "date_basis": date_basis,
             "events": timeline, "effective_events": list(active.values()),
             "revision": timeline[-1]["event_id"] if timeline else 0, "resume_profile": profile,
@@ -171,6 +226,8 @@ class ApplicationOutcomeStore:
                 if request_key:
                     conn.execute("update application_outcomes set request_key=? where attempt_id=? and request_key=?",
                                  (request_key, row["attempt_id"], "applied:" + row["attempt_id"]))
+            if not confirmed and applied_at is None and not new:
+                link_legacy_applied_mark(conn, source, external_id, datetime.now(timezone.utc).isoformat())
         return self.read(row["attempt_id"])
 
     def preparation(self, source, external_id, kind, *, run_id, details=None):

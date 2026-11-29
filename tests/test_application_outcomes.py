@@ -281,3 +281,159 @@ def test_market_uses_recorded_location_without_resume_inference():
     assert market(None) == "unknown"
     assert market("New Zealand; Australia") == "AU/NZ"
     assert market("Remote") == "unknown/other recorded location"
+
+
+def legacy_mark(storage):
+    """Synthetic pre-upgrade mark: delivery Undo metadata, no attempt events."""
+    stamp = datetime.now(timezone.utc).isoformat()
+    with storage._connect() as conn:
+        conn.execute("update application_history set current_status='APPLIED',applied_at=?", (stamp,))
+        conn.execute("""update telegram_deliveries set status='APPLIED',previous_status='SENT',
+            last_action='APPLIED',last_action_id='legacy-token',last_action_at=?""", (stamp,))
+    return stamp
+
+
+def original_unbound_link(storage, monkeypatch, *, new=False):
+    # Simulate the original commit's link before the association hook existed.
+    with monkeypatch.context() as original:
+        original.setattr("app.storage.application_outcomes.link_legacy_applied_mark", lambda *args, **kwargs: None)
+        return storage.outcome_store().link("linkedin-email", "1", new=new)
+
+
+@pytest.mark.parametrize("already_linked", [False, True])
+def test_legacy_outcome_link_and_undo_preserve_events_and_exclude_attempt(storage, monkeypatch, already_linked):
+    stamp = legacy_mark(storage)
+    with storage._connect() as conn:
+        schema = conn.execute("select name,sql from sqlite_master order by name").fetchall()
+    store = storage.outcome_store()
+    attempt = original_unbound_link(storage, monkeypatch) if already_linked else store.link("linkedin-email", "1")
+    assert attempt["applied_action_id"] == (None if already_linked else "legacy-token")
+    reply = store.record(attempt["attempt_id"], "human_response")
+    corrected = store.record(attempt["attempt_id"], "correction", correct_event=reply["events"][-1]["event_id"])
+    original_events = corrected["events"]
+    # Restart is additive/idempotent and leaves an original unbound link untouched.
+    storage = TelegramDeliveryStorage(storage._db_path)
+    assert store.read(attempt["attempt_id"])["events"] == original_events
+    with storage._connect() as conn:
+        assert conn.execute("select name,sql from sqlite_master order by name").fetchall() == schema
+    result = storage.undo_terminal_action(source="linkedin-email", external_id="1", chat_id="123", expected_action_id="legacy-token")
+    assert result == ("ok", "SENT") and storage.get_history_status("linkedin-email", "1") == "SENT"
+    after = store.read(attempt["attempt_id"])
+    assert after["applied_action_id"] == "legacy-token" and after["voided_at"]
+    assert after["events"][:len(original_events)] == original_events
+    assert after["events"][-1]["kind"] == "applied_undone"
+    evidence = [e for e in after["events"] if "legacy_applied_mark" in json.loads(e["details_json"])]
+    assert len(evidence) == 1 and evidence[0]["kind"] == "linked" and evidence[0]["occurred_at"] is None
+    assert json.loads(evidence[0]["details_json"])["legacy_applied_mark"] == {
+        "chat_id": "123", "action_id": "legacy-token", "marked_at": stamp}
+    assert not any(e["kind"] == "applied" for e in after["events"])  # No fabricated historical Applied.
+    summary = ApplicationReportReader(storage._db_path).stats(days=None)["attempt_outcomes"]
+    assert summary["all"]["attempts"] == 0 and summary["voided_attempts_excluded"] == 1
+    assert ApplicationReportReader(storage._db_path).history()[0]["applied_at"] == stamp
+    assert storage.undo_terminal_action(source="linkedin-email", external_id="1", chat_id="123",
+        expected_action_id="legacy-token") == ("already_undone", None)
+    assert store.read(attempt["attempt_id"]) == after
+
+
+@pytest.mark.parametrize("already_linked", [False, True])
+def test_legacy_undo_reverses_its_original_attempt_after_a_separate_confirmation(storage, monkeypatch, already_linked):
+    legacy_mark(storage)
+    store = storage.outcome_store()
+    original = original_unbound_link(storage, monkeypatch) if already_linked else store.link("linkedin-email", "1")
+    independent = store.link("linkedin-email", "1", new=True, confirmed=True)
+    assert independent["applied_action_id"] != "legacy-token"
+    assert store.read(original["attempt_id"])["is_current"] == 0
+    storage.undo_terminal_action(source="linkedin-email", external_id="1", chat_id="123", expected_action_id="legacy-token")
+    assert store.read(original["attempt_id"])["voided_at"]
+    assert store.read(independent["attempt_id"]) == independent
+    assert ApplicationReportReader(storage._db_path).stats(days=None)["attempt_outcomes"]["all"]["attempts"] == 1
+
+
+def test_legacy_telegram_outcome_then_undo_reverses_the_linked_attempt(storage):
+    legacy_mark(storage)
+    client = Client()
+    callback(storage, client, "outcome:li:1", key="legacy-menu")
+    assert len(client.messages) == 1
+    identity = ApplicationReportReader(storage._db_path).attempt_rows[0]["attempt_id"]
+    callback(storage, client, "undo:li:1:legacy-token", key="legacy-undo")
+    after = storage.outcome_store().read(identity)
+    assert after["voided_at"] and storage.get_history_status("linkedin-email", "1") == "SENT"
+    callback(storage, client, "undo:li:1:legacy-token", key="repeated-undo")
+    assert storage.outcome_store().read(identity) == after
+
+
+@pytest.mark.parametrize("confirmation", ["applied", "date", "date_on_link"])
+def test_legacy_undo_never_borrows_an_independent_confirmation(storage, monkeypatch, confirmation):
+    stamp = legacy_mark(storage)
+    store = storage.outcome_store()
+    if confirmation == "date_on_link":
+        original = original_unbound_link(storage, monkeypatch)
+        independent = store.record(original["attempt_id"], "details", details={"application_date": stamp})
+    else:
+        independent = store.link("linkedin-email", "1", confirmed=confirmation == "applied",
+                                 applied_at=stamp if confirmation == "date" else None)
+    store.link("linkedin-email", "1")
+    storage.undo_terminal_action(source="linkedin-email", external_id="1", chat_id="123", expected_action_id="legacy-token")
+    assert store.read(independent["attempt_id"]) == independent
+    assert ApplicationReportReader(storage._db_path).stats(days=None)["attempt_outcomes"]["all"]["attempts"] == 1
+
+
+@pytest.mark.parametrize("ambiguity", ["different_time", "missing_time", "missing_token", "other_chat", "multiple_links", "already_applied"])
+def test_ambiguous_legacy_marks_do_not_guess_an_attempt_association(storage, monkeypatch, ambiguity):
+    legacy_mark(storage)
+    original = original_unbound_link(storage, monkeypatch)
+    if ambiguity == "other_chat":
+        storage.save_sent(source="linkedin-email", external_id="1", chat_id="456", message_id=43)
+        storage.update_status(source="linkedin-email", external_id="1", chat_id="456", status="APPLIED")
+    elif ambiguity == "multiple_links":
+        original_unbound_link(storage, monkeypatch, new=True)
+    else:
+        column, value = {"different_time": ("last_action_at", "2020-01-01T00:00:00+00:00"),
+                         "missing_time": ("last_action_at", None), "missing_token": ("last_action_id", None),
+                         "already_applied": ("previous_status", "APPLIED")}[ambiguity]
+        with storage._connect() as conn:
+            conn.execute(f"update telegram_deliveries set {column}=?", (value,))
+    linked = storage.outcome_store().link("linkedin-email", "1")
+    assert linked["applied_action_id"] is None
+    storage.undo_terminal_action(source="linkedin-email", external_id="1", chat_id="123", expected_action_id="legacy-token")
+    assert storage.outcome_store().read(original["attempt_id"])["voided_at"] is None
+    assert storage.outcome_store().read(original["attempt_id"])["events"] == original["events"]
+
+
+def test_draft_application_date_projects_consistent_fallback_and_preserves_recorded_outcomes(storage):
+    store = storage.outcome_store()
+    store.preparation("linkedin-email", "1", "prepare_requested", run_id="draft-date")
+    draft = ApplicationReportReader(storage._db_path).attempt_rows[0]
+    with pytest.raises(ValueError, match="Confirm Applied"):
+        store.record(draft["attempt_id"], "details", details={"method": "manual"})
+    assert store.read(draft["attempt_id"])["stage"] == "not_applied"
+    assert ApplicationReportReader(storage._db_path).stats(days=None)["attempt_outcomes"]["all"]["attempts"] == 0
+    stamp = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    result = CliRunner().invoke(cli.app, ["application-outcome", "linkedin-email", "1", "details", "--attempt", draft["attempt_id"],
+        "--applied-at", stamp, "--db-path", str(storage._db_path), "--json"])
+    assert result.exit_code == 0, result.output
+    dated = json.loads(result.output)["attempts"][0]
+    assert dated["date_basis"] == "user_supplied" and dated["stage"] == "applied"
+    assert ApplicationReportReader(storage._db_path).stats(days=None)["attempt_outcomes"]["all"]["attempts"] == 1
+    offered = store.record(draft["attempt_id"], "offer")
+    cleared = store.record(draft["attempt_id"], "details", details={"application_date": None})
+    assert cleared["stage"] == offered["stage"] == "offer" and cleared["date_basis"] == "unknown"
+    assert ApplicationReportReader(storage._db_path).stats(days=None)["attempt_outcomes"]["all"]["attempts"] == 0
+    restored = store.record(draft["attempt_id"], "correction", correct_event=cleared["events"][-1]["event_id"])
+    assert restored["stage"] == "offer" and restored["date_basis"] == "user_supplied"
+    assert ApplicationReportReader(storage._db_path).stats(days=None)["attempt_outcomes"]["all"]["attempts"] == 1
+    latest = store.record(draft["attempt_id"], "acknowledgement")
+    assert latest["stage"] == "acknowledgement"  # Latest-recorded display semantics stay intact.
+    assert ApplicationReportReader(storage._db_path).stats(days=None)["attempt_outcomes"]["all"]["metrics"]["offer"]["recorded_attempts"] == 1
+
+
+@pytest.mark.parametrize("filters,expected", [({"source": "linkedin-email"}, 2), ({"company": "synthetic"}, 1),
+    ({"source": "linkedin-email", "company": "synthetic"}, 1), ({"source": "other", "company": "synthetic"}, 0)])
+def test_voided_attempt_diagnostic_respects_source_and_employer_filters(storage, filters, expected):
+    vacancy(storage, "2", company="Second")
+    vacancy(storage, "3", source="other", company="Third")
+    for source, identity in [("linkedin-email", "1"), ("linkedin-email", "2"), ("other", "3")]:
+        token = storage.apply_terminal_action(source=source, external_id=identity, chat_id="123", new_status="APPLIED",
+            previous_status="SENT", action="APPLIED")
+        storage.undo_terminal_action(source=source, external_id=identity, chat_id="123", expected_action_id=token)
+    assert ApplicationReportReader(storage._db_path).stats(days=None, **filters)["attempt_outcomes"]["voided_attempts_excluded"] == expected

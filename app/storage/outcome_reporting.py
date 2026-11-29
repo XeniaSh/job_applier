@@ -124,7 +124,9 @@ def outcome_summary(attempts, events, *, start, end, mature_days, source=None, c
         "preparation_only_attempts": sum(a["date_basis"] == "not_applied" for a in filtered),
         "mature_days": mature_days, "all": summarize(cohort), "mature": summarize(mature), "recent": summarize(recent),
         "undated_attempts_excluded": sum(a["date_basis"] != "not_applied" and utc_timestamp(a["applied_at"]) is None for a in filtered),
-        "voided_attempts_excluded": sum(bool(a["voided_at"]) for a in projected), "breakdowns": breakdowns,
+        "voided_attempts_excluded": sum(bool(a["voided_at"]) for a in projected
+            if (not source or a["source"] == source)
+            and (not company or company.casefold() in (a["company"] or "").casefold())), "breakdowns": breakdowns,
         "notes": ["Rates are recorded-evidence lower bounds on the same application attempts, not confirmed non-response or rejection rates.",
                   "Denominators contain tracked attempts only. Selectively linked legacy applications can bias rates; unlinked history has unknown outcomes.",
                   "Observed Prepare stages cover Target Companies ATS runtime only, separately from legacy preparation-package milestones. Neither confirms submission or actual method.",

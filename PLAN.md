@@ -77,6 +77,16 @@ See [workflow, evidence limits, migration and rollback](docs/application-outcome
 Offline focused verification passes, including an isolated current-main patch
 check; live acceptance remains user-run after installation.
 
+Final acceptance correction: preserve a provable legacy Applied-token association
+on explicit linking/Undo, reverse only its unique attempt, retain independent
+applications and all events, and leave ambiguous metadata unresolved. Dated draft
+fallback stages now match cohorts; voided diagnostics respect source/employer
+filters. No new schema/backfill or latest-outcome semantics change. Install the
+original outcome commit followed by its acceptance correction before activation.
+107 focused synthetic regressions pass on isolated current main with both patches.
+Deferred: subsequent-attempt Prepare association, post-completion handoff failure
+classification, and existing Undo transaction concerns pending concrete evidence.
+
 HH roadmap correction: current registration-form evidence supplied by the user
 states job-seeker API access ended December 15, 2025. This **supersedes all older
 HH registration/access-pending and RU/KZ/UZ pilot instructions in this plan**.

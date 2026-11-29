@@ -670,6 +670,11 @@ class TelegramDeliveryStorage:
                 return "stale_action", None
             if previous_status not in ALLOWED_STATUSES:
                 return "no_previous_status", None
+            if current_status == STATUS_APPLIED:
+                from app.storage.application_outcomes import link_legacy_applied_mark
+
+                link_legacy_applied_mark(conn, source, external_id, datetime.now(timezone.utc).isoformat(),
+                                         expected_action_id=expected_action_id)
             conn.execute(
                 """
                 update telegram_deliveries

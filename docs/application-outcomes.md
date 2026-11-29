@@ -1,7 +1,8 @@
 # Lightweight application outcomes
 
 Application reporting baseline: `9e2cd95` (main equivalent `7cc7fe3`). Install
-that first if absent, then the outcome-tracking commit supplied with this task.
+that first if absent, then outcome tracking `5a13c6afae49c04a0b2633fd59a312175d3eb789`,
+then its final acceptance correction commit. Apply both before starting the service.
 No new dependencies, secrets, flags or resume configuration changes are needed.
 Restart the usual service after installation. Development used synthetic data
 only; Telegram acceptance remains a user-run check.
@@ -152,6 +153,28 @@ menu revisions prevent duplicates/stale writes. Applied/Undo and their attempt
 changes share transactions. Optional CLI application-date corrections are events,
 not changes to the legacy history.
 
+The acceptance correction adds **no schema migration or startup backfill**. On an
+explicit legacy link or valid Undo, it associates a mark only when one Applied
+delivery has a valid Undo token, its timestamp matches the retained first Applied
+timestamp, and one eligible legacy-linked attempt matches that date. Explicit
+application/date confirmations are not borrowed; missing metadata, conflicting
+chats, duplicate legacy links or an already-owned token leave the association
+unresolved. This conservative limit can leave ambiguous old attempts unreversed;
+it must not guess which independently confirmed application to void.
+
+An observed association uses the existing `applied_action_id` field and appends a
+`linked` observation with the mark's token/chat/time, recorded now with no historical
+occurrence timestamp. Earlier events and history timestamps stay intact. Existing
+unbound links created by the original commit are checked at the next explicit
+link/Undo, never scanned or reconstructed at startup. Undo reverses the uniquely
+associated attempt even if a separate application is now current; repeated Undo
+does not append another reversal. Already-cleared metadata cannot be reconstructed.
+
+The correction also derives the fallback stage from the effective application
+date, keeping dated drafts consistent with cohorts. Explicit outcomes retain the
+existing latest-recorded semantics. Source/employer filters now apply to the
+voided-attempt diagnostic as well as the surrounding report.
+
 Use the existing backup procedure before installation and keep the database with
 these tables. Roll back application code through the normal deployment procedure
 to the statistics baseline if necessary; **leave both new tables intact**. Older
@@ -166,3 +189,15 @@ there before the final Applied retry guard, whose 59 affected checks pass on a
 fresh final main archive after the correction. Ruff and diff checks pass. Live user acceptance: Applied →
 Outcome → Human reply; confirm Method optionally; undo that outcome; verify
 history and stats. No live messages or browser automation ran during development.
+
+Accepted follow-ups, deferred: Prepare association with subsequent application
+attempts; separating post-completion handoff failure from autofill failure; the
+existing Undo transaction concern pending concrete evidence. None is implemented
+by the acceptance correction. Live acceptance remains pending after installation;
+no additional local acceptance blocker is known after the focused regressions.
+
+Acceptance correction verification: 107 focused synthetic tests pass after applying
+the original implementation then the correction to isolated main `7cc7fe3`.
+Coverage includes new/original-version legacy links, independent confirmations,
+repeated Telegram Undo, ambiguous associations, event/schema preservation, draft
+date projection and filtered diagnostics. No full suite or production access.
