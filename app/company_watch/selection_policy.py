@@ -64,6 +64,20 @@ def apply_cached_technical_evidence(vacancy, evaluation, *, profile=None):
     })
 
 
+def is_priority_market(vacancy, *, company=None) -> bool:
+    """NZ, Russian-speaking/CIS or Habr lane: a priority market, never eligibility."""
+    if decide_resume_variant(ResumePolicyInput(location=vacancy.location)).is_nz:
+        return True
+    russian_cis = company is not None and (
+        company.russian_speaking_signal is True or company.cis_employer
+        or company.language.casefold() in {"russian", "english_russian_signal"})
+    explicit_russian_team = bool(re.search(r"russian.speaking team|русскоязычн\w* команд|рабочий язык.{0,20}русск",
+                                           vacancy.description or "", re.I))
+    # Habr is an approved priority discovery lane, not proof of team language,
+    # contract country, citizenship or unrestricted remote work.
+    return russian_cis or explicit_russian_team or vacancy.source == "habr"
+
+
 def select_delivery(vacancy, evaluation, feasibility, *, company=None, recommendation=None) -> DeliverySelection:
     text = vacancy.description
     restricted = feasibility.geographic_restriction_verified or feasibility.work_authorization_verified
@@ -90,17 +104,10 @@ def select_delivery(vacancy, evaluation, feasibility, *, company=None, recommend
         return DeliverySelection("ROUTINE", "MATCH", "SUPPORTED", "Explicit worldwide/sponsorship/relocation route; personal eligibility still manual")
     if feasibility.visa_sponsorship == "no" and not feasibility.alternative_remote_route:
         return DeliverySelection("RETAIN", "MATCH", evidence, "Sponsorship explicitly unavailable; no evidenced alternative employment route")
-    nz = decide_resume_variant(ResumePolicyInput(location=vacancy.location)).is_nz
     if restricted:
         # Priority protects missing evidence, not a verified source restriction.
         return DeliverySelection("RETAIN", "MATCH", "RESTRICTED", "Country/local-rights restriction without an evidenced alternative route")
-    russian_cis = company is not None and (
-        company.russian_speaking_signal is True or company.cis_employer
-        or company.language.casefold() in {"russian", "english_russian_signal"})
-    explicit_russian_team = bool(re.search(r"russian.speaking team|русскоязычн\w* команд|рабочий язык.{0,20}русск", text, re.I))
-    # Habr is an approved priority discovery lane, not proof of team language,
-    # contract country, citizenship or unrestricted remote work.
-    priority = nz or russian_cis or explicit_russian_team or vacancy.source == "habr"
+    priority = is_priority_market(vacancy, company=company)
     location = (vacancy.location or "").strip().casefold()
     if priority or location in {"", "remote", "unknown", "not specified"}:
         return DeliverySelection("ROUTINE", "MATCH", "UNKNOWN", "Priority/unspecified route: CHECK_MANUALLY, never confirmed eligibility")

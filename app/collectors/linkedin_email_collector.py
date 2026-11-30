@@ -18,6 +18,7 @@ from app.collectors.title_filter import evaluate_title
 from app.collectors.vacancy_collector import NormalizedVacancy, VacancyCollector
 from app.models import Decision, VacancyEvaluation
 from app.storage.imap_checkpoint import ImapCheckpointStorage
+from app.storage.pending_vacancies import PendingVacancyStorage
 from app.storage.seen_jobs import SeenJobsStorage
 from app.vacancy_analyzer import VacancyAnalyzer
 
@@ -109,8 +110,10 @@ class LinkedInEmailCollector(VacancyCollector):
         bootstrap_message_limit: int = 500,
         bootstrap_lookback_days: int = 7,
         batch_size: int = 200,
+        pending_store: PendingVacancyStorage | None = None,
     ) -> None:
         self._email_client = email_client
+        self._pending_store = pending_store
         self._analyzer = analyzer
         self._seen_jobs = seen_jobs
         self._checkpoint_storage = checkpoint_storage
@@ -248,28 +251,58 @@ class LinkedInEmailCollector(VacancyCollector):
 
     def collect(self) -> list[NormalizedVacancy]:
         unique_vacancies, _, _, _ = self._collect_unique_vacancies()
-        normalized: list[NormalizedVacancy] = []
-        for vacancy in unique_vacancies:
-            normalized.append(
-                NormalizedVacancy(
-                    source=self.SOURCE,
-                    external_id=vacancy.external_id,
-                    title=vacancy.title,
-                    company=vacancy.company,
-                    location=vacancy.location,
-                    employment=None,
-                    description=vacancy.description_for_normalized(),
-                    url=vacancy.url,
-                    published_at=vacancy.received_at.isoformat() if vacancy.received_at else None,
-                    snippet=vacancy.snippet,
-                    email_subject_context=vacancy.email_subject_context,
-                    alert_query=vacancy.alert_query,
-                    snippet_source=vacancy.snippet_source,
-                    raw_text_preview=self._last_visible_preview_by_external_id.get(vacancy.external_id),
-                    content_completeness=vacancy.content_completeness.value,
-                )
-            )
-        return normalized
+        if self._pending_store is not None:
+            # Fresh vacancies were persisted before the checkpoint moved; the
+            # pipeline receives the whole due backlog (oldest first) and
+            # acknowledges each entry only after handling it.
+            return self._pending_store.due(self.SOURCE)
+        return [self._normalize(vacancy) for vacancy in unique_vacancies]
+
+    def recover_uid_range(self, first_uid: int, last_uid: int, *, dry_run: bool = False) -> dict[str, int]:
+        """Queue still-unseen vacancies from an explicit UID range.
+
+        Never changes the IMAP checkpoint, never analyzes and never delivers:
+        the regular run processes queued vacancies under its normal limit.
+        """
+        if self._pending_store is None:
+            raise ValueError("Recovery requires the pending vacancy store")
+        first, last = int(first_uid), int(last_uid)
+        if first < 1 or last < first:
+            raise ValueError("UID range must satisfy 1 <= first_uid <= last_uid")
+        unique_vacancies, emails_found, parse_errors, extracted = self._collect_unique_vacancies(
+            uid_range=(first, last), enqueue=False,
+        )
+        unseen = [v for v in unique_vacancies if not self._seen_jobs.is_seen(self.SOURCE, v.external_id)]
+        already_pending = sum(1 for v in unseen if self._pending_store.contains(self.SOURCE, v.external_id))
+        enqueued = 0 if dry_run else self._pending_store.enqueue_many(self._normalize(v) for v in unseen)
+        return {
+            "emails": emails_found,
+            "parse_errors": parse_errors,
+            "extracted": extracted,
+            "unique": len(unique_vacancies),
+            "already_seen": len(unique_vacancies) - len(unseen),
+            "already_pending": already_pending,
+            "enqueued": enqueued,
+        }
+
+    def _normalize(self, vacancy: LinkedInEmailVacancy) -> NormalizedVacancy:
+        return NormalizedVacancy(
+            source=self.SOURCE,
+            external_id=vacancy.external_id,
+            title=vacancy.title,
+            company=vacancy.company,
+            location=vacancy.location,
+            employment=None,
+            description=vacancy.description_for_normalized(),
+            url=vacancy.url,
+            published_at=vacancy.received_at.isoformat() if vacancy.received_at else None,
+            snippet=vacancy.snippet,
+            email_subject_context=vacancy.email_subject_context,
+            alert_query=vacancy.alert_query,
+            snippet_source=vacancy.snippet_source,
+            raw_text_preview=self._last_visible_preview_by_external_id.get(vacancy.external_id),
+            content_completeness=vacancy.content_completeness.value,
+        )
 
     def reset_checkpoint(self) -> bool:
         if self._checkpoint_storage is None:
@@ -286,7 +319,9 @@ class LinkedInEmailCollector(VacancyCollector):
     def raw_text_preview(self, external_id: str) -> str | None:
         return self._last_visible_preview_by_external_id.get(str(external_id))
 
-    def _collect_unique_vacancies(self, *, rescan: bool = False) -> tuple[list[LinkedInEmailVacancy], int, int, int]:
+    def _collect_unique_vacancies(
+        self, *, rescan: bool = False, uid_range: tuple[int, int] | None = None, enqueue: bool = True,
+    ) -> tuple[list[LinkedInEmailVacancy], int, int, int]:
         self._last_visible_preview_by_external_id = {}
         checkpoint_before = None
         checkpoint_uidvalidity = None
@@ -328,6 +363,9 @@ class LinkedInEmailCollector(VacancyCollector):
                 messages=raw_messages,
             )
         else:
+            sync_kwargs = {}
+            if uid_range is not None:
+                sync_kwargs["uid_range"] = [int(uid_range[0]), int(uid_range[1])]
             sync_result = self._email_client.fetch_linkedin_messages_sync(
                 checkpoint_uid=checkpoint_before,
                 checkpoint_uidvalidity=checkpoint_uidvalidity,
@@ -336,6 +374,7 @@ class LinkedInEmailCollector(VacancyCollector):
                 bootstrap_message_limit=self._bootstrap_message_limit,
                 batch_size=self._batch_size,
                 rescan=rescan,
+                **sync_kwargs,
             )
             raw_messages = sync_result.messages
             if sync_result.uidvalidity_changed:
@@ -386,11 +425,18 @@ class LinkedInEmailCollector(VacancyCollector):
                     unique_vacancies[vacancy.external_id] = vacancy
         parse_ms = max(0, int((time.monotonic() - parse_start) * 1000))
 
+        if self._pending_store is not None and enqueue and unique_vacancies:
+            # Must precede the checkpoint save: if persisting fails, the
+            # exception leaves the checkpoint unchanged and the same messages
+            # are fetched again next cycle.
+            self._pending_store.enqueue_many(self._normalize(v) for v in unique_vacancies.values())
+
         checkpoint_advanced = False
         checkpoint_start = time.monotonic()
         if (
             self._checkpoint_storage is not None
             and not rescan
+            and uid_range is None
             and sync_result.checkpoint_after is not None
             and (
                 checkpoint_before is None

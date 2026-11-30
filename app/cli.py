@@ -66,7 +66,12 @@ from app.company_watch.feasibility import (
 from app.company_watch.models import TargetCompany
 from app.company_watch.domain_policy import DomainPolicy, excluded_domain_reason, load_domain_policy
 from app.company_watch.delivery_priority import employment_priority
-from app.company_watch.selection_policy import DeliverySelection, apply_cached_technical_evidence, select_delivery
+from app.company_watch.selection_policy import (
+    DeliverySelection,
+    apply_cached_technical_evidence,
+    is_priority_market,
+    select_delivery,
+)
 from app.company_watch.preanalysis_ranking import rank_title_for_analysis
 from app.company_watch.seniority import (
     SENIORITY_LABELS,
@@ -124,6 +129,7 @@ from app.resume_profiles import ResumeProfiles, load_resume_profiles
 from app.skills_profile_loader import SkillsProfileLoadError, load_candidate_skills
 from app.storage.seen_jobs import DEFAULT_DB_PATH, SeenJobsStorage
 from app.storage.imap_checkpoint import ImapCheckpointStorage
+from app.storage.pending_vacancies import PendingVacancyStorage
 from app.storage.telegram_delivery import (
     ALLOWED_STATUSES,
     STATUS_APPLIED,
@@ -369,6 +375,7 @@ def _build_linkedin_email_collector(
     seen_jobs: SeenJobsStorage,
     email_client: EmailIMAPClient,
     bootstrap_lookback_days: int | None = None,
+    pending_store: PendingVacancyStorage | None = None,
 ) -> LinkedInEmailCollector:
     checkpoint_storage = ImapCheckpointStorage()
     kwargs = {
@@ -388,6 +395,8 @@ def _build_linkedin_email_collector(
         kwargs["bootstrap_lookback_days"] = bootstrap_lookback_days or settings.linkedin_email_bootstrap_lookback_days
     if "batch_size" in parameters:
         kwargs["batch_size"] = settings.linkedin_email_batch_size
+    if pending_store is not None and "pending_store" in parameters:
+        kwargs["pending_store"] = pending_store
     return LinkedInEmailCollector(**kwargs)
 
 
@@ -412,6 +421,7 @@ def _build_runtime_collectors(
     seen_jobs: SeenJobsStorage,
     email_client: EmailIMAPClient,
     deliveries: TelegramDeliveryStorage | None = None,
+    pending_store: PendingVacancyStorage | None = None,
 ) -> list[RuntimeCollector]:
     """Regular-run collectors. LINKEDIN_EMAIL_ENABLED=false only skips email discovery."""
     runtime_collectors: list[RuntimeCollector] = []
@@ -421,6 +431,7 @@ def _build_runtime_collectors(
             analyzer=analyzer,
             seen_jobs=seen_jobs,
             email_client=email_client,
+            pending_store=pending_store,
         )
         runtime_collectors.append(
             RuntimeCollector(
@@ -2635,6 +2646,54 @@ def reset_imap_checkpoint(
         typer.echo("IMAP checkpoint not found.")
 
 
+@app.command("recover-linkedin-email-uids")
+def recover_linkedin_email_uids(
+    first_uid: int = typer.Option(..., "--first-uid", min=1, help="First IMAP UID of the affected range."),
+    last_uid: int = typer.Option(..., "--last-uid", min=1, help="Last IMAP UID of the affected range (inclusive)."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Report unseen vacancies without queuing them."),
+) -> None:
+    """Queue still-unseen vacancies from an explicit UID range for the regular run.
+
+    Never changes the IMAP checkpoint, never analyzes and never sends Telegram
+    messages. Already-seen identities and queued entries are not duplicated.
+    """
+    try:
+        settings = Settings()
+    except ValidationError as exc:
+        typer.secho(f"Ошибка конфигурации: {exc}", err=True, fg=typer.colors.RED)
+        raise typer.Exit(code=2) from exc
+    if last_uid < first_uid:
+        typer.secho("--last-uid must be >= --first-uid", err=True, fg=typer.colors.RED)
+        raise typer.Exit(code=2)
+    lock = _JobApplierLock(Path("data/job_applier.lock"))
+    if not lock.acquire():
+        typer.echo("Job Applier is running; stop it before recovery.")
+        raise typer.Exit(code=1)
+    try:
+        seen_jobs = SeenJobsStorage()
+        pending_store = PendingVacancyStorage()
+        collector = _build_linkedin_email_collector(
+            settings=settings,
+            analyzer=build_analyzer(settings),
+            seen_jobs=seen_jobs,
+            email_client=_build_email_client(settings),
+            pending_store=pending_store,
+        )
+        try:
+            report = collector.recover_uid_range(first_uid, last_uid, dry_run=dry_run)
+        except (EmailConnectionError, EmailAuthenticationError) as exc:
+            typer.secho(f"IMAP recovery failed: {type(exc).__name__}", err=True, fg=typer.colors.RED)
+            raise typer.Exit(code=1) from exc
+        prefix = "DRY RUN " if dry_run else ""
+        typer.echo(
+            f"{prefix}LinkedIn recovery UID {first_uid}:{last_uid}: "
+            + " ".join(f"{key}={value}" for key, value in report.items())
+        )
+        typer.echo(f"Pending backlog: {pending_store.counts(_PENDING_SOURCE).total}")
+    finally:
+        lock.release()
+
+
 @app.command("send-linkedin-telegram")
 def send_linkedin_telegram(
     limit: int = typer.Option(20, "--limit", min=1),
@@ -2904,12 +2963,14 @@ def run_pipeline(
     email_client = _build_email_client(settings)
     seen_jobs = SeenJobsStorage()
     deliveries = TelegramDeliveryStorage()
+    pending_store = PendingVacancyStorage()
     runtime_collectors = _build_runtime_collectors(
         settings=settings,
         analyzer=analyzer,
         seen_jobs=seen_jobs,
         email_client=email_client,
         deliveries=deliveries,
+        pending_store=pending_store,
     )
     collectors: list[Collector] = runtime_collectors
     telegram_client = _telegram_client_for(settings, TelegramDestination.LINKEDIN)
@@ -3048,6 +3109,14 @@ def run_pipeline(
                         chat_id=_telegram_destination_chat_id(settings),
                     )
                     telegram_ms = max(0, int((time.monotonic() - telegram_start) * 1000))
+                    _settle_pending_items(pipeline=pipeline_result, pending_store=pending_store)
+                    pending_counts = pending_store.counts(_PENDING_SOURCE)
+                    if pending_counts.total:
+                        _run_log(
+                            f"Pending: source={_PENDING_SOURCE} backlog={pending_counts.total} "
+                            f"retrying={pending_counts.retrying}",
+                            component="main",
+                        )
                     cycle_ms = max(0, int((time.monotonic() - cycle_start) * 1000))
 
                     pipeline_result.validate_accounting()
@@ -4080,7 +4149,14 @@ def _analyze_pipeline_items(
         item.preanalysis_outcome = "new"
 
     analyzable: list[PipelineItem] = [item for item in pipeline.items if item.preanalysis_outcome == "new"]
-    analyzable.sort(key=lambda item: _pipeline_employment_priority(item, companies))
+    # Identifiable priority markets go first so the bounded limit cannot crowd
+    # them out; this is ordering only and never implies eligibility. The sort
+    # is stable, so the oldest pending entries stay first within a rank.
+    analyzable.sort(key=lambda item: (
+        0 if item.vacancy is not None and is_priority_market(
+            item.vacancy, company=companies.get((item.vacancy.company or "").casefold())) else 1,
+        *_pipeline_employment_priority(item, companies),
+    ))
     for item in analyzable[:limit]:
         item.considered = True
         vacancy = item.vacancy
@@ -4102,7 +4178,8 @@ def _analyze_pipeline_items(
                     "warning_signals": [s for s in evaluation.warning_signals if s.get("code") != "incomplete_description"],
                 })
             else:
-                evaluation = item.cached_evaluation or analyzer.analyze(analysis_text, content_completeness="FULL")
+                evaluation = item.cached_evaluation or analyzer.analyze(
+                    analysis_text, content_completeness=_analysis_completeness(vacancy))
             evaluation = apply_cached_technical_evidence(vacancy, evaluation)
         except Exception as exc:  # noqa: BLE001
             item.error = f"Habr analysis error: {type(exc).__name__}" if item.habr_discovery is not None else str(exc)
@@ -4153,6 +4230,35 @@ def _analyze_pipeline_items(
             item.telegram_eligible = False
         if item.delivery_selection.disposition != "ROUTINE":
             item.telegram_eligible = False
+
+
+# Source whose collector persists a durable backlog before advancing its checkpoint.
+_PENDING_SOURCE = "linkedin-email"
+
+
+def _analysis_completeness(vacancy: NormalizedVacancy) -> str:
+    completeness = (vacancy.content_completeness or "FULL").upper().strip()
+    return completeness if completeness in {"FULL", "PARTIAL", "MINIMAL"} else "FULL"
+
+
+def _settle_pending_items(*, pipeline: PipelineResult, pending_store: PendingVacancyStorage | None) -> None:
+    """Acknowledge handled backlog entries; keep failed or unprocessed ones.
+
+    Runs after delivery so a failure anywhere in the cycle leaves entries
+    queued. Only the backlog source is settled; other sources are untouched.
+    """
+    if pending_store is None:
+        return
+    for item in pipeline.items:
+        vacancy = item.vacancy
+        if vacancy is None or vacancy.source != _PENDING_SOURCE:
+            continue
+        if item.error_stage in {"seen", "analyze", "telegram"}:
+            pending_store.record_failure(vacancy.source, vacancy.external_id, item.error)
+        elif (item.duplicate or item.analysis_result is not None
+              or item.preanalysis_outcome in {"already_seen", "prefiltered", "invalid_identity"}):
+            pending_store.acknowledge(vacancy.source, vacancy.external_id)
+        # Otherwise (beyond the analysis limit): stays queued for a later cycle.
 
 
 def _priority_companies() -> dict[str, TargetCompany]:

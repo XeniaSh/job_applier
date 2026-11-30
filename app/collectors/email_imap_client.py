@@ -185,6 +185,7 @@ class EmailIMAPClient:
         bootstrap_message_limit: int,
         batch_size: int,
         rescan: bool,
+        uid_range: list[int] | None = None,
     ) -> ImapSyncResult:
         kwargs = {
             "checkpoint_uid": checkpoint_uid,
@@ -195,6 +196,9 @@ class EmailIMAPClient:
             "batch_size": batch_size,
             "rescan": rescan,
         }
+        if uid_range is not None:
+            # Explicit recovery read: only the named UIDs, never a checkpoint move.
+            kwargs["uid_range"] = [int(uid_range[0]), int(uid_range[1])]
         if self._provided_adapter is not None:
             return self._fetch_sync_direct(**kwargs)
         # Real network path: one supervised short-lived helper under a hard deadline.
@@ -217,6 +221,7 @@ class EmailIMAPClient:
         bootstrap_message_limit: int,
         batch_size: int,
         rescan: bool,
+        uid_range: list[int] | None = None,
     ) -> ImapSyncResult:
         timings_ms: dict[str, int] = {}
         start_connect = time.monotonic()
@@ -233,13 +238,19 @@ class EmailIMAPClient:
 
             uidvalidity = self._read_uidvalidity(client)
             uidvalidity_changed = checkpoint_uidvalidity is not None and uidvalidity is not None and checkpoint_uidvalidity != uidvalidity
-            if rescan:
+            if uid_range is not None:
+                mode = "uid_range"
+            elif rescan:
                 mode = "rescan"
             elif not incremental_enabled or checkpoint_uid is None or uidvalidity_changed:
                 mode = "bootstrap"
 
             start_search = time.monotonic()
-            if mode == "incremental" and checkpoint_uid is not None:
+            if mode == "uid_range":
+                uids, search_criteria = self._search_uids_in_range(
+                    client=client, first_uid=int(uid_range[0]), last_uid=int(uid_range[1]),
+                )
+            elif mode == "incremental" and checkpoint_uid is not None:
                 uids, search_criteria = self._search_uids_newer_than(client=client, last_uid=checkpoint_uid)
             else:
                 uids, search_criteria = self._search_uids_since_days(client=client, days=max(1, bootstrap_lookback_days))
@@ -251,6 +262,8 @@ class EmailIMAPClient:
                 uids = uids[:batch_size]
 
             highest_uid_seen = max(uids) if uids else checkpoint_uid
+            # A recovery range read reports the checkpoint unchanged.
+            checkpoint_after = checkpoint_uid if mode == "uid_range" else highest_uid_seen
             if not uids:
                 return ImapSyncResult(
                     mode=mode,
@@ -352,7 +365,7 @@ class EmailIMAPClient:
             return ImapSyncResult(
                 mode=mode,
                 checkpoint_before=checkpoint_uid,
-                checkpoint_after=highest_uid_seen,
+                checkpoint_after=checkpoint_after,
                 highest_uid_seen=highest_uid_seen,
                 uidvalidity=uidvalidity,
                 uidvalidity_changed=uidvalidity_changed,
@@ -585,6 +598,16 @@ class EmailIMAPClient:
             all_uids = _parse_uid_list(fallback_data[0] if fallback_data else b"")
             filtered = [uid for uid in all_uids if uid > int(last_uid)]
             return filtered, f"{criteria} (fallback=ALL-filter)"
+        return uids, criteria
+
+    def _search_uids_in_range(self, *, client: IMAPAdapter, first_uid: int, last_uid: int) -> tuple[list[int], str]:
+        criteria = f"UID {first_uid}:{last_uid}"
+        status, data = client.uid("search", "UID", f"{first_uid}:{last_uid}")
+        if status != "OK" or not data:
+            return [], criteria
+        # Providers may return the nearest existing UID for an empty range;
+        # filter locally so nothing outside the requested range is read.
+        uids = [uid for uid in _parse_uid_list(data[0] if data else b"") if first_uid <= uid <= last_uid]
         return uids, criteria
 
     def _search_uids_since_days(self, *, client: IMAPAdapter, days: int) -> tuple[list[int], str]:

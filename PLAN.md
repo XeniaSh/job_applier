@@ -1,5 +1,19 @@
 # JobApplier — Implementation Plan
 
+## P0 — LinkedIn discovery data loss (2026-12-01)
+
+Implemented locally: extracted LinkedIn vacancies are persisted to a durable
+`pending_vacancies` backlog in `jobs.db` before the IMAP checkpoint moves; `run`
+drains it oldest-first under the unchanged 20-analysis limit, acknowledges only
+handled entries, keeps failures with capped backoff and survives restarts.
+Identifiable NZ/CIS/Habr priority markets are ordered before the cap (ordering
+only; no eligibility inference). The analyzer now receives the real
+content_completeness. Bounded UID-range recovery queues still-unseen identities
+without checkpoint, analysis or Telegram side effects. RETAIN/delivery policy,
+scoring and caches are unchanged. Installation, the Dec 1 UID 1683–1718
+recovery and live backlog verification remain user-run. See
+[guarantees, recovery and rollback](docs/linkedin-pending-backlog.md).
+
 ## P1 — Resume registry and independent Telegram retrieval (2026-11-27)
 
 Implemented offline: configurable market/language/specialization metadata,
@@ -92,6 +106,8 @@ states job-seeker API access ended December 15, 2025. This **supersedes all olde
 HH registration/access-pending and RU/KZ/UZ pilot instructions in this plan**.
 No registration action or alternative access investigation is pending. HH remains
 outside regular discovery. See [current HH access status](docs/hh-access-status.md).
+Five HH email alerts are already configured; HH email discovery remains a future
+task and is not part of regular discovery yet.
 
 Follow-up backlog only, from supplied production observations: Uzum 1958 worldwide
 remote still shows unverified restriction warnings; career-growth text appears as
