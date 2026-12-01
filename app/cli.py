@@ -189,6 +189,8 @@ from app.telegram.destinations import (
     resolve_telegram_chat_id,
 )
 from app.telegram.resume_retrieval import handle_resume_retrieval
+from app.telegram.cover_letter_actions import CoverLetterHandler, CoverLetterVacancy
+from app.resume_policy import normalize_resume_variant_id
 from app.telegram.application_prepare import (
     FAILED_TEXT,
     STARTING_TEXT,
@@ -6168,6 +6170,17 @@ def _process_callback_update(
             client.answer_callback_query(callback_id, text=str(exc) if isinstance(exc, ValueError) else "Outcome menu unavailable")
         return
 
+    if action == "cl":
+        sender = callback.get("from", {})
+        if not isinstance(sender, dict) or str(sender.get("id", "")) not in allowed:
+            if callback_id:
+                client.answer_callback_query(callback_id, text="Сопроводительное письмо недоступно для этого пользователя")
+            return
+        _cover_letter_handler(client=client, storage=storage, analysis_cache=application_prepare_cache).handle_callback(
+            op=action_token, source=source, external_id=external_id, chat_id=callback_chat_id,
+            message_id=int(message.get("message_id", 0)), callback_id=callback_id)
+        return
+
     if action in {"getcv", "cvmenu"}:
         sender = callback.get("from", {})
         if not isinstance(sender, dict) or str(sender.get("id", "")) not in allowed:
@@ -7139,6 +7152,91 @@ def _cleanup_aux_messages(
             f"cleanup_execution_ms={int((time.monotonic() - started_at) * 1000)}"
         )
     return pending == 0
+
+
+def _cover_letter_handler(*, client, storage, analysis_cache=None, run=None) -> CoverLetterHandler:
+    kwargs = {"run": run} if run is not None else {}
+    return CoverLetterHandler(
+        client=client, storage=storage, profiles_path=Settings().resume_profiles_path,
+        load_vacancy=lambda source, external_id: _load_cover_letter_vacancy(
+            storage, source, external_id, analysis_cache=analysis_cache),
+        generate=_generate_standalone_cover_letter, **kwargs)
+
+
+def _process_text_reply(message: dict, *, client, storage, allowed_chat_ids: frozenset[str],
+                        analysis_cache=None) -> None:
+    """Only a reply to our own description prompt is used; any other text is ignored."""
+    chat = message.get("chat") if isinstance(message.get("chat"), dict) else {}
+    sender = message.get("from") if isinstance(message.get("from"), dict) else {}
+    replied = message.get("reply_to_message") if isinstance(message.get("reply_to_message"), dict) else None
+    chat_id = str(chat.get("id", ""))
+    if replied is None or chat_id not in allowed_chat_ids or str(sender.get("id", "")) not in allowed_chat_ids:
+        return
+    text = message.get("text")
+    if not isinstance(text, str):
+        return
+    _cover_letter_handler(client=client, storage=storage, analysis_cache=analysis_cache).handle_reply(
+        chat_id=chat_id, reply_to_message_id=int(replied.get("message_id", 0)),
+        message_id=int(message.get("message_id", 0)), text=text)
+
+
+_ANALYSIS_DESCRIPTION = re.compile(r"(?ms)^Description:\n(.*?)(?=^(?:Alert query|Source URL|Content completeness):|\Z)")
+
+
+def _load_cover_letter_vacancy(storage, source: str, external_id: str, *, analysis_cache=None) -> CoverLetterVacancy | None:
+    """Stored vacancy data only: prepare cache, delivery history, Target Company analysis cache. No fetching."""
+    record = storage.get_prepare_cache(source, external_id) or {}
+    evaluation = None
+    if record.get("evaluation_json"):
+        try:
+            evaluation = VacancyEvaluation.model_validate_json(record["evaluation_json"])
+        except ValueError:
+            evaluation = None
+    if evaluation is None and source.startswith("target_company:"):
+        cache = analysis_cache
+        if cache is None:
+            cache = TargetCompanyAnalysisCache(DEFAULT_TARGET_COMPANY_ANALYSIS_CACHE_PATH)
+            cache.load()  # read only
+        cached = cache.get_by_identity(source, external_id)
+        evaluation = cached.evaluation if cached else None
+    title, company, location = record.get("title"), record.get("company"), record.get("location")
+    if not title:
+        title, company, _url = storage.get_history_title_company_url(source, external_id)
+    if not title:
+        return None
+    description = ""
+    match = _ANALYSIS_DESCRIPTION.search(str(record.get("analysis_text") or ""))
+    if match:
+        description = match.group(1).strip()
+        if description.startswith("<not available") or description.startswith("Not available"):
+            description = ""
+    completeness = str(record.get("content_completeness") or "").upper()
+    prep = storage.get_preparation(source, external_id)
+    recommended = prep.resume_name if prep is not None and prep.resume_name else None
+    warning = None
+    if not recommended and evaluation is not None:
+        recommended = evaluation.resume_variant or normalize_resume_variant_id(evaluation.recommended_resume.value)
+        warning = evaluation.resume_selection_warning
+    return CoverLetterVacancy(
+        source=source, external_id=external_id, title=str(title), company=company, location=location,
+        description=description, complete=completeness == "FULL" and bool(description), evaluation=evaluation,
+        recommended_profile=recommended, profile_warning=warning)
+
+
+def _generate_standalone_cover_letter(*, vacancy_text: str, analysis: VacancyEvaluation, profile_id: str,
+                                      language: str, location: str | None):
+    """Explicit user request only: one shared-prompt LLM call, validated like Prepare."""
+    from app.application.cover_letter_generation import generate_cover_letter_text
+    from app.profile_loader import load_candidate_profile_context
+
+    settings = Settings()
+    profile = load_candidate_profile_context(preferred_language=settings.candidate_preferred_language,
+                                             grammatical_gender=settings.candidate_grammatical_gender)
+    return generate_cover_letter_text(
+        llm_client=LLMClient(api_url=settings.llm_api_url, api_key=settings.llm_api_key, model=settings.llm_model),
+        candidate_profile=profile.text, vacancy_text=vacancy_text, analysis=analysis,
+        recommended_resume=profile_id, preferred_language=profile.preferred_language,
+        grammatical_gender=profile.grammatical_gender, location=location, required_language=language)
 
 
 def _resolve_card_context(
@@ -8558,6 +8656,11 @@ def _poll_telegram_actions_once(
     for update in updates:
         update_id = int(update.get("update_id", 0))
         try:
+            if isinstance(update.get("message"), dict):
+                _process_text_reply(update["message"], client=client, storage=storage,
+                                    allowed_chat_ids=allowed_chat_ids or frozenset({str(configured_chat_id)}),
+                                    analysis_cache=application_prepare_cache)
+                continue
             callback = update.get("callback_query", {})
             callback_data = callback.get("data", "") if isinstance(callback, dict) else ""
             if isinstance(callback_data, str):

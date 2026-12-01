@@ -231,6 +231,7 @@ def test_prepare_is_hidden_for_target_companies_and_generic_greenhouse() -> None
         "⏭ Skip",
         "📎 Get resume",
         "Other profile",
+        "✉️ Cover letter",
         "🔗 Open vacancy",
     ]
     assert linkedin[0][0].callback_data == "prepare:li:4439013108"
@@ -243,6 +244,7 @@ def test_prepare_is_hidden_for_target_companies_and_generic_greenhouse() -> None
             "⏭ Skip",
             "📎 Get resume",
             "Other profile",
+            "✉️ Cover letter",
             "🔗 Open vacancy",
         ]
         assert buttons[0][0].callback_data == "prepapp:tcg.agoda:739281"
@@ -251,7 +253,7 @@ def test_prepare_is_hidden_for_target_companies_and_generic_greenhouse() -> None
     generic_labels = [button.text for row in generic for button in row]
     assert "🛠 Prepare" not in generic_labels
     assert APPLICATION_PREPARE_BUTTON_TEXT not in generic_labels
-    assert generic_labels == ["✅ Applied", "⏭ Skip", "📎 Get resume", "Other profile", "🔗 Open vacancy"]
+    assert generic_labels == ["✅ Applied", "⏭ Skip", "📎 Get resume", "Other profile", "✉️ Cover letter", "🔗 Open vacancy"]
     assert generic[0][0].callback_data == "applied:gh:12"
     assert target_full[-1][0].url == url
     assert generic[-1][0].text == "🔗 Open vacancy"
@@ -276,6 +278,7 @@ def test_application_prepare_is_supported_for_target_company_lever() -> None:
             "⏭ Skip",
             "📎 Get resume",
             "Other profile",
+            "✉️ Cover letter",
             "🔗 Open vacancy",
         ]
         assert buttons[0][0].callback_data == "prepapp:tcl.loom:739281"
@@ -332,6 +335,7 @@ def test_application_prepare_is_supported_for_target_company_ashby() -> None:
             "⏭ Skip",
             "📎 Get resume",
             "Other profile",
+            "✉️ Cover letter",
             "🔗 Open vacancy",
         ]
         assert buttons[0][0].callback_data == "prepapp:tca.perk:739281"
@@ -389,7 +393,7 @@ def test_prepare_is_not_offered_for_unconfirmed_smartrecruiters_posting_identity
         labels = [button.text for row in buttons for button in row]
         assert "🛠 Prepare" not in labels
         assert APPLICATION_PREPARE_BUTTON_TEXT not in labels
-        assert labels == ["✅ Applied", "⏭ Skip", "📎 Get resume", "Other profile", "🔗 Open vacancy"]
+        assert labels == ["✅ Applied", "⏭ Skip", "📎 Get resume", "Other profile", "✉️ Cover letter", "🔗 Open vacancy"]
         assert buttons[0][0].callback_data == "applied:tcs.wise:901"
         assert buttons[1][0].callback_data == "skip:tcs.wise:901"
     assert target_full[-1][0].url == url

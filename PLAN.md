@@ -1,5 +1,16 @@
 # JobApplier — Implementation Plan
 
+## P1 — Standalone cover letter generation (2026-12-02)
+
+Implemented locally: `✉️ Cover letter` on every delivered card (LinkedIn, HH,
+Habr, Uzum, Target Companies), independent of ATS Prepare. Explicit action only;
+reuses the shared prompt/validator, candidate profile and resume registry. For
+incomplete vacancies the user pastes the description as a reply (linked to the
+vacancy) or generates from title/employer/location with an explicit notice; no
+invented requirements, no scraping. Copyable output, regenerate, RU/EN and
+another profile. Live Telegram acceptance and installation are pending. See
+[interaction and limitations](docs/standalone-cover-letter.md).
+
 ## P1 — HH saved-search email discovery (2026-12-01)
 
 Implemented locally, off by default (`HH_EMAIL_ENABLED=false`): user-authorized

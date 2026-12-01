@@ -112,19 +112,21 @@ class LLMClient:
         preferred_language: str = "en",
         grammatical_gender: str = "neutral",
         operation: str = "cover_letter",
+        required_language: str | None = None,
     ) -> CoverLetterResult:
         last_error: Exception | None = None
-        user_payload = json.dumps(
-            {
-                "candidate_profile": candidate_profile,
-                "vacancy_text": vacancy_text,
-                # Resume Selector is authoritative; omit the analyzer's compatibility
-                # recommendation so the model receives exactly one resume profile ID.
-                "analysis": analysis.model_dump(exclude={"recommended_resume"}),
-                "recommended_resume": recommended_resume,
-            },
-            ensure_ascii=False,
-        )
+        payload_fields = {
+            "candidate_profile": candidate_profile,
+            "vacancy_text": vacancy_text,
+            # Resume Selector is authoritative; omit the analyzer's compatibility
+            # recommendation so the model receives exactly one resume profile ID.
+            "analysis": analysis.model_dump(exclude={"recommended_resume"}),
+            "recommended_resume": recommended_resume,
+        }
+        if required_language in {"ru", "en"}:
+            # Explicit user choice (standalone cover letters); absent for Prepare.
+            payload_fields["required_language"] = required_language
+        user_payload = json.dumps(payload_fields, ensure_ascii=False)
 
         for attempt in range(1, 3):
             vacancy_payload = user_payload
@@ -156,6 +158,7 @@ class LLMClient:
                     preferred_language=preferred_language,
                     grammatical_gender=grammatical_gender,
                     recommended_resume=recommended_resume,
+                    required_language=required_language,
                 )
                 return result
             except (
@@ -500,6 +503,7 @@ def _validate_cover_letter(
     preferred_language: str,
     grammatical_gender: str,
     recommended_resume: str,
+    required_language: str | None = None,
 ) -> None:
     letter = " ".join(result.cover_letter.strip().split())
     lower = letter.lower()
@@ -543,7 +547,7 @@ def _validate_cover_letter(
         raise CoverLetterValidationError("Letter must use approximate seven-years wording.")
 
     language = result.language.lower().strip()
-    expected_language = _select_cover_letter_language(
+    expected_language = required_language if required_language in {"ru", "en"} else _select_cover_letter_language(
         vacancy_text=vacancy_text,
         preferred_language=preferred_language,
     )

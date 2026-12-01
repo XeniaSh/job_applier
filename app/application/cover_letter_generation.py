@@ -20,6 +20,7 @@ def generate_cover_letter_text(
     preferred_language: str = "en",
     grammatical_gender: str = "neutral",
     location: str | None = None,
+    required_language: str | None = None,
 ) -> CoverLetterResult:
     """Generate cover-letter text using the shared prompt and LLM client.
 
@@ -41,6 +42,7 @@ def generate_cover_letter_text(
         preferred_language=preferred_language,
         grammatical_gender=grammatical_gender,
         operation="cover_letter",
+        required_language=required_language,
     )
     result.cover_letter = apply_cover_letter_profile(result.cover_letter, letter_profile)
     return result

@@ -180,12 +180,18 @@ class TelegramClient:
         chat_id: str | None = None,
         reply_to_message_id: int | None = None,
         buttons: list[list[TelegramInlineButton]] | None = None,
+        parse_mode: str | None = None,
+        force_reply: bool = False,
     ) -> TelegramMessageRef:
         payload: dict[str, object] = {"chat_id": str(chat_id or self._chat_id), "text": text}
         if reply_to_message_id is not None and reply_to_message_id > 0:
             payload["reply_to_message_id"] = int(reply_to_message_id)
+        if parse_mode is not None:
+            payload["parse_mode"] = parse_mode
         if buttons is not None:
             payload["reply_markup"] = {"inline_keyboard": _serialize_buttons(buttons)}
+        elif force_reply:
+            payload["reply_markup"] = {"force_reply": True, "selective": True}
         data = self._post_json("sendMessage", payload=payload, read_timeout=15.0)
         result = data.get("result", {})
         return TelegramMessageRef(
@@ -411,10 +417,20 @@ def build_action_buttons(source: str, external_id: str, url: str, *, allow_prepa
     return rows
 
 
+COVER_LETTER_ACTION = "cl"
+COVER_LETTER_BUTTON_TEXT = "✉️ Cover letter"
+# Optional fourth callback field: generate, language, ask for a pasted
+# description, profile menu page, or a chosen profile token.
+_COVER_LETTER_OP = re.compile(r"(?:go|ru|en|ask|m[0-9]{1,4}|p[a-f0-9]{8})")
+
+
 def resume_action_row(source: str, external_id: str) -> list[TelegramInlineButton]:
+    """Standalone actions independent of ATS Prepare: resume retrieval and cover letter."""
     code = map_source_to_code(source)
     return [TelegramInlineButton(text="📎 Get resume", callback_data=_callback_data("getcv", code, external_id)),
-            TelegramInlineButton(text="Other profile", callback_data=_callback_data("cvmenu", code, external_id))]
+            TelegramInlineButton(text="Other profile", callback_data=_callback_data("cvmenu", code, external_id)),
+            TelegramInlineButton(text=COVER_LETTER_BUTTON_TEXT,
+                                 callback_data=_callback_data(COVER_LETTER_ACTION, code, external_id))]
 
 
 def build_prepared_application_buttons(source: str, external_id: str, url: str) -> list[list[TelegramInlineButton]]:
@@ -634,11 +650,12 @@ def parse_callback_data(value: str) -> tuple[str, str, str, str | None]:
     if len(parts) == 3:
         action, source_code, external_id = parts
         action_id = None
-    elif len(parts) == 4 and parts[0] in {"undo", "getcv", "cvmenu"}:
+    elif len(parts) == 4 and parts[0] in {"undo", "getcv", "cvmenu", COVER_LETTER_ACTION}:
         action, source_code, external_id, action_id = parts
     else:
         raise ValueError("Malformed callback data.")
-    if action not in {"skip", "prepare", "applied", "copy", "resume", "undo", "getcv", "cvmenu", "outcome", APPLICATION_PREPARE_ACTION}:
+    if action not in {"skip", "prepare", "applied", "copy", "resume", "undo", "getcv", "cvmenu", "outcome",
+                      COVER_LETTER_ACTION, APPLICATION_PREPARE_ACTION}:
         raise ValueError("Unsupported callback action.")
     if not external_id.strip():
         raise ValueError("Invalid external id in callback data.")
@@ -650,6 +667,8 @@ def parse_callback_data(value: str) -> tuple[str, str, str, str | None]:
         raise ValueError("Invalid profile token.")
     if action == "cvmenu" and action_id is not None and not re.fullmatch(r"[0-9]{1,4}", action_id):
         raise ValueError("Invalid menu page.")
+    if action == COVER_LETTER_ACTION and action_id is not None and not _COVER_LETTER_OP.fullmatch(action_id):
+        raise ValueError("Invalid cover letter step.")
     source = map_code_to_source(source_code)
     return action, source, external_id, action_id
 

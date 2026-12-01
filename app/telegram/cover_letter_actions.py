@@ -1,0 +1,326 @@
+"""Standalone cover letter generation from a delivered vacancy card.
+
+Independent of ATS Prepare: works for every delivered source (LinkedIn, HH,
+Habr, Uzum, Target Companies). Generation runs only on an explicit Telegram
+action, reuses the shared cover-letter prompt/validator, and never invents
+requirements: when the description is missing the user can paste it as a reply,
+or generate from title/employer/location with an explicit notice.
+
+State (pasted description, chosen profile/language) lives in the existing
+``telegram_state`` key/value table; no new tables.
+"""
+from __future__ import annotations
+
+import html
+import json
+import logging
+import re
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from app.models import VacancyEvaluation
+from app.resume_policy import normalize_resume_variant_id
+from app.resume_profiles import ResumeProfilesLoadError, load_resume_profiles, resolve_configured_resume_variant
+from app.telegram.client import (
+    COVER_LETTER_ACTION,
+    TelegramInlineButton,
+    TelegramRequestError,
+    _callback_data,
+    map_source_to_code,
+)
+from app.telegram.resume_retrieval import profile_token
+
+logger = logging.getLogger(__name__)
+
+STATE_PREFIX = "cover_letter:"
+REPLY_PREFIX = "cover_letter_reply:"
+MAX_DESCRIPTION_CHARS = 12000
+MIN_DESCRIPTION_CHARS = 40
+MISSING_DESCRIPTION_NOTICE = (
+    "⚠️ Полное описание вакансии недоступно: письмо составлено только по названию, компании и городу. "
+    "Требования работодателя не учтены."
+)
+_IN_FLIGHT: set[tuple[str, str]] = set()
+_IN_FLIGHT_LOCK = threading.Lock()
+
+
+@dataclass(frozen=True)
+class CoverLetterVacancy:
+    source: str
+    external_id: str
+    title: str
+    company: str | None
+    location: str | None
+    description: str  # empty when unavailable
+    complete: bool  # FULL description available from the source
+    evaluation: VacancyEvaluation | None
+    recommended_profile: str | None
+    profile_warning: str | None = None
+
+
+def build_vacancy_text(vacancy: CoverLetterVacancy, supplied: str | None) -> tuple[str, str]:
+    """Analysis text for the shared prompt; the saved-search query is never included."""
+    description = (supplied or "").strip() or vacancy.description.strip()
+    completeness = "FULL" if supplied or (vacancy.complete and description) else (
+        "PARTIAL" if description else "MINIMAL")
+    lines = [f"Title: {vacancy.title}"]
+    if vacancy.company:
+        lines.append(f"Company: {vacancy.company}")
+    if vacancy.location:
+        lines.append(f"Location: {vacancy.location}")
+    lines.append("Description:")
+    lines.append(description or "Not available: only the title, employer and location are known.")
+    lines.append(f"Content completeness: {completeness}")
+    return "\n".join(lines), completeness
+
+
+def detect_language(text: str) -> str:
+    cyrillic = len(re.findall(r"[а-яё]", text.lower()))
+    latin = len(re.findall(r"[a-z]", text.lower()))
+    return "ru" if cyrillic > latin else "en"
+
+
+def default_language(vacancy: CoverLetterVacancy, supplied: str | None) -> str:
+    """Russian for HH and Russian-language descriptions, English for English ones."""
+    if supplied and supplied.strip():
+        return detect_language(supplied)
+    if vacancy.description.strip():
+        return detect_language(vacancy.description)
+    if vacancy.source == "hh-email":
+        return "ru"  # HH applications are Russian-language by default
+    return detect_language(" ".join(filter(None, [vacancy.title, vacancy.company])))
+
+
+def _thread_runner(job: Callable[[], None]) -> None:
+    threading.Thread(target=job, name="cover-letter", daemon=True).start()
+
+
+class CoverLetterHandler:
+    """Caller authorizes the chat and sender before invoking this handler."""
+
+    def __init__(self, *, client, storage, profiles_path: Path,
+                 load_vacancy: Callable[[str, str], CoverLetterVacancy | None],
+                 generate: Callable[..., object], run: Callable[[Callable[[], None]], None] = _thread_runner):
+        self._client = client
+        self._storage = storage
+        self._profiles_path = profiles_path
+        self._load_vacancy = load_vacancy
+        self._generate = generate
+        self._run = run
+
+    # ------------------------------------------------------------- state
+
+    def _state(self, source: str, external_id: str) -> dict:
+        raw = self._storage.get_state(f"{STATE_PREFIX}{source}:{external_id}")
+        try:
+            data = json.loads(raw) if raw else {}
+        except ValueError:
+            data = {}
+        return data if isinstance(data, dict) else {}
+
+    def _save_state(self, source: str, external_id: str, state: dict) -> None:
+        self._storage.set_state(f"{STATE_PREFIX}{source}:{external_id}", json.dumps(state, ensure_ascii=False))
+
+    # --------------------------------------------------------- callbacks
+
+    def handle_callback(self, *, op: str | None, source: str, external_id: str, chat_id: str, message_id: int,
+                        callback_id: str) -> None:
+        def answer(text: str) -> None:
+            if callback_id:
+                self._client.answer_callback_query(callback_id, text=text)
+
+        try:
+            if self._storage.get_message_ref(source=source, external_id=external_id, chat_id=chat_id) is None:
+                answer("Вакансия не найдена среди доставленных в этот чат.")
+                return
+            vacancy = self._load_vacancy(source, external_id)
+            if vacancy is None:
+                answer("Данные вакансии недоступны.")
+                return
+            state = self._state(source, external_id)
+            if op == "ask":
+                self._ask_for_description(vacancy, chat_id, message_id)
+                answer("Вставьте описание ответом на сообщение")
+                return
+            if op and op.startswith("m"):
+                self._profile_menu(vacancy, chat_id, message_id, int(op[1:]),
+                                   "Выберите профиль резюме для сопроводительного письма.")
+                answer("Профили резюме")
+                return
+            if op and op.startswith("p"):
+                profiles = load_resume_profiles(self._profiles_path)
+                matches = [p for p in profiles.profiles if profile_token(p.id) == op[1:]]
+                if len(matches) != 1:
+                    answer("Профиль больше недоступен. Откройте выбор профиля заново.")
+                    return
+                state["profile"] = matches[0].id
+                self._save_state(source, external_id, state)
+            elif op in {"ru", "en"}:
+                state["language"] = op
+                self._save_state(source, external_id, state)
+            elif op is None and not vacancy.complete and not state.get("description"):
+                self._offer_options(vacancy, chat_id, message_id)
+                answer("Описание вакансии неполное")
+                return
+            if self._start_generation(vacancy, state, chat_id, message_id):
+                answer("Генерирую сопроводительное письмо…")
+            else:
+                answer("Письмо уже генерируется")
+        except ResumeProfilesLoadError:
+            answer("Не удалось загрузить конфигурацию профилей резюме. Проверьте RESUME_PROFILES_PATH.")
+        except (ValueError, TypeError, KeyError, OSError, TelegramRequestError):
+            answer("Не удалось подготовить сопроводительное письмо. Повторите действие.")
+
+    def handle_reply(self, *, chat_id: str, reply_to_message_id: int, message_id: int, text: str) -> bool:
+        """Associate a pasted description with the vacancy whose prompt it replies to."""
+        target = self._storage.get_state(f"{REPLY_PREFIX}{chat_id}:{reply_to_message_id}")
+        if not target or "\t" not in target:
+            return False
+        source, external_id = target.split("\t", 1)
+        description = (text or "").strip()
+        if len(description) < MIN_DESCRIPTION_CHARS:
+            self._client.send_text_message("Описание слишком короткое. Вставьте полный текст вакансии ответом "
+                                           "на исходное сообщение.", chat_id=chat_id, reply_to_message_id=message_id)
+            return True
+        vacancy = self._load_vacancy(source, external_id)
+        if vacancy is None:
+            self._client.send_text_message("Данные вакансии недоступны.", chat_id=chat_id,
+                                           reply_to_message_id=message_id)
+            return True
+        state = self._state(source, external_id)
+        state["description"] = description[:MAX_DESCRIPTION_CHARS]
+        self._save_state(source, external_id, state)
+        self._client.send_text_message(f"Описание сохранено для «{vacancy.title}» ({len(state['description'])} "
+                                       "символов). Генерирую письмо…", chat_id=chat_id,
+                                       reply_to_message_id=message_id)
+        self._start_generation(vacancy, state, chat_id, message_id)
+        return True
+
+    # ------------------------------------------------------------- views
+
+    def _buttons(self, vacancy: CoverLetterVacancy, *, regenerate: bool, language: str | None = None,
+                 incomplete: bool = False) -> list[list[TelegramInlineButton]]:
+        code = map_source_to_code(vacancy.source)
+
+        def button(text: str, op: str) -> TelegramInlineButton:
+            return TelegramInlineButton(text=text, callback_data=_callback_data(
+                COVER_LETTER_ACTION, code, vacancy.external_id, action_id=op))
+
+        rows = []
+        if regenerate:
+            other = "en" if language == "ru" else "ru"
+            rows.append([button("🔁 Ещё вариант", "go"), button("English" if other == "en" else "Русский", other)])
+        rows.append([button("Другой профиль", "m0")])
+        if incomplete:
+            rows.append([button("📝 Вставить описание", "ask")])
+        return rows
+
+    def _offer_options(self, vacancy: CoverLetterVacancy, chat_id: str, message_id: int) -> None:
+        code = map_source_to_code(vacancy.source)
+        text = (f"Для «{vacancy.title}» нет полного описания вакансии. Вставьте описание — письмо учтёт "
+                "требования работодателя. Или сгенерируйте письмо по доступным данным (название, компания, город) "
+                "без выдуманных требований.")
+        buttons = [
+            [TelegramInlineButton(text="📝 Вставить описание", callback_data=_callback_data(
+                COVER_LETTER_ACTION, code, vacancy.external_id, action_id="ask"))],
+            [TelegramInlineButton(text="✉️ Сгенерировать без описания", callback_data=_callback_data(
+                COVER_LETTER_ACTION, code, vacancy.external_id, action_id="go"))],
+        ]
+        self._client.send_text_message(text, chat_id=chat_id, reply_to_message_id=message_id or None, buttons=buttons)
+
+    def _ask_for_description(self, vacancy: CoverLetterVacancy, chat_id: str, message_id: int) -> None:
+        ref = self._client.send_text_message(
+            f"Ответьте на это сообщение полным текстом вакансии «{vacancy.title}»"
+            + (f" ({vacancy.company})" if vacancy.company else "") + ".",
+            chat_id=chat_id, reply_to_message_id=message_id or None, force_reply=True)
+        prompt_id = int(getattr(ref, "message_id", 0) or 0)
+        if prompt_id:
+            self._storage.set_state(f"{REPLY_PREFIX}{chat_id}:{prompt_id}", f"{vacancy.source}\t{vacancy.external_id}")
+
+    def _profile_menu(self, vacancy: CoverLetterVacancy, chat_id: str, message_id: int, page: int, text: str) -> None:
+        profiles = load_resume_profiles(self._profiles_path)
+        code = map_source_to_code(vacancy.source)
+        size = 6
+        pages = max(1, (len(profiles.profiles) + size - 1) // size)
+        page = min(max(page, 0), pages - 1)
+        rows = [[TelegramInlineButton(text=p.id, callback_data=_callback_data(
+            COVER_LETTER_ACTION, code, vacancy.external_id, action_id="p" + profile_token(p.id)))]
+            for p in profiles.profiles[page * size:(page + 1) * size]]
+        nav = [TelegramInlineButton(text=label, callback_data=_callback_data(
+            COVER_LETTER_ACTION, code, vacancy.external_id, action_id=f"m{index}"))
+            for index, label in ((page - 1, "←"), (page + 1, "→")) if 0 <= index < pages]
+        if nav:
+            rows.append(nav)
+        self._client.send_text_message(text, chat_id=chat_id, reply_to_message_id=message_id or None, buttons=rows)
+
+    # -------------------------------------------------------- generation
+
+    def _start_generation(self, vacancy: CoverLetterVacancy, state: dict, chat_id: str, message_id: int) -> bool:
+        profiles = load_resume_profiles(self._profiles_path)
+        chosen = state.get("profile")
+        variant = chosen or (None if vacancy.profile_warning else vacancy.recommended_profile)
+        profile = None
+        if variant:
+            profile, _path, _warning = resolve_configured_resume_variant(profiles, variant)
+        if profile is None:
+            name = (normalize_resume_variant_id(variant) or variant) if variant else None
+            self._profile_menu(vacancy, chat_id, message_id, 0,
+                               (f"Профиль резюме {name} не настроен. " if name else
+                                "Рекомендация профиля требует ручного выбора. ")
+                               + "Выберите профиль для сопроводительного письма.")
+            return True
+        key = (vacancy.source, vacancy.external_id)
+        with _IN_FLIGHT_LOCK:
+            if key in _IN_FLIGHT:
+                return False
+            _IN_FLIGHT.add(key)
+        supplied = state.get("description")
+        language = state.get("language") or default_language(vacancy, supplied)
+        profile_id = profile.id
+
+        def job() -> None:
+            try:
+                self._generate_and_send(vacancy, supplied, profile_id, language, chat_id, message_id)
+            finally:
+                with _IN_FLIGHT_LOCK:
+                    _IN_FLIGHT.discard(key)
+
+        self._run(job)
+        return True
+
+    def _generate_and_send(self, vacancy: CoverLetterVacancy, supplied: str | None, profile_id: str, language: str,
+                           chat_id: str, message_id: int) -> None:
+        vacancy_text, completeness = build_vacancy_text(vacancy, supplied)
+        incomplete = completeness != "FULL"
+        analysis = vacancy.evaluation or _neutral_evaluation()
+        try:
+            result = self._generate(vacancy_text=vacancy_text, analysis=analysis, profile_id=profile_id,
+                                    language=language, location=vacancy.location)
+        except Exception as exc:  # noqa: BLE001 - never relay provider errors or secrets to Telegram
+            logger.warning("Cover letter generation failed for %s:%s: %s", vacancy.source, vacancy.external_id,
+                           type(exc).__name__)
+            self._client.send_text_message(
+                "Не удалось сгенерировать сопроводительное письмо, соответствующее правилам. Попробуйте ещё раз.",
+                chat_id=chat_id, reply_to_message_id=message_id or None,
+                buttons=self._buttons(vacancy, regenerate=True, language=language, incomplete=incomplete))
+            return
+        header = [f"✉️ Сопроводительное письмо — {html.escape(vacancy.title)}"
+                  + (f" ({html.escape(vacancy.company)})" if vacancy.company else ""),
+                  f"Профиль: {html.escape(profile_id)} · Язык: {html.escape(result.language.upper())}"]
+        if incomplete:
+            header.append(html.escape(MISSING_DESCRIPTION_NOTICE))
+        elif supplied:
+            header.append("Использовано вставленное описание вакансии.")
+        text = "\n".join(header) + f"\n\n<pre>{html.escape(result.cover_letter)}</pre>"
+        self._client.send_text_message(
+            text, chat_id=chat_id, reply_to_message_id=message_id or None, parse_mode="HTML",
+            buttons=self._buttons(vacancy, regenerate=True, language=result.language, incomplete=incomplete))
+
+
+def _neutral_evaluation() -> VacancyEvaluation:
+    from app.models import Decision, RecommendedCoverTemplate, RecommendedResume
+    return VacancyEvaluation(decision=Decision.POTENTIAL_MATCH, summary="No stored analysis for this vacancy.",
+                             recommended_resume=RecommendedResume.JAVA,
+                             recommended_cover_template=RecommendedCoverTemplate.GENERIC)

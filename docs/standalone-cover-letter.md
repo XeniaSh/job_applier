@@ -1,0 +1,80 @@
+# Standalone cover letter generation (2026-12-02)
+
+Every delivered vacancy card (LinkedIn, HH, Habr, Uzum, Target Companies) has a
+`✉️ Cover letter` button next to `📎 Get resume` and `Other profile`.
+
+It is independent of ATS Prepare and needs no adapter. It generates only on an
+explicit user action: there are no LLM calls during discovery, and nothing is
+submitted.
+
+## Reused
+
+- `generate_cover_letter_text`, `prompts/create_cover_letter.md` and the
+  shared validator in `LLMClient.create_cover_letter`. The validator enforces:
+  - around seven years of experience;
+  - no invented skills or seniority claims;
+  - at most four technologies;
+  - word limits;
+  - Russian gender forms;
+  - neutral wording for PARTIAL/MINIMAL vacancies.
+- Candidate profile (`load_candidate_profile_context`), the NZ relocation block
+  and the resume registry.
+- Profile tokens and the paging pattern from resume retrieval.
+- Stored vacancy data only: prepare cache (title, employer, location,
+  description, evaluation), delivery history, and the Target Company analysis
+  cache. Vacancy pages are never fetched.
+- Callback authorization (allowed chat and sender, delivered identity only) and
+  the existing `telegram_state` key/value table. No new tables.
+
+The only shared change is an optional `required_language` input. It is passed
+to the prompt and used by the validator; Prepare does not set it and keeps its
+behaviour.
+
+## Interaction
+
+1. **Complete description** (for example Habr/Uzum): the cover letter is
+   generated immediately with the recommended profile.
+2. **PARTIAL / title-only** (LinkedIn email, HH): the bot offers two choices.
+   - `📝 Вставить описание`: a force-reply prompt; the user replies with the
+     full vacancy text. The reply is linked to that vacancy through the
+     prompt's message ID, and the letter is generated from it.
+   - `✉️ Сгенерировать без описания`: the letter uses only the title, employer
+     and location. The answer is marked with a notice that the description is
+     missing. The letter itself stays neutral and invents no requirements.
+3. **Result:** an HTML message whose letter sits in a `<pre>` block, so
+   Telegram shows a copy button. Buttons under it:
+   - `🔁 Ещё вариант` (regenerate);
+   - `English` / `Русский` (switch language);
+   - `Другой профиль` (choose another profile);
+   - `📝 Вставить описание`, while the description is still missing.
+
+**Language default:**
+- the detected language of the description;
+- Russian for HH title-only cards;
+- otherwise the detected language of the title and employer.
+
+An explicit language choice is remembered for that vacancy.
+
+**Resume profile:**
+- the profile from the vacancy's Prepare record if one exists, otherwise the
+  evaluation's recommended variant, otherwise a manual choice;
+- a profile that is not configured, or a recommendation that needs manual
+  review, opens the profile menu instead of generating;
+- a PDF is not required, because only the profile ID is used.
+
+Generation runs on a background thread, one request per vacancy at a time, so
+the Telegram poller is not blocked. Provider errors are never shown in
+Telegram; the user gets a retry button instead.
+
+## Limitations
+
+- Cards sent before installation have no new button until they are re-rendered,
+  for example by an Undo or status change.
+- Target Company cards have no stored description, so they use the
+  paste-or-title-only flow.
+- A pasted description is kept in `telegram_state` for that vacancy and reused
+  on regeneration; pasting again replaces it.
+- Generated letters are not recorded in application history.
+- Telegram groups with bot privacy mode on still deliver replies to the bot's
+  own prompt. Paste requests are accepted only from senders in the allowed
+  list, as with resume retrieval.

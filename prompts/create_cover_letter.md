@@ -53,6 +53,9 @@ For PARTIAL/MINIMAL vacancy content:
 - Do not claim management or architecture ownership.
 - Do not mention that vacancy information is incomplete.
 
+Language:
+- If the input contains "required_language", write the letter in exactly that language ("ru" or "en") and return it as "language".
+
 Russian style:
 - Start with "Здравствуйте!".
 - Natural concise Russian.
