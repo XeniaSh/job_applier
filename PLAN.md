@@ -11,7 +11,10 @@ language and confirmed-employment exclusions still apply. ROUTINE/RETAIN/SKIP
 and NZ/CIS routes are unchanged and use no quota. Advertised office city, work
 mode and country remote are no longer unverified restrictions; verified ones are
 kept. Final delivery decisions are logged per item. Replay: 30 eligible
-(18 of the 31 recovered), 5 per day. Installation and live card review are
+(18 of the 31 recovered), 5 per day. Acceptance correction: Patrianna listed as
+gambling in the existing domain policy; advertised remote no longer labelled
+country-only. Future enrichment (not implemented): aggregator posters such as
+TaskVerse hide the underlying employer. Installation and live card review are
 user-run. See [policy, replay and configuration](docs/linkedin-manual-review.md).
 
 ## P0 — LinkedIn discovery data loss (2026-12-01)

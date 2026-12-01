@@ -17,7 +17,7 @@ import time
 from typing import Callable, Protocol
 from zoneinfo import ZoneInfo
 
-from app.company_watch.feasibility import is_advertised_country_remote
+from app.company_watch.feasibility import is_advertised_remote_location
 from app.models import Decision
 from app.title_rules import (
     RULE_JAVA_ANDROID_DOWNGRADE,
@@ -138,10 +138,12 @@ def assess_manual_review(*, vacancy, evaluation, feasibility, selection, recomme
     evidence = title_jvm_evidence(vacancy.title)
     if evidence is None:
         return ManualReviewAssessment(False, "RETAIN", "no explicit Java/Kotlin/JVM engineering evidence in the title")
-    remote = is_advertised_country_remote(vacancy.location)
-    place = re.sub(r"\s*\(?\b(?:remote|hybrid|on-?site)\b\)?", "", vacancy.location or "", flags=re.IGNORECASE).strip(" ,-–")
-    remote_note = (f"Remote within {place} only: country-specific, not worldwide remote."
-                   if remote else "Office/hybrid or unspecified arrangement; relocation support is unknown.")
+    remote = is_advertised_remote_location(vacancy.location)
+    # Eligible cards have no evidenced restriction (RESTRICTED is excluded
+    # above), so an advertised "Germany (Remote)" is not "Germany only".
+    remote_note = (f"Advertised as remote ({vacancy.location}); permitted countries and worldwide remote "
+                   "eligibility are unconfirmed." if remote
+                   else "Office/hybrid or unspecified arrangement; relocation support is unknown.")
     rank = (
         evidence.tier,
         0 if remote else 1,

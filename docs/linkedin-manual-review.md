@@ -47,8 +47,11 @@ when slots remain.
 
 Cards show `Employment route: CHECK_MANUALLY — description and employment
 conditions are unavailable` and say that sponsorship, relocation and work rights
-are unknown. Country-specific remote is labelled "Remote within <country> only:
-country-specific, not worldwide remote". Office roles say relocation is unknown.
+are unknown. An advertised remote location such as "Germany (Remote)" is shown as
+"Advertised as remote (Germany (Remote)); permitted countries and worldwide
+remote eligibility are unconfirmed". The card names no permitted country and
+claims no worldwide remote unless a restriction or route is evidenced; cards with
+an evidenced restriction are excluded. Office roles say relocation is unknown.
 
 ## Quota
 
@@ -72,8 +75,8 @@ residents, citizenship, authorization, visa, permit, timezone/overlap, except,
 or the Russian equivalents). An advertised office city ("london",
 "офис в ташкенте"), a work mode ("hybrid", "он-сайт") or a worldwide phrase
 ("удалённая работа из любой точки мира") is not a restriction. An advertised
-"<Country> (Remote)" is recognised as country-specific remote. It is not an
-unverified flag, and it is never worldwide. Source-verified geographic and
+"<Country> (Remote)" is an advertised remote location. It is neither an
+unverified restriction flag nor evidence of worldwide eligibility. Source-verified geographic and
 work-authorization restrictions, extraction-only "work authorization required"
 claims and genuine extracted limits are unchanged. This only changes warnings
 and reasons; no ROUTINE/RETAIN/SKIP disposition changes because of it.
@@ -105,13 +108,21 @@ and every reconsidered vacancy's outcome without sending or using quota.
 - Earlier 37 analyses: 12 eligible (all waiting for quota), 22 RETAIN, 1 SKIP
   (SITA Lead), and 2 ordinary NZ routes (Halter, ASB; POTENTIAL, below the
   threshold).
-- Selected today: TaskVerse Java Developer (Germany remote), Exerizon AI
-  Engineer (Java) (Warsaw remote), Patrianna Senior Java Engineer (Poland
-  remote), Orbis Senior Java Software Engineer (England remote), and Deca People
-  Senior Backend Developer – Java/Kotlin (Oslo remote).
-- Findr Java/AI (Germany remote) is eligible and waiting for quota. Tenth
-  Revolution ".NET or Java | Full Stack" is eligible as POTENTIAL and ranks last
-  of the eligible group.
+- Selected today after the acceptance correction: TaskVerse Java Developer
+  (Germany remote), Exerizon AI Engineer (Java) (Warsaw remote), Orbis Senior
+  Java Software Engineer (England remote), Deca People Senior Backend Developer –
+  Java/Kotlin (Oslo remote), and Findr Java/AI (Germany remote).
+- Patrianna (social casino/iGaming) was selected in the first replay. The domain
+  guard matches exact employer identities from `config/discovery_policy.yaml`
+  or self-descriptions in the vacancy text. Patrianna was not listed, and a
+  LinkedIn card has no description, so neither check could fire. It is now
+  listed as `Patrianna: [gambling]` and is SKIP.
+- Tenth Revolution ".NET or Java | Full Stack" is eligible as POTENTIAL and
+  ranks last of the eligible group.
+- Jobgether Head of Trading Desk Platform (C++), NZ: the ordinary route is
+  ROUTINE (NZ priority), but its stored POTENTIAL is below the STRONG delivery
+  threshold (`BELOW_MIN_MATCH`). It has no Java title evidence, so it can never
+  use manual review. Ordinary undeliverability depends on the STRONG threshold.
 - Nov 25–26 rows: 31 already delivered; 26 lack a stored snapshot hash and are
   reported as insufficient data rather than reconstructed.
 - Expected volume: about 44% of recent LinkedIn analyses are eligible, well
@@ -130,6 +141,14 @@ Rollback: revert the commit. The quota key in `telegram_state` is ignored by
 older code; cards already sent remain ordinary delivered identities.
 
 ## Limitations
+
+- Employer domain exclusions for LinkedIn cards rely on the explicit employer
+  list, because cards carry no self-description. Employers in excluded domains
+  that are not listed (for example RubyPlay, an iGaming studio, in the current
+  queue) are not recognised until added to `config/discovery_policy.yaml`.
+- Future enrichment, not implemented: TaskVerse and similar posters may publish
+  vacancies for several underlying employers. Aggregator detection and resolving
+  the real employer are not done, so domain checks and ranking see the poster.
 
 - NZ/CIS POTENTIAL cards still follow the global STRONG threshold (unchanged).
 - Rows without a stored description hash (before Nov 27) cannot be reconsidered.

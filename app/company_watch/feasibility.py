@@ -151,11 +151,11 @@ def unverified_restriction_signals(restrictions: list[str]) -> list[str]:
     return signals
 
 
-def is_advertised_country_remote(location: str | None) -> bool:
-    """Location advertises remote work tied to a place, e.g. "Germany (Remote)".
+def is_advertised_remote_location(location: str | None) -> bool:
+    """Location advertises remote work with a place, e.g. "Germany (Remote)".
 
-    Country-specific remote is never worldwide remote and never proves
-    work rights; it is the advertised arrangement, not an extraction flag.
+    This is the advertised arrangement only: it is neither an evidenced
+    geographic restriction nor evidence of worldwide remote eligibility.
     """
     text = (location or "").strip()
     stripped = _ADVERTISED_REMOTE.sub("", text).strip(" ()-–,·•")
@@ -210,7 +210,7 @@ def assess_application_feasibility(
     restrictions, verified_auth = _verified_restrictions(vacancy_text, location or "")
     unverified = ((_normalize_work_auth(work_authorization_requirement) == "required" and not verified_auth)
                   or (_normalize_remote(remote_type) == "country_limited" and not restrictions
-                      and not is_advertised_country_remote(location))
+                      and not is_advertised_remote_location(location))
                   or (bool(unverified_restriction_signals(location_restrictions or [])) and not restrictions))
     combined = " ".join(
         part

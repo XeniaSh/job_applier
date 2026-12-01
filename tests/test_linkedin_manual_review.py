@@ -13,7 +13,7 @@ from app.company_watch.analysis_cache import vacancy_description_hash
 from app.company_watch.candidate_constraints import CandidateConstraints
 from app.company_watch.feasibility import (
     assess_application_feasibility,
-    is_advertised_country_remote,
+    is_advertised_remote_location,
     unverified_restriction_signals,
 )
 from app.company_watch.manual_review import (
@@ -125,7 +125,8 @@ def test_production_regression_cases(tmp_path, monkeypatch):
     assert {k for k, v in outcome.items() if v.outcome == "MANUAL_REVIEW"} == {"exerizon", "deca", "findr", "tenth"}
     assert outcome["jobgether"].outcome == "ROUTINE"  # NZ priority keeps the ordinary path, never this quota
     assert outcome["scalable"].outcome == "SKIP" and "JUNIOR" in outcome["scalable"].reason
-    assert "not worldwide remote" in outcome["findr"].reason
+    assert "permitted countries and worldwide remote eligibility are unconfirmed" in outcome["findr"].reason
+    assert " only" not in outcome["findr"].reason
     # Explicit remote roles rank above the hybrid full-stack alternative.
     assert report.selected[-1] == "tenth"
     assert env.sent == [] and ManualReviewQuota(env.storage, limit=10, timezone_name="Pacific/Auckland",
@@ -239,7 +240,8 @@ def test_card_is_labelled_check_manually_and_selection_is_recorded(tmp_path, mon
     card = env.cards[0]
     assert card.employment_route == MANUAL_REVIEW_ROUTE
     assert card.info_items[0] == MANUAL_REVIEW_INFO
-    assert "Remote within Germany only: country-specific, not worldwide remote." in card.info_items
+    assert ("Advertised as remote (Germany (Remote)); permitted countries and worldwide remote eligibility "
+            "are unconfirmed.") in card.info_items
     saved = json.loads(env.storage.get_prepare_cache(SOURCE, "findr")["vacancy_json"])
     assert saved["delivery_selection"]["disposition"] == "MANUAL_REVIEW"
     assert saved["description_hash"] == vacancy_description_hash(_vacancy("findr", "Software Developer - Java, AI",
@@ -276,7 +278,7 @@ def test_office_city_is_advertised_location_not_unverified_restriction():
                                                     location_restrictions=["ireland", "remote"])
     assert country_remote.unverified_restriction_flags is False
     assert country_remote.remote_type != "worldwide"  # country-specific remote is never worldwide
-    assert is_advertised_country_remote("Germany (Remote)") and not is_advertised_country_remote("Remote")
+    assert is_advertised_remote_location("Germany (Remote)") and not is_advertised_remote_location("Remote")
 
 
 def test_genuine_restrictions_are_kept():
@@ -329,3 +331,57 @@ def test_final_delivery_decisions_are_explained():
     prefiltered = cli.PipelineItem(source=SOURCE, vacancy=vacancy, preanalysis_outcome="prefiltered",
                                    prefilter_reason="excluded domain: gambling")
     assert final(prefiltered, None) == ("SKIP", "prefilter/domain exclusion: excluded domain: gambling")
+
+
+def test_patrianna_is_excluded_by_the_existing_domain_policy(tmp_path, monkeypatch):
+    """Real config/discovery_policy.yaml: exact employer identity, no description needed."""
+    from app.company_watch.domain_policy import excluded_domain_reason, load_domain_policy
+
+    assert excluded_domain_reason(company="Patrianna", source=SOURCE, text="", policy=load_domain_policy()) \
+        == "excluded employer/project domain: gambling"
+    env = _Env(tmp_path, monkeypatch)
+    env.seed(_vacancy("patrianna", "Senior Java Engineer", "Poland (Remote)", company="Patrianna"), _evaluation())
+    env.seed(_vacancy("deca", "Senior Backend Developer – Java / Kotlin", "Oslo (Remote)", company="Deca People AS"),
+             _evaluation())
+    outcome = env.run().by_id()
+    assert outcome["patrianna"].outcome == "SKIP" and "gambling" in outcome["patrianna"].reason
+    assert env.sent == ["deca"]
+
+
+def test_remote_label_states_no_country_or_worldwide_conclusion(tmp_path, monkeypatch):
+    env = _Env(tmp_path, monkeypatch)
+    env.seed(_vacancy("de", "Java Developer", "Germany (Remote)"), _evaluation())
+    env.seed(_vacancy("berlin", "Java Developer", "Berlin (Hybrid)"), _evaluation())
+    outcome = env.run(dry_run=True).by_id()
+    assert "Advertised as remote (Germany (Remote)); permitted countries and worldwide remote eligibility are " \
+           "unconfirmed." in outcome["de"].reason
+    assert "only" not in outcome["de"].reason and "worldwide remote." not in outcome["de"].reason
+    assert "relocation support is unknown" in outcome["berlin"].reason
+
+
+def test_jobgether_cpp_head_role_is_undeliverable_on_the_ordinary_nz_route(monkeypatch):
+    """Stored production evaluation replayed through the regular pipeline (no LLM)."""
+    from app.company_watch.domain_policy import DomainPolicy
+
+    vacancy, evaluation = next(case for case in _production_cases() if case[0].external_id == "jobgether")
+    pipeline = cli._collect_pipeline_items(  # noqa: SLF001
+        collectors=[cli.RuntimeCollector(name=SOURCE, collect_fn=lambda: [vacancy])],
+        safe_error_formatter=lambda source, exc: "error")
+    seen = SimpleNamespace(is_seen=lambda source, external_id: True, mark_seen=lambda source, external_id: None)
+    lookup = lambda source, external_id: {  # noqa: E731
+        "evaluation_json": evaluation.model_dump_json(),
+        "vacancy_json": json.dumps({"description_hash": vacancy_description_hash(vacancy)})}
+
+    class NoLLM:
+        def analyze(self, *args, **kwargs):
+            raise AssertionError("no LLM call expected")
+
+    monkeypatch.setattr(cli, "_priority_companies", lambda: {})
+    cli._analyze_pipeline_items(analyzer=NoLLM(), seen_jobs=seen, pipeline=pipeline, limit=20,  # noqa: SLF001
+                                skip_seen=True, mark_seen=False, telegram_min_match="STRONG",
+                                domain_policy=DomainPolicy(), analysis_lookup=lookup)
+    item = next(i for i in pipeline.items if i.vacancy)
+    assert item.delivery_selection.disposition == "ROUTINE"  # NZ priority route
+    assert item.telegram_eligible is False  # POTENTIAL is below the STRONG delivery threshold
+    assert cli._final_delivery_decision(item, None)[0] == "BELOW_MIN_MATCH"  # noqa: SLF001
+    assert title_jvm_evidence(vacancy.title) is None  # and never a manual-review candidate
