@@ -65,7 +65,7 @@ def apply_cached_technical_evidence(vacancy, evaluation, *, profile=None):
 
 
 def is_priority_market(vacancy, *, company=None) -> bool:
-    """NZ, Russian-speaking/CIS or Habr lane: a priority market, never eligibility."""
+    """NZ, Russian-speaking/CIS, Habr or HH lane: a priority market, never eligibility."""
     if decide_resume_variant(ResumePolicyInput(location=vacancy.location)).is_nz:
         return True
     russian_cis = company is not None and (
@@ -75,7 +75,9 @@ def is_priority_market(vacancy, *, company=None) -> bool:
                                            vacancy.description or "", re.I))
     # Habr is an approved priority discovery lane, not proof of team language,
     # contract country, citizenship or unrestricted remote work.
-    return russian_cis or explicit_russian_team or vacancy.source == "habr"
+    # HH (saved-search email) is likewise an approved source-level lane; the
+    # job-board domain is not evidence of the vacancy's country.
+    return russian_cis or explicit_russian_team or vacancy.source in {"habr", "hh-email"}
 
 
 def select_delivery(vacancy, evaluation, feasibility, *, company=None, recommendation=None) -> DeliverySelection:

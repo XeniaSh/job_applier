@@ -81,6 +81,15 @@ from app.company_watch.manual_review import (
     adjust_incomplete_evaluation,
     assess_manual_review,
 )
+from app.company_watch.hh_route import (
+    HH_CHECK_MANUALLY,
+    HH_INFO,
+    HH_LOCATION_NOTE,
+    HH_ROUTE,
+    HH_SOURCE,
+    hh_title_decision,
+    route_hh_vacancy,
+)
 from app.company_watch.preanalysis_ranking import rank_title_for_analysis
 from app.company_watch.seniority import (
     SENIORITY_LABELS,
@@ -109,10 +118,12 @@ from app.company_watch.wise_eligibility import (
     wise_application_display_info,
 )
 from app.collectors.email_imap_client import (
+    MESSAGE_KIND_HH,
     EmailAuthenticationError,
     EmailConnectionError,
     EmailIMAPClient,
 )
+from app.collectors.hh_email_collector import HHEmailCollector
 from app.collectors.linkedin_email_collector import (
     LinkedInEmailCollectReport,
     LinkedInEmailCollector,
@@ -137,7 +148,7 @@ from app.prompt_loader import PromptLoadError, load_analysis_prompt
 from app.resume_profiles import ResumeProfiles, load_resume_profiles
 from app.skills_profile_loader import SkillsProfileLoadError, load_candidate_skills
 from app.storage.seen_jobs import DEFAULT_DB_PATH, SeenJobsStorage
-from app.storage.imap_checkpoint import ImapCheckpointStorage
+from app.storage.imap_checkpoint import ImapCheckpointStorage, ReadOnlyImapCheckpointStorage
 from app.storage.pending_vacancies import PendingVacancyStorage
 from app.storage.telegram_delivery import (
     ALLOWED_STATUSES,
@@ -423,6 +434,33 @@ def _build_email_client(settings: Settings, *, mark_as_read: bool | None = None)
     )
 
 
+def _build_hh_email_client(settings: Settings) -> EmailIMAPClient:
+    """Same IMAP account as LinkedIn email, HH folder; never marks, moves or deletes mail."""
+    return EmailIMAPClient(
+        host=settings.linkedin_email_imap_host,
+        port=settings.linkedin_email_imap_port,
+        username=settings.linkedin_email_username,
+        password=settings.linkedin_email_password,
+        folder=settings.hh_email_folder,
+        search_days=settings.hh_email_bootstrap_lookback_days,
+        mark_as_read=False,
+        socket_timeout_seconds=settings.linkedin_email_imap_timeout_seconds,
+        collection_timeout_seconds=settings.linkedin_email_collection_timeout_seconds,
+        message_kind=MESSAGE_KIND_HH,
+    )
+
+
+def _build_hh_email_collector(*, settings: Settings, pending_store, checkpoint_storage=None) -> HHEmailCollector:
+    return HHEmailCollector(
+        _build_hh_email_client(settings),
+        checkpoint_storage if checkpoint_storage is not None else ImapCheckpointStorage(),
+        pending_store,
+        bootstrap_lookback_days=settings.hh_email_bootstrap_lookback_days,
+        bootstrap_message_limit=settings.hh_email_bootstrap_message_limit,
+        batch_size=settings.hh_email_batch_size,
+    )
+
+
 def _build_runtime_collectors(
     *,
     settings: Settings,
@@ -454,6 +492,13 @@ def _build_runtime_collectors(
             "linkedin-email: disabled (LINKEDIN_EMAIL_ENABLED=false); skipping email discovery, ATS discovery continues",
             component="main",
         )
+    if getattr(settings, "hh_email_enabled", False):
+        if pending_store is None:
+            _run_log("hh-email: unavailable (durable backlog required)", component="main")
+        else:
+            hh_collector = _build_hh_email_collector(settings=settings, pending_store=pending_store)
+            runtime_collectors.append(RuntimeCollector(name=HH_SOURCE, collect_fn=hh_collector.collect,
+                                                       hh_email=hh_collector))
     if settings.greenhouse_boards:
         greenhouse_collector = GreenhouseCollector(boards=settings.greenhouse_boards)
         runtime_collectors.append(RuntimeCollector(name="greenhouse", collect_fn=greenhouse_collector.collect))
@@ -2736,6 +2781,136 @@ def linkedin_manual_review_preview() -> None:
     typer.echo("Totals: " + " ".join(f"{k}={v}" for k, v in sorted(report.counts().items())))
 
 
+def _readonly_exists(sql: str, params: tuple) -> bool:
+    """Read-only lookup in the runtime database; never creates tables or rows."""
+    db_path = Path("data/jobs.db")
+    if not db_path.exists():
+        return False
+    try:
+        with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
+            return conn.execute(sql, params).fetchone() is not None
+    except sqlite3.Error:
+        return False
+
+
+@app.command("hh-email-preview")
+def hh_email_preview(
+    eml: list[Path] = typer.Option(None, "--eml", help="Replay local .eml files instead of reading the mailbox."),
+    folder: str | None = typer.Option(None, "--folder", help="Mailbox folder (defaults to HH_EMAIL_FOLDER)."),
+) -> None:
+    """Show how HH saved-search emails would be routed, without any side effect.
+
+    Read-only mailbox (EXAMINE + BODY.PEEK), no checkpoint change, no backlog
+    write, no seen marks, no LLM call and no Telegram send.
+    """
+    try:
+        settings = Settings()
+    except ValidationError as exc:
+        typer.secho(f"Ошибка конфигурации: {exc}", err=True, fg=typer.colors.RED)
+        raise typer.Exit(code=2) from exc
+    if folder:
+        settings = settings.model_copy(update={"hh_email_folder": folder})
+    if not settings.hh_email_enabled:
+        typer.echo("Note: HH_EMAIL_ENABLED=false; `run` does not collect HH. Preview only.")
+    collector = _build_hh_email_collector(settings=settings, pending_store=None,
+                                          checkpoint_storage=ReadOnlyImapCheckpointStorage())
+    if eml:
+        report = _hh_replay_eml_files(eml)
+    else:
+        try:
+            report = collector.preview()
+        except (EmailConnectionError, EmailAuthenticationError) as exc:
+            typer.secho(f"HH IMAP preview failed: {type(exc).__name__}", err=True, fg=typer.colors.RED)
+            raise typer.Exit(code=1) from exc
+        typer.echo(f"Folder {report.folder!r}: mode={report.mode} uidvalidity={report.uidvalidity} "
+                   f"checkpoint={report.checkpoint_before} searched={report.searched}")
+    typer.echo(f"Messages={report.messages_matched} rejected={report.rejected} parse_errors={report.parse_errors} "
+               f"extracted={report.extracted} duplicates={report.duplicates} "
+               f"cross_site_merged={report.cross_site_merged} unique={report.unique}")
+    try:
+        constraints = load_candidate_constraints()
+    except CandidateConstraintsLoadError:
+        typer.secho("Candidate constraints unavailable; HH routing fails closed.", err=True, fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+    try:
+        profiles = _load_configured_resume_profiles(settings).profiles
+    except Exception:  # noqa: BLE001 - preview still routes without a resume registry
+        profiles = None
+    policy = load_domain_policy()
+    companies = _priority_companies()
+    chat_id = ""
+    try:
+        chat_id = _telegram_destination_chat_id(settings)
+    except Exception:  # noqa: BLE001
+        pass
+    rows: list[tuple[int, int, str]] = []
+    totals: dict[str, int] = {}
+    would_send = 0
+    for vacancy in report.vacancies:
+        result = route_hh_vacancy(
+            vacancy, constraints=constraints, company=companies.get((vacancy.company or "").casefold()),
+            domain_reason=excluded_domain_reason(company=vacancy.company or "", source=vacancy.source,
+                                                 text=vacancy.description or "", policy=policy),
+            profiles=profiles)
+        delivered = _readonly_exists("select 1 from telegram_deliveries where source = ? and external_id = ?",
+                                     (HH_SOURCE, vacancy.external_id))
+        seen = _readonly_exists("select 1 from seen_jobs where source = ? and external_id = ?",
+                                (HH_SOURCE, vacancy.external_id))
+        state = " [already delivered]" if delivered else " [seen]" if seen else ""
+        if result.disposition == HH_CHECK_MANUALLY and not delivered and not seen:
+            would_send += 1
+        totals[result.disposition] = totals.get(result.disposition, 0) + 1
+        salary = f" | {vacancy.snippet}" if vacancy.snippet else ""
+        order = {HH_CHECK_MANUALLY: 0, "RETAIN": 1, "SKIP": 2}.get(result.disposition, 3)
+        rows.append((order, result.gate.tier, f"{result.disposition:14} {vacancy.external_id} {vacancy.title} | "
+                     f"{vacancy.company or '-'} | {vacancy.location or '-'}{salary} — {result.reason}{state}"))
+    for _, _, line in sorted(rows, key=lambda row: (row[0], row[1])):
+        typer.echo(line)
+    typer.echo("Totals: " + " ".join(f"{k}={v}" for k, v in sorted(totals.items()))
+               + f"; would send now: {would_send} CHECK_MANUALLY card(s) to the general discovery chat"
+               + ("" if chat_id else " (chat not configured)"))
+
+
+def _hh_replay_eml_files(paths: list[Path]):
+    from email import message_from_bytes
+    from email.utils import parsedate_to_datetime
+
+    from app.collectors.email_imap_client import ImapSyncResult, RawEmailMessage, classify_hh_message
+
+    messages = []
+    rejected = 0
+    for index, path in enumerate(paths, start=1):
+        message = message_from_bytes(path.read_bytes())
+        try:
+            received = parsedate_to_datetime(message.get("Date")) if message.get("Date") else None
+        except (TypeError, ValueError):
+            received = None
+        raw = RawEmailMessage(uid=str(index), message_id=str(message.get("Message-ID") or index),
+                              from_address=str(message.get("From") or ""), subject=str(message.get("Subject") or ""),
+                              received_at=received, email_message=message)
+        accepted, _reason = classify_hh_message(raw)
+        if accepted:
+            messages.append(raw)
+        else:
+            rejected += 1
+
+    class _Replay:
+        folder = "replay"
+        username = "replay"
+
+        def fetch_linkedin_messages_sync(self, **_kwargs):
+            return ImapSyncResult(
+                mode="replay", checkpoint_before=None, checkpoint_after=None, highest_uid_seen=None, uidvalidity=None,
+                uidvalidity_changed=False, searched_uids=len(paths), fetch_attempted=len(paths),
+                fetch_succeeded=len(paths), decode_succeeded=len(paths), rejected_sender=0, rejected_subject=rejected,
+                messages_matched=len(messages), messages_fetched=len(paths), search_criteria="replay",
+                rejection_events=[], classification_counts={}, classification_events=[], timings_ms={},
+                messages=messages)
+
+    return HHEmailCollector(_Replay(), ReadOnlyImapCheckpointStorage(Path("/nonexistent/replay.db")),
+                            None).preview()
+
+
 @app.command("send-linkedin-telegram")
 def send_linkedin_telegram(
     limit: int = typer.Option(20, "--limit", min=1),
@@ -3162,13 +3337,17 @@ def run_pipeline(
                     except Exception as exc:  # noqa: BLE001 - never blocks the cycle or other sources
                         _run_log(f"Manual review failed: {type(exc).__name__}", component="main")
                     _log_delivery_decisions(pipeline_result, manual_report)
-                    pending_counts = pending_store.counts(_PENDING_SOURCE)
-                    if pending_counts.total:
-                        _run_log(
-                            f"Pending: source={_PENDING_SOURCE} backlog={pending_counts.total} "
-                            f"retrying={pending_counts.retrying}",
-                            component="main",
-                        )
+                    for pending_source in sorted(_PENDING_SOURCES):
+                        pending_counts = pending_store.counts(pending_source)
+                        if pending_counts.total:
+                            _run_log(
+                                f"Pending: source={pending_source} backlog={pending_counts.total} "
+                                f"retrying={pending_counts.retrying}",
+                                component="main",
+                            )
+                    for collector in runtime_collectors:
+                        if getattr(collector, "hh_email", None) is not None:
+                            _log_hh_cycle(pipeline_result, collector.hh_email, pending_store)
                     cycle_ms = max(0, int((time.monotonic() - cycle_start) * 1000))
 
                     pipeline_result.validate_accounting()
@@ -4190,6 +4369,20 @@ def _analyze_pipeline_items(
             # can reconsider it without any cache reset or lost history.
             continue
 
+        if vacancy.source == HH_SOURCE:
+            # Deterministic HH title gate (Russian seniority, QA/mobile/sales, AI roles).
+            hh_gate = hh_title_decision(vacancy.title)
+            item.prefilter_reason = hh_gate.reason
+            item.prefilter_decision = hh_gate.outcome
+            if hh_gate.outcome == "REJECT":
+                item.title_filtered = True
+                item.preanalysis_outcome = "prefiltered"
+                if mark_seen:
+                    seen_jobs.mark_seen(item.storage_source, item.storage_external_id)
+                continue
+            item.preanalysis_outcome = "new"
+            continue
+
         title_gate = evaluate_title(vacancy.title)
         item.prefilter_reason = title_gate.reason
         item.prefilter_normalized_title = title_gate.normalized_title
@@ -4227,6 +4420,11 @@ def _analyze_pipeline_items(
                 vacancy=vacancy,
                 analysis_text=analysis_text,
             )
+        if vacancy.source == HH_SOURCE:
+            _route_hh_item(item, vacancy, companies=companies, analyzer=analyzer, pending_store=pending_store)
+            if item.analysis_result is not None and mark_seen:
+                seen_jobs.mark_seen(item.storage_source or vacancy.source, item.storage_external_id or vacancy.external_id)
+            continue
         try:
             if item.habr_discovery is not None:
                 evaluation, item.habr_policy = item.habr_discovery.analyze(vacancy, analyzer)
@@ -4238,7 +4436,7 @@ def _analyze_pipeline_items(
                 evaluation = item.cached_evaluation
             else:
                 evaluation = analyzer.analyze(analysis_text, content_completeness=_analysis_completeness(vacancy))
-                if pending_store is not None and vacancy.source == _PENDING_SOURCE:
+                if pending_store is not None and vacancy.source in _PENDING_SOURCES:
                     # Durable before mark_seen, so a crash cannot leave a seen
                     # backlog entry without evidence of completed analysis.
                     pending_store.save_evaluation(vacancy.source, vacancy.external_id, evaluation.model_dump_json())
@@ -4294,14 +4492,50 @@ def _analyze_pipeline_items(
             item.telegram_eligible = False
 
 
-# Source whose collector persists a durable backlog before advancing its checkpoint.
+# Sources whose collectors persist a durable backlog before advancing their checkpoints.
 _PENDING_SOURCE = "linkedin-email"
+_PENDING_SOURCES = frozenset({_PENDING_SOURCE, HH_SOURCE})
+
+
+def _route_hh_item(item: PipelineItem, vacancy: NormalizedVacancy, *, companies, analyzer,
+                   pending_store: PendingVacancyStorage | None) -> None:
+    """Deterministic HH title-only route (no LLM); CHECK_MANUALLY cards bypass no safeguards."""
+    try:
+        constraints = load_candidate_constraints()
+    except CandidateConstraintsLoadError:
+        item.error, item.error_stage = "HH candidate constraints unavailable", "analyze"
+        return
+    policy = load_domain_policy()
+    resume_profiles = getattr(analyzer, "_resume_profiles", None)
+    result = route_hh_vacancy(
+        vacancy, constraints=constraints, company=companies.get((vacancy.company or "").casefold()),
+        domain_reason=excluded_domain_reason(company=vacancy.company or "", source=vacancy.source,
+                                             text=vacancy.description or "", policy=policy),
+        profiles=resume_profiles.profiles if resume_profiles is not None else None)
+    if result.evaluation is None:  # title/domain exclusion reached after a policy change
+        item.title_filtered = True
+        item.preanalysis_outcome = "prefiltered"
+        item.prefilter_reason = result.reason
+        return
+    if pending_store is not None:
+        # Proof of completed handling before mark_seen, as for LinkedIn entries.
+        pending_store.save_evaluation(vacancy.source, vacancy.external_id, result.evaluation.model_dump_json())
+    item.analysis_result = result.evaluation
+    item.feasibility = result.feasibility
+    item.recommendation = result.recommendation
+    item.delivery_selection = result.selection
+    item.telegram_eligible = result.disposition == HH_CHECK_MANUALLY
+    if item.telegram_eligible:
+        item.manual_review = True
+        item.manual_review_route = HH_ROUTE
+        item.manual_review_info = HH_INFO
+        item.manual_review_note = HH_LOCATION_NOTE
 
 
 def _pending_saved_evaluation(
     pending_store: PendingVacancyStorage | None, vacancy: NormalizedVacancy,
 ) -> VacancyEvaluation | None:
-    if pending_store is None or vacancy.source != _PENDING_SOURCE:
+    if pending_store is None or vacancy.source not in _PENDING_SOURCES:
         return None
     saved = pending_store.saved_evaluation(vacancy.source, vacancy.external_id)
     if not saved:
@@ -4351,7 +4585,7 @@ def _settle_pending_items(*, pipeline: PipelineResult, pending_store: PendingVac
         return
     for item in pipeline.items:
         vacancy = item.vacancy
-        if vacancy is None or vacancy.source != _PENDING_SOURCE:
+        if vacancy is None or vacancy.source not in _PENDING_SOURCES:
             continue
         if item.error_stage in {"seen", "analyze", "telegram"}:
             pending_store.record_failure(vacancy.source, vacancy.external_id, item.error)
@@ -4536,6 +4770,8 @@ def _final_delivery_decision(item: PipelineItem, manual: _ManualReviewOutcome | 
     if item.analysis_result is None or selection is None:
         return "", ""
     if item.telegram_delivered:
+        if selection.disposition == HH_CHECK_MANUALLY:
+            return HH_CHECK_MANUALLY, f"sent: {selection.reason}"
         return "ROUTINE", f"sent: {selection.reason}"
     if item.telegram_already_delivered:
         return "ALREADY_DELIVERED", "identity was delivered earlier; not re-sent"
@@ -4545,6 +4781,8 @@ def _final_delivery_decision(item: PipelineItem, manual: _ManualReviewOutcome | 
         return "BELOW_MIN_MATCH", f"routine route but {item.analysis_result.decision.value} is below the delivery threshold"
     if selection.disposition == "SKIP":
         return "SKIP", selection.reason
+    if selection.disposition == HH_CHECK_MANUALLY:
+        return "NOT_SENT", "CHECK_MANUALLY candidate not sent: user already marked it Applied/Skipped"
     detail = f"; manual review: {manual.reason}" if manual is not None else ""
     return "RETAIN", selection.reason + detail
 
@@ -4570,6 +4808,48 @@ def _log_delivery_decisions(pipeline: PipelineResult, manual: _ManualReviewRepor
         counts = " ".join(f"{key.lower()}={value}" for key, value in sorted(manual.counts().items()))
         _run_log(f"Manual review: day={manual.day} quota_used={manual.used_before + len(manual.selected)}/{manual.limit} "
                  f"{counts}".rstrip(), component="main")
+
+
+def _hh_cycle_counts(pipeline: PipelineResult) -> dict[str, int]:
+    counts = {"prefiltered": 0, "check_manually": 0, "retain": 0, "skip": 0, "sent": 0,
+              "already_delivered": 0, "errors": 0, "deferred": 0}
+    for item in pipeline.items:
+        if item.vacancy is None or item.vacancy.source != HH_SOURCE or item.duplicate:
+            continue
+        selection = item.delivery_selection
+        if item.error:
+            counts["errors"] += 1
+        elif item.preanalysis_outcome == "prefiltered":
+            counts["prefiltered"] += 1
+        elif selection is None:
+            if item.preanalysis_outcome == "new":
+                counts["deferred"] += 1  # beyond the shared analysis limit: stays pending
+            continue
+        elif selection.disposition == HH_CHECK_MANUALLY:
+            counts["check_manually"] += 1
+        elif selection.disposition == "SKIP":
+            counts["skip"] += 1
+        else:
+            counts["retain"] += 1
+        counts["sent"] += int(item.telegram_delivered)
+        counts["already_delivered"] += int(item.telegram_already_delivered)
+    return counts
+
+
+def _log_hh_cycle(pipeline: PipelineResult, collector: HHEmailCollector,
+                  pending_store: PendingVacancyStorage | None) -> None:
+    report = collector.last_report
+    counts = _hh_cycle_counts(pipeline)
+    backlog = pending_store.counts(HH_SOURCE).total if pending_store is not None else 0
+    _run_log(
+        f"HH email: mode={report.mode or 'n/a'} messages={report.messages_matched} rejected={report.rejected} "
+        f"parse_errors={report.parse_errors} extracted={report.extracted} duplicates={report.duplicates} "
+        f"new_pending={report.newly_pending} prefiltered={counts['prefiltered']} "
+        f"check_manually={counts['check_manually']} retain={counts['retain']} skip={counts['skip']} "
+        f"sent={counts['sent']} already_delivered={counts['already_delivered']} errors={counts['errors']} "
+        f"deferred={counts['deferred']} backlog={backlog}",
+        component="main",
+    )
 
 
 def _priority_companies() -> dict[str, TargetCompany]:
@@ -4708,7 +4988,7 @@ def _deliver_pipeline_items(
             continue
         warnings, info_items = card_display_sections(item.analysis_result, feasibility=item.feasibility)
         if item.manual_review:
-            info_items = [MANUAL_REVIEW_INFO, item.manual_review_note, *info_items]
+            info_items = [item.manual_review_info, item.manual_review_note, *info_items]
         card = TelegramVacancyCard(
             source=map_source_to_code(item.source),
             external_id=item.vacancy.external_id,
@@ -4723,7 +5003,7 @@ def _deliver_pipeline_items(
             warnings=warnings,
             info_items=info_items,
             recommended_resume=item.analysis_result.resume_variant or item.analysis_result.recommended_resume.value,
-            employment_route=(MANUAL_REVIEW_ROUTE if item.manual_review else
+            employment_route=(item.manual_review_route if item.manual_review else
                               "Manual confirmation required" if is_mixed_senior_staff(item.vacancy.title) else
                               item.habr_policy.recommendation.label if item.habr_policy is not None else
                               "Manual confirmation required" if _pipeline_employment_priority(item, companies)[0] == 3
@@ -5149,7 +5429,7 @@ def _sanitize_text(value: str, *, secrets: list[str]) -> str:
 def _format_collector_error(*, source: str, exc: Exception, imap_host: str, secrets: list[str]) -> str:
     if source in {"habr", "uzum"}:
         return ("Habr" if source == "habr" else "Uzum") + " collection failed: " + type(exc).__name__
-    if source == "linkedin-email":
+    if source in {"linkedin-email", HH_SOURCE}:
         if isinstance(exc, EmailAuthenticationError):
             return "IMAP authentication failure."
         if isinstance(exc, EmailConnectionError):
@@ -5900,9 +6180,10 @@ def _process_callback_update(
             client=client, storage=storage, profiles_path=Settings().resume_profiles_path, analysis_cache=cache)
         return
 
-    if (source in {"habr", "uzum"} or source.startswith("target_company:workable:")) and action not in {"applied", "skip", "undo"}:
+    if (source in {"habr", "uzum", HH_SOURCE} or source.startswith("target_company:workable:")) and action not in {"applied", "skip", "undo"}:
         if callback_id:
-            label = "Habr" if source == "habr" else "Uzum" if source == "uzum" else "Datacom"
+            label = ("Habr" if source == "habr" else "Uzum" if source == "uzum" else "HH" if source == HH_SOURCE
+                     else "Datacom")
             client.answer_callback_query(callback_id, text="Для " + label + " доступен только ручной отклик")
         return
 
@@ -6675,7 +6956,7 @@ def _rebuild_sent_card(
                 recommended_resume=evaluation.resume_variant or evaluation.recommended_resume.value,
                 content_completeness=str(cached.get("content_completeness") or "PARTIAL"),
                 decision_reason=evaluation.decision_reason,
-                employment_route="CHECK_MANUALLY" if source in {"habr", "uzum"} else None,
+                employment_route="CHECK_MANUALLY" if source in {"habr", "uzum", HH_SOURCE} else None,
             )
             return format_telegram_card_html(card), build_action_buttons(source, external_id, url)
         except Exception:  # noqa: BLE001
@@ -7229,6 +7510,8 @@ class PipelineItem:
     recommendation: ApplicationRecommendation | None = None
     manual_review: bool = False
     manual_review_note: str = ""
+    manual_review_route: str = MANUAL_REVIEW_ROUTE
+    manual_review_info: str = MANUAL_REVIEW_INFO
 
     @property
     def title(self) -> str:
@@ -7409,6 +7692,7 @@ class RuntimeCollector:
     collect_fn: Callable[[], list[NormalizedVacancy]]
     diagnostics_fn: Callable[[], LinkedInSyncDiagnostics] | None = None
     habr_discovery: HabrDiscovery | None = None
+    hh_email: HHEmailCollector | None = None
 
     def collect(self) -> CollectorResult:
         return CollectorResult(source=self.name, vacancies=self.collect_fn())

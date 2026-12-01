@@ -21,6 +21,16 @@ logger = logging.getLogger(__name__)
 DEFAULT_IMAP_SOCKET_TIMEOUT_SECONDS = 30.0
 DEFAULT_COLLECTION_TIMEOUT_SECONDS = 75.0
 
+# Which notification family a client accepts. Sender and type checks differ;
+# fetch, checkpoint and UIDVALIDITY handling are shared.
+MESSAGE_KIND_LINKEDIN = "linkedin"
+MESSAGE_KIND_HH = "hh"
+MESSAGE_KINDS = frozenset({MESSAGE_KIND_LINKEDIN, MESSAGE_KIND_HH})
+_HH_SENDER_DOMAINS = ("hh.ru", "hh.kz")
+# Peek fetch never sets \Seen; RFC822 implicitly does on a read-write mailbox.
+FETCH_PEEK = "(BODY.PEEK[])"
+FETCH_MARKING = "(RFC822)"
+
 
 class EmailConnectionError(Exception):
     """Raised when IMAP server connection fails."""
@@ -125,7 +135,11 @@ class EmailIMAPClient:
         adapter: IMAPAdapter | None = None,
         socket_timeout_seconds: float = DEFAULT_IMAP_SOCKET_TIMEOUT_SECONDS,
         collection_timeout_seconds: float = DEFAULT_COLLECTION_TIMEOUT_SECONDS,
+        message_kind: str = MESSAGE_KIND_LINKEDIN,
     ) -> None:
+        if message_kind not in MESSAGE_KINDS:
+            raise ValueError(f"message_kind must be one of {sorted(MESSAGE_KINDS)}")
+        self._message_kind = message_kind
         for name, value in (
             ("socket_timeout_seconds", socket_timeout_seconds),
             ("collection_timeout_seconds", collection_timeout_seconds),
@@ -173,6 +187,7 @@ class EmailIMAPClient:
             "search_days": self._search_days,
             "mark_as_read": self._mark_as_read,
             "socket_timeout_seconds": self._socket_timeout,
+            "message_kind": self._message_kind,
         }
 
     def fetch_linkedin_messages_sync(
@@ -235,7 +250,7 @@ class EmailIMAPClient:
         start_select = time.monotonic()
         network_broken = False
         try:
-            status, _ = client.select(f'"{self._folder}"')
+            status, _ = self._select_mailbox(client)
             if status != "OK":
                 raise EmailConnectionError("Cannot select mailbox.")
             timings_ms["select"] = max(0, int((time.monotonic() - start_select) * 1000))
@@ -347,6 +362,21 @@ class EmailIMAPClient:
                     rejection_events.append(f"UID={uid} reason=decode_failed")
                     continue
 
+                if self._message_kind == MESSAGE_KIND_HH:
+                    # Header-only type check: codes and employer replies are rejected
+                    # before their bodies are inspected or parsed.
+                    accepted, reason = self._classify_hh_message(raw_message)
+                    classification_counts[reason] += 1
+                    classification_events.append(f"UID={uid} classification={reason}")
+                    if not accepted:
+                        if reason == "rejected_sender":
+                            rejected_sender += 1
+                        else:
+                            rejected_subject += 1
+                        rejection_events.append(f"UID={uid} reason={reason}")
+                        continue
+                    messages.append(raw_message)
+                    continue  # HH never stores flags, whatever mark_as_read says
                 is_sender_ok = self._is_linkedin_sender(raw_message.from_address)
                 if not is_sender_ok:
                     rejected_sender += 1
@@ -463,7 +493,7 @@ class EmailIMAPClient:
         status, data = client.uid(
             "fetch",
             uid,
-            "(RFC822)",
+            FETCH_MARKING if self._marks_read() else FETCH_PEEK,
         )
 
         if status != "OK" or not data:
@@ -501,6 +531,29 @@ class EmailIMAPClient:
             received_at=received_at,
             email_message=parsed,
         )
+
+    def _select_mailbox(self, client: IMAPAdapter):
+        """EXAMINE (read-only) unless marking as read was explicitly enabled."""
+        mailbox = f'"{self._folder}"'
+        if self._marks_read():
+            return client.select(mailbox)
+        try:
+            return client.select(mailbox, readonly=True)
+        except TypeError:  # minimal adapters without the imaplib readonly keyword
+            return client.select(mailbox)
+
+    def _marks_read(self) -> bool:
+        """Explicit opt-in only; HH mail is never marked, whatever the setting says."""
+        return self._mark_as_read and self._message_kind != MESSAGE_KIND_HH
+
+    def _sender_criteria(self) -> tuple[str, ...]:
+        """Server-side sender restriction, so unrelated mail is never downloaded."""
+        if self._message_kind == MESSAGE_KIND_HH:
+            return ("OR", "FROM", '"hh.ru"', "FROM", '"hh.kz"')
+        return ()
+
+    def _classify_hh_message(self, raw_message: RawEmailMessage) -> tuple[bool, str]:
+        return classify_hh_message(raw_message)
 
     def _is_linkedin_sender(
         self,
@@ -597,10 +650,13 @@ class EmailIMAPClient:
     def _search_uids_newer_than(self, *, client: IMAPAdapter, last_uid: int) -> tuple[list[int], str]:
         start_uid = max(1, int(last_uid) + 1)
         criteria = f"UID {start_uid}:*"
+        sender = self._sender_criteria()
+        criteria = " ".join([criteria, *sender])
         status, data = client.uid(
             "search",
             "UID",
             f"{start_uid}:*",
+            *sender,
         )
         if status != "OK" or not data:
             return [], criteria
@@ -608,7 +664,7 @@ class EmailIMAPClient:
         # Some providers respond to UID range search with stale/invalid UIDs.
         # Fallback to ALL+local filtering to preserve incremental semantics.
         if uids and min(uids) <= int(last_uid):
-            fallback_status, fallback_data = client.uid("search", "ALL")
+            fallback_status, fallback_data = client.uid("search", *(sender or ("ALL",)))
             if fallback_status != "OK" or not fallback_data:
                 return [], criteria
             all_uids = _parse_uid_list(fallback_data[0] if fallback_data else b"")
@@ -617,8 +673,9 @@ class EmailIMAPClient:
         return uids, criteria
 
     def _search_uids_in_range(self, *, client: IMAPAdapter, first_uid: int, last_uid: int) -> tuple[list[int], str]:
-        criteria = f"UID {first_uid}:{last_uid}"
-        status, data = client.uid("search", "UID", f"{first_uid}:{last_uid}")
+        sender = self._sender_criteria()
+        criteria = " ".join([f"UID {first_uid}:{last_uid}", *sender])
+        status, data = client.uid("search", "UID", f"{first_uid}:{last_uid}", *sender)
         if status != "OK" or not data:
             return [], criteria
         # Providers may return the nearest existing UID for an empty range;
@@ -630,11 +687,13 @@ class EmailIMAPClient:
         since_date = (
             datetime.now(timezone.utc) - timedelta(days=max(1, int(days)))
         ).strftime("%d-%b-%Y")
-        criteria = f'SINCE "{since_date}"'
+        sender = self._sender_criteria()
+        criteria = " ".join([f'SINCE "{since_date}"', *sender])
         status, data = client.uid(
             "search",
             "SINCE",
             since_date,
+            *sender,
         )
         if status != "OK" or not data:
             return [], criteria
@@ -837,3 +896,25 @@ def _sender_domain(from_address: str) -> str | None:
         if domain:
             return domain
     return None
+
+
+def classify_hh_message(raw_message: RawEmailMessage) -> tuple[bool, str]:
+    """Accept only HH saved-search notifications.
+
+    Sender and the autosearch unsubscribe header are checked first, so
+    confirmation codes and employer replies are rejected without reading their body.
+    """
+    domain = _sender_domain(raw_message.from_address) or ""
+    if not any(domain == site or domain.endswith("." + site) for site in _HH_SENDER_DOMAINS):
+        return False, "rejected_sender"
+    list_unsubscribe = _decode_header_value(str(raw_message.email_message.get("List-Unsubscribe", "")))
+    if "autosearch-unsubscribe" not in list_unsubscribe.lower():
+        return False, "rejected_hh_not_saved_search"
+    for part in raw_message.email_message.walk():
+        if part.get_content_type() != "text/html":
+            continue
+        payload = part.get_payload(decode=True)
+        if isinstance(payload, bytes) and re.search(
+                rb"https?://(?:www\.)?hh\.(?:ru|kz)/vacancy/\d+", payload, re.IGNORECASE):
+            return True, "accepted_hh_saved_search"
+    return False, "rejected_hh_no_vacancy_link"

@@ -567,7 +567,8 @@ def _canonical_source(source: str) -> str:
 
 
 def map_source_to_code(source: str) -> str:
-    mapping = {"linkedin-email": "li", "li": "li", "greenhouse": "gh", "gh": "gh", "habr": "hb", "hb": "hb", "uzum": "uz", "uz": "uz"}
+    mapping = {"linkedin-email": "li", "li": "li", "greenhouse": "gh", "gh": "gh", "habr": "hb", "hb": "hb", "uzum": "uz", "uz": "uz",
+               "hh-email": "he", "he": "he"}
     mapped = mapping.get(source)
     if mapped is not None:
         return mapped
@@ -585,6 +586,8 @@ def map_code_to_source(code: str) -> str:
     reverse = {
         "uz": "uzum",
         "uzum": "uzum",
+        "he": "hh-email",
+        "hh-email": "hh-email",
         "hb": "habr",
         "habr": "habr",
         "li": "linkedin-email",

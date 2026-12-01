@@ -320,6 +320,7 @@ def _handle_request(request: dict[str, Any]) -> Any:
         folder=str(config["folder"]),
         search_days=int(config["search_days"]),
         mark_as_read=bool(config["mark_as_read"]),
+        message_kind=str(config.get("message_kind", "linkedin")),
         socket_timeout_seconds=float(config["socket_timeout_seconds"]),
     )
     if request["operation"] == "sync":

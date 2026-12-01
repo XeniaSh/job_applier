@@ -85,6 +85,13 @@ class Settings(PrepareFeatureSettings):
     linkedin_manual_review_daily_limit: int = Field(default=5, ge=0, le=50)
     linkedin_manual_review_timezone: str = "Pacific/Auckland"
     linkedin_manual_review_lookback_days: int = Field(default=7, ge=1, le=30)
+    # HH saved-search email discovery (same IMAP account as LinkedIn email,
+    # its own folder/label, checkpoint and UIDVALIDITY). Read-only, off by default.
+    hh_email_enabled: bool = False
+    hh_email_folder: str = "HH Jobs"
+    hh_email_bootstrap_lookback_days: int = Field(default=2, ge=1, le=7)
+    hh_email_bootstrap_message_limit: int = Field(default=50, ge=1, le=200)
+    hh_email_batch_size: int = Field(default=100, ge=1, le=500)
     telegram: TelegramSettings = Field(default_factory=TelegramSettings)
     resumes_dir: Path = Path("resumes")
     resume_profiles_path: Path = Path(__file__).resolve().parent.parent / "resume_profiles.yaml"

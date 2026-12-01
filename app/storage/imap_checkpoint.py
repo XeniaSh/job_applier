@@ -100,3 +100,27 @@ class ImapCheckpointStorage:
                 """
             )
             conn.commit()
+
+
+class ReadOnlyImapCheckpointStorage(ImapCheckpointStorage):
+    """Checkpoint reader for previews: opens the database read-only and never writes."""
+
+    def __init__(self, db_path: Path = DEFAULT_DB_PATH) -> None:
+        self._db_path = db_path
+
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(f"file:{self._db_path}?mode=ro", uri=True)
+
+    def get(self, *, source: str, account_key: str, folder: str) -> ImapCheckpoint | None:
+        if not self._db_path.exists():
+            return None
+        try:
+            return super().get(source=source, account_key=account_key, folder=folder)
+        except sqlite3.OperationalError:
+            return None
+
+    def save(self, **kwargs) -> None:  # noqa: D401 - preview must never move a checkpoint
+        raise RuntimeError("read-only checkpoint storage")
+
+    def reset(self, **kwargs) -> bool:
+        raise RuntimeError("read-only checkpoint storage")

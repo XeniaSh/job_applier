@@ -1,5 +1,21 @@
 # JobApplier — Implementation Plan
 
+## P1 — HH saved-search email discovery (2026-12-01)
+
+Implemented locally, off by default (`HH_EMAIL_ENABLED=false`): user-authorized
+HH saved-search emails (hh.ru/hh.kz) from a configurable folder (`HH Jobs`),
+replacing the discontinued applicant API. Read-only IMAP (EXAMINE + BODY.PEEK),
+own checkpoint/UIDVALIDITY, bounded 2-day bootstrap, durable backlog before the
+checkpoint, shared limit and source floor. Deterministic title-only route (no
+LLM): relevant Java/Kotlin/JVM and named AI engineering roles become HH
+CHECK_MANUALLY cards in the general discovery chat; generic titles RETAIN;
+QA/mobile/sales/analysis/junior/management/incompatible-stack titles SKIP.
+HH is a source-level priority lane; no remote, location or eligibility is
+inferred, and the LinkedIn quota is untouched. Shared fix: disabled
+mark-as-read now really leaves mail unread. Replay of the five observed alerts:
+29 unique, 13 CHECK_MANUALLY, 1 RETAIN, 15 SKIP. Installation, label setup and
+live verification are user-run. See [design, preview and bootstrap](docs/hh-email-discovery.md).
+
 ## P0 — Useful LinkedIn delivery for incomplete cards (2026-12-01)
 
 Implemented locally: bounded CHECK_MANUALLY delivery of recent undelivered
