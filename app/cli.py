@@ -72,6 +72,15 @@ from app.company_watch.selection_policy import (
     is_priority_market,
     select_delivery,
 )
+from app.company_watch.manual_review import (
+    MANUAL_REVIEW,
+    MANUAL_REVIEW_INFO,
+    MANUAL_REVIEW_ROUTE,
+    MANUAL_REVIEW_SOURCE,
+    ManualReviewQuota,
+    adjust_incomplete_evaluation,
+    assess_manual_review,
+)
 from app.company_watch.preanalysis_ranking import rank_title_for_analysis
 from app.company_watch.seniority import (
     SENIORITY_LABELS,
@@ -2703,6 +2712,30 @@ def recover_linkedin_email_uids(
         lock.release()
 
 
+@app.command("linkedin-manual-review-preview")
+def linkedin_manual_review_preview() -> None:
+    """Show today's bounded CHECK_MANUALLY selection from recent LinkedIn RETAIN.
+
+    Uses stored evaluations only: no LLM call, no Telegram send, no quota use.
+    """
+    try:
+        settings = Settings()
+    except ValidationError as exc:
+        typer.secho(f"Ошибка конфигурации: {exc}", err=True, fg=typer.colors.RED)
+        raise typer.Exit(code=2) from exc
+    report = _run_linkedin_manual_review(settings=settings, deliveries=TelegramDeliveryStorage(), telegram_client=None,
+                                         chat_id=_telegram_destination_chat_id(settings), dry_run=True)
+    if not report.enabled:
+        typer.echo("Manual review disabled (LINKEDIN_MANUAL_REVIEW_DAILY_LIMIT=0 or constraints unavailable).")
+        return
+    typer.echo(f"Day {report.day}: quota used {report.used_before}/{report.limit}; "
+               f"lookback {settings.linkedin_manual_review_lookback_days} days")
+    order = {MANUAL_REVIEW: 0, "QUOTA_EXHAUSTED": 1}
+    for outcome in sorted(report.outcomes, key=lambda o: order.get(o.outcome, 2)):
+        typer.echo(f"{outcome.outcome:18} {outcome.external_id} {outcome.title} — {outcome.reason}")
+    typer.echo("Totals: " + " ".join(f"{k}={v}" for k, v in sorted(report.counts().items())))
+
+
 @app.command("send-linkedin-telegram")
 def send_linkedin_telegram(
     limit: int = typer.Option(20, "--limit", min=1),
@@ -3120,6 +3153,15 @@ def run_pipeline(
                     )
                     telegram_ms = max(0, int((time.monotonic() - telegram_start) * 1000))
                     _settle_pending_items(pipeline=pipeline_result, pending_store=pending_store)
+                    manual_report = None
+                    try:
+                        manual_report = _run_linkedin_manual_review(
+                            settings=settings, deliveries=deliveries, telegram_client=telegram_client,
+                            chat_id=_telegram_destination_chat_id(settings),
+                        )
+                    except Exception as exc:  # noqa: BLE001 - never blocks the cycle or other sources
+                        _run_log(f"Manual review failed: {type(exc).__name__}", component="main")
+                    _log_delivery_decisions(pipeline_result, manual_report)
                     pending_counts = pending_store.counts(_PENDING_SOURCE)
                     if pending_counts.total:
                         _run_log(
@@ -4319,6 +4361,217 @@ def _settle_pending_items(*, pipeline: PipelineResult, pending_store: PendingVac
         # Otherwise (beyond the analysis limit): stays queued for a later cycle.
 
 
+@dataclass
+class _ManualReviewOutcome:
+    external_id: str
+    title: str
+    outcome: str  # MANUAL_REVIEW sent, QUOTA_EXHAUSTED, SEND_FAILED, or the ineligibility class
+    reason: str
+
+
+@dataclass
+class _ManualReviewReport:
+    enabled: bool
+    day: str = ""
+    limit: int = 0
+    used_before: int = 0
+    outcomes: list[_ManualReviewOutcome] = field(default_factory=list)
+    selected: list[str] = field(default_factory=list)
+
+    def by_id(self) -> dict[str, _ManualReviewOutcome]:
+        return {o.external_id: o for o in self.outcomes}
+
+    def counts(self) -> dict[str, int]:
+        result: dict[str, int] = {}
+        for outcome in self.outcomes:
+            result[outcome.outcome] = result.get(outcome.outcome, 0) + 1
+        return result
+
+
+def _linkedin_vacancy_from_prepare_cache(row: dict) -> tuple[NormalizedVacancy | None, str]:
+    """Rebuild the analyzed LinkedIn snapshot; refuse when it cannot be exact."""
+    try:
+        saved = json.loads(row.get("vacancy_json") or "{}")
+    except ValueError:
+        return None, "insufficient stored data: unreadable vacancy snapshot"
+    stored_hash = saved.get("description_hash") if isinstance(saved, dict) else None
+    if not isinstance(stored_hash, str) or not row.get("title"):
+        return None, "insufficient stored data: no snapshot hash/title"
+    vacancy = NormalizedVacancy(
+        source=MANUAL_REVIEW_SOURCE, external_id=str(row["external_id"]), title=str(row["title"]),
+        company=row.get("company"), location=row.get("location"), employment=None,
+        description=" ".join((row.get("snippet") or "").split()), url=str(row.get("url") or saved.get("url") or ""),
+        published_at=saved.get("received_at") or row.get("received_at"), snippet=row.get("snippet"),
+        email_subject_context=row.get("email_subject_context"), alert_query=row.get("alert_query"),
+        snippet_source=row.get("snippet_source"), raw_text_preview=row.get("visible_text"),
+        content_completeness=row.get("content_completeness") or saved.get("content_completeness"),
+    )
+    if vacancy_description_hash(vacancy) != stored_hash:
+        return None, "insufficient stored data: snapshot does not reproduce the analyzed description"
+    return vacancy, ""
+
+
+def _run_linkedin_manual_review(
+    *,
+    settings: Settings,
+    deliveries: TelegramDeliveryStorage,
+    telegram_client: TelegramClient | None,
+    chat_id: str,
+    dry_run: bool = False,
+    clock: Callable[[], float] = time.time,
+) -> _ManualReviewReport:
+    """Send up to the daily quota of CHECK_MANUALLY cards from recent LinkedIn RETAIN.
+
+    Uses only stored evaluations (no LLM), never re-sends a delivered identity,
+    never overrides Applied/Skipped, and leaves every unselected identity in
+    the prepare cache for a later bounded reconsideration.
+    """
+    limit = int(getattr(settings, "linkedin_manual_review_daily_limit", 0) or 0)
+    if limit <= 0:
+        return _ManualReviewReport(enabled=False)
+    quota = ManualReviewQuota(deliveries, limit=limit, timezone_name=settings.linkedin_manual_review_timezone,
+                              clock=clock)
+    report = _ManualReviewReport(enabled=True, day=quota.day(), limit=limit, used_before=len(quota.used()))
+    try:
+        constraints = load_candidate_constraints()
+    except CandidateConstraintsLoadError:
+        report.enabled = False  # fail closed: hard exclusions cannot be applied
+        _run_log("Manual review: skipped (candidate constraints unavailable)", component="main")
+        return report
+    companies = _priority_companies()
+    policy = load_domain_policy()
+    since = datetime.fromtimestamp(clock() - settings.linkedin_manual_review_lookback_days * 86400, tz=timezone.utc)
+    candidates: list[tuple[tuple, float, PipelineItem, str]] = []
+    for external_id in deliveries.list_prepare_cache_ids_since(MANUAL_REVIEW_SOURCE, since.isoformat()):
+        row = deliveries.get_prepare_cache(MANUAL_REVIEW_SOURCE, external_id) or {}
+        title = str(row.get("title") or "")
+        if deliveries.get_message_ref(source=MANUAL_REVIEW_SOURCE, external_id=external_id, chat_id=chat_id):
+            report.outcomes.append(_ManualReviewOutcome(external_id, title, "ALREADY_DELIVERED", "already delivered"))
+            continue
+        status = deliveries.get_history_status(MANUAL_REVIEW_SOURCE, external_id)
+        if status in {STATUS_APPLIED, STATUS_SKIPPED}:
+            report.outcomes.append(_ManualReviewOutcome(external_id, title, "USER_DECISION", f"user marked {status}"))
+            continue
+        vacancy, problem = _linkedin_vacancy_from_prepare_cache(row)
+        if vacancy is None:
+            report.outcomes.append(_ManualReviewOutcome(external_id, title, "INSUFFICIENT_DATA", problem))
+            continue
+        try:
+            evaluation = VacancyEvaluation.model_validate_json(row["evaluation_json"])
+        except (ValueError, TypeError):
+            report.outcomes.append(_ManualReviewOutcome(external_id, title, "INSUFFICIENT_DATA",
+                                                        "insufficient stored data: unreadable evaluation"))
+            continue
+        evaluation = adjust_incomplete_evaluation(apply_cached_technical_evidence(vacancy, evaluation),
+                                                  title=vacancy.title, content_completeness=vacancy.content_completeness)
+        company = companies.get((vacancy.company or "").casefold())
+        feasibility = assess_application_feasibility(
+            vacancy_text=vacancy.to_analysis_text(), location=vacancy.location,
+            visa_sponsorship=evaluation.visa_sponsorship, relocation_support=evaluation.relocation_support,
+            remote_type=evaluation.remote_type, work_authorization_requirement=evaluation.work_authorization_requirement,
+            language_requirements=evaluation.language_requirements, location_restrictions=evaluation.location_restrictions)
+        selection = select_delivery(vacancy, evaluation, feasibility, company=company)
+        recommendation = recommend_application(decision=evaluation.decision, feasibility=feasibility,
+            constraints=constraints, company=company, location=vacancy.location,
+            seniority=classify_seniority(vacancy.title))
+        assessment = assess_manual_review(
+            vacancy=vacancy, evaluation=evaluation, feasibility=feasibility, selection=selection,
+            recommendation=recommendation,
+            domain_reason=excluded_domain_reason(company=vacancy.company or "", source=vacancy.source,
+                                                 text=vacancy.description or "", policy=policy))
+        if not assessment.eligible:
+            report.outcomes.append(_ManualReviewOutcome(external_id, title, assessment.outcome, assessment.reason))
+            continue
+        try:
+            recency = datetime.fromisoformat(vacancy.published_at or row.get("cached_at") or "").timestamp()
+        except ValueError:
+            recency = 0.0
+        identity = f"{MANUAL_REVIEW_SOURCE}:{external_id}"
+        item = PipelineItem(
+            source=MANUAL_REVIEW_SOURCE, vacancy=vacancy, identity=identity,
+            storage_source=MANUAL_REVIEW_SOURCE, storage_external_id=external_id,
+            analysis_result=evaluation, feasibility=feasibility, recommendation=recommendation,
+            delivery_selection=DeliverySelection(MANUAL_REVIEW, "MATCH", "UNKNOWN",
+                                                 "Limited manual review: " + assessment.reason),
+            telegram_eligible=True, manual_review=True, manual_review_note=assessment.remote_note,
+        )
+        candidates.append((assessment.rank, -recency, item, assessment.reason))
+
+    candidates.sort(key=lambda entry: (entry[0], entry[1]))
+    remaining = quota.remaining()
+    for position, (_, _, item, reason) in enumerate(candidates):
+        external_id = item.storage_external_id or ""
+        if position >= remaining:
+            report.outcomes.append(_ManualReviewOutcome(external_id, item.title, "QUOTA_EXHAUSTED",
+                f"daily manual-review quota {limit} reached for {report.day}; kept for later: {reason}"))
+            continue
+        if dry_run:
+            report.selected.append(external_id)
+            report.outcomes.append(_ManualReviewOutcome(external_id, item.title, MANUAL_REVIEW, "would send: " + reason))
+            continue
+        identity = item.identity or external_id
+        if not quota.reserve(identity):
+            report.outcomes.append(_ManualReviewOutcome(external_id, item.title, "QUOTA_EXHAUSTED",
+                                                        f"daily manual-review quota {limit} reached for {report.day}"))
+            continue
+        _deliver_pipeline_items(pipeline=PipelineResult(items=[item]), deliveries=deliveries,
+                                telegram_client=telegram_client, chat_id=chat_id)
+        if item.telegram_delivered:
+            report.selected.append(external_id)
+            report.outcomes.append(_ManualReviewOutcome(external_id, item.title, MANUAL_REVIEW, "sent: " + reason))
+        else:
+            quota.release(identity)  # failed or raced with a delivery/user decision: slot returns
+            report.outcomes.append(_ManualReviewOutcome(external_id, item.title, "SEND_FAILED" if item.error else
+                                                        "NOT_SENT", item.error or "already delivered or decided"))
+    return report
+
+
+def _final_delivery_decision(item: PipelineItem, manual: _ManualReviewOutcome | None) -> tuple[str, str]:
+    """Final delivery decision and reason for one cycle item (not just STRONG/POTENTIAL)."""
+    if item.preanalysis_outcome == "prefiltered":
+        return "SKIP", f"prefilter/domain exclusion: {item.prefilter_reason or 'not a target role'}"
+    if item.error:
+        return "ERROR", f"{item.error_stage or 'pipeline'}: {item.error}"
+    selection = item.delivery_selection
+    if item.analysis_result is None or selection is None:
+        return "", ""
+    if item.telegram_delivered:
+        return "ROUTINE", f"sent: {selection.reason}"
+    if item.telegram_already_delivered:
+        return "ALREADY_DELIVERED", "identity was delivered earlier; not re-sent"
+    if manual is not None and manual.outcome in {MANUAL_REVIEW, "QUOTA_EXHAUSTED", "SEND_FAILED"}:
+        return manual.outcome, manual.reason
+    if selection.disposition == "ROUTINE":
+        return "BELOW_MIN_MATCH", f"routine route but {item.analysis_result.decision.value} is below the delivery threshold"
+    if selection.disposition == "SKIP":
+        return "SKIP", selection.reason
+    detail = f"; manual review: {manual.reason}" if manual is not None else ""
+    return "RETAIN", selection.reason + detail
+
+
+def _log_delivery_decisions(pipeline: PipelineResult, manual: _ManualReviewReport | None) -> None:
+    manual_by_id = manual.by_id() if manual is not None else {}
+    for item in pipeline.items:
+        if item.vacancy is None or item.duplicate or item.preanalysis_outcome in {None, "already_seen", "invalid_identity"}:
+            continue
+        outcome = manual_by_id.get(item.vacancy.external_id) if item.vacancy.source == MANUAL_REVIEW_SOURCE else None
+        decision, reason = _final_delivery_decision(item, outcome)
+        if decision:
+            identity = item.identity or f"{item.vacancy.source}:{item.vacancy.external_id}"
+            _run_log(f'DELIVERY {identity} decision={decision} title="{_quote_log_text(item.vacancy.title)}" '
+                     f'reason="{_quote_log_text(reason)}"', component="main")
+    if manual is not None and manual.enabled:
+        cycle_ids = {i.vacancy.external_id for i in pipeline.items if i.vacancy is not None}
+        for outcome in manual.outcomes:
+            if outcome.outcome == MANUAL_REVIEW and outcome.external_id not in cycle_ids:
+                _run_log(f'DELIVERY {MANUAL_REVIEW_SOURCE}:{outcome.external_id} decision={MANUAL_REVIEW} '
+                         f'title="{_quote_log_text(outcome.title)}" reason="{_quote_log_text(outcome.reason)}"',
+                         component="main")
+        counts = " ".join(f"{key.lower()}={value}" for key, value in sorted(manual.counts().items()))
+        _run_log(f"Manual review: day={manual.day} quota_used={manual.used_before + len(manual.selected)}/{manual.limit} "
+                 f"{counts}".rstrip(), component="main")
+
+
 def _priority_companies() -> dict[str, TargetCompany]:
     if not DEFAULT_TARGET_COMPANIES_PATH.exists():
         return {}
@@ -4454,6 +4707,8 @@ def _deliver_pipeline_items(
             item.telegram_already_delivered = True
             continue
         warnings, info_items = card_display_sections(item.analysis_result, feasibility=item.feasibility)
+        if item.manual_review:
+            info_items = [MANUAL_REVIEW_INFO, item.manual_review_note, *info_items]
         card = TelegramVacancyCard(
             source=map_source_to_code(item.source),
             external_id=item.vacancy.external_id,
@@ -4468,7 +4723,8 @@ def _deliver_pipeline_items(
             warnings=warnings,
             info_items=info_items,
             recommended_resume=item.analysis_result.resume_variant or item.analysis_result.recommended_resume.value,
-            employment_route=("Manual confirmation required" if is_mixed_senior_staff(item.vacancy.title) else
+            employment_route=(MANUAL_REVIEW_ROUTE if item.manual_review else
+                              "Manual confirmation required" if is_mixed_senior_staff(item.vacancy.title) else
                               item.habr_policy.recommendation.label if item.habr_policy is not None else
                               "Manual confirmation required" if _pipeline_employment_priority(item, companies)[0] == 3
                               else "Support stated in posting; verify personal eligibility"),
@@ -6971,6 +7227,8 @@ class PipelineItem:
     cached_evaluation: VacancyEvaluation | None = None
     feasibility: ApplicationFeasibility | None = None
     recommendation: ApplicationRecommendation | None = None
+    manual_review: bool = False
+    manual_review_note: str = ""
 
     @property
     def title(self) -> str:

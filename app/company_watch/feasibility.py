@@ -123,6 +123,45 @@ _EXPLICIT_WORK_AUTH = re.compile(
 )
 
 
+# Extracted location entries only signal a possible limit when they say so.
+# An advertised office city ("london", "офис в ташкенте"), a work mode
+# ("hybrid", "on-site") or a worldwide phrase is not an employment restriction.
+_RESTRICTION_SEMANTICS = re.compile(
+    r"\bonly\b|\bmust\b|requir|\bresid|\bbased\b|\bwithin\b|citizen|authori[sz]|right to work|eligib|"
+    r"\bvisas?\b|permit|time ?zones?|overlap|\blocated\b|\bliving\b|\bexcept\b|exclud|"
+    r"только|граждан|резидент|разрешени|прожива|часов\w* пояс|кроме",
+    re.IGNORECASE,
+)
+_UNRESTRICTED_PHRASE = re.compile(
+    r"worldwide|anywhere|\bglobal(?:ly)?\b|любой точки мира|из любой стран|по всему миру", re.IGNORECASE)
+_NEGATED_SCOPE = re.compile(r"\bnot\b|\bexcept\b|exclud|кроме|\bне\b", re.IGNORECASE)
+_ADVERTISED_REMOTE = re.compile(r"\bremote\b|удал[её]н", re.IGNORECASE)
+
+
+def unverified_restriction_signals(restrictions: list[str]) -> list[str]:
+    """Extracted entries stating a limit (not an advertised location or work mode)."""
+    signals = []
+    for item in restrictions:
+        text = " ".join(str(item).split())
+        if not text or not _RESTRICTION_SEMANTICS.search(text):
+            continue
+        if _UNRESTRICTED_PHRASE.search(text) and not _NEGATED_SCOPE.search(text):
+            continue
+        signals.append(text)
+    return signals
+
+
+def is_advertised_country_remote(location: str | None) -> bool:
+    """Location advertises remote work tied to a place, e.g. "Germany (Remote)".
+
+    Country-specific remote is never worldwide remote and never proves
+    work rights; it is the advertised arrangement, not an extraction flag.
+    """
+    text = (location or "").strip()
+    stripped = _ADVERTISED_REMOTE.sub("", text).strip(" ()-–,·•")
+    return bool(_ADVERTISED_REMOTE.search(text)) and bool(stripped) and not _UNRESTRICTED_PHRASE.search(text)
+
+
 def _verified_restrictions(text: str, location: str) -> tuple[list[str], bool]:
     """Source wording, not copied extraction flags or an employer's address."""
     geography = []
@@ -170,8 +209,9 @@ def assess_application_feasibility(
 ) -> ApplicationFeasibility:
     restrictions, verified_auth = _verified_restrictions(vacancy_text, location or "")
     unverified = ((_normalize_work_auth(work_authorization_requirement) == "required" and not verified_auth)
-                  or (_normalize_remote(remote_type) == "country_limited" and not restrictions)
-                  or (has_location_limits(location_restrictions or []) and not restrictions))
+                  or (_normalize_remote(remote_type) == "country_limited" and not restrictions
+                      and not is_advertised_country_remote(location))
+                  or (bool(unverified_restriction_signals(location_restrictions or [])) and not restrictions))
     combined = " ".join(
         part
         for part in (

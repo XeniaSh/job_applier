@@ -1,5 +1,19 @@
 # JobApplier — Implementation Plan
 
+## P0 — Useful LinkedIn delivery for incomplete cards (2026-12-01)
+
+Implemented locally: bounded CHECK_MANUALLY delivery of recent undelivered
+LinkedIn RETAIN cards with explicit Java/Kotlin/JVM title evidence, at most 5
+per configurable local day (`LINKEDIN_MANUAL_REVIEW_*`), with the ledger in
+existing `telegram_state`. Stored evaluations only (no LLM), 7-day lookback, no
+resend, Applied/Skipped preserved; existing domain, technical, seniority,
+language and confirmed-employment exclusions still apply. ROUTINE/RETAIN/SKIP
+and NZ/CIS routes are unchanged and use no quota. Advertised office city, work
+mode and country remote are no longer unverified restrictions; verified ones are
+kept. Final delivery decisions are logged per item. Replay: 30 eligible
+(18 of the 31 recovered), 5 per day. Installation and live card review are
+user-run. See [policy, replay and configuration](docs/linkedin-manual-review.md).
+
 ## P0 — LinkedIn discovery data loss (2026-12-01)
 
 Implemented locally: extracted LinkedIn vacancies are persisted to a durable

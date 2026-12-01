@@ -1,0 +1,139 @@
+# LinkedIn limited manual-review delivery (2026-12-01)
+
+## Problem
+
+LinkedIn alert emails carry only title, company and location. With no
+description, the selection policy cannot find sponsorship, relocation or
+worldwide-remote evidence, so every non-priority card is RETAIN and never
+delivered. After the Dec 1 recovery, 17 STRONG LinkedIn analyses produced zero cards.
+
+## Behavior
+
+Ordinary ROUTINE, RETAIN and SKIP decisions are unchanged. After ordinary
+delivery, each `run` cycle reconsiders recent undelivered LinkedIn RETAIN cards
+from the existing prepare cache. It uses stored evaluations only (no LLM call)
+and may send up to the daily limit as CHECK_MANUALLY cards in the existing
+LinkedIn/email Telegram chat.
+
+A card is eligible only if all of these hold:
+
+- PARTIAL/MINIMAL LinkedIn card; the current policy is RETAIN, not ROUTINE.
+  NZ/CIS/worldwide/relocation cards stay on the ordinary path and never use the
+  quota.
+- The title has explicit Java/Kotlin/JVM engineering evidence: a backend
+  role, a Java-based AI role, or Java named as an accepted alternative in a
+  full-stack title. QA/Android/front-end/mobile/DevOps/data titles and
+  specialized domain titles are excluded.
+- No existing exclusion applies: domain policy, technical blockers or review
+  points, technical IGNORE, excluded seniority (Junior/Intern/Lead/Head),
+  missing required language, explicitly unavailable sponsorship, or a
+  source-verified geographic/work-authorization restriction.
+- Not already delivered; not marked Applied or Skipped by the user.
+
+An IGNORE whose only reason is information missing from the email card (for
+example "No Java/Kotlin/JVM requirement is explicitly present") is shown as
+POTENTIAL for an incomplete card whose title names Java. It never becomes STRONG,
+and technical blockers still win. A complete description keeps its verdict.
+
+Ranking, best first:
+1. explicit Java/Kotlin backend or Java-based AI roles, before full-stack/alternative titles;
+2. remote before office/hybrid with unknown relocation;
+3. English titles before local-language titles;
+4. STRONG before POTENTIAL;
+5. newest first.
+
+There is no minimum fill: generic titles without Java evidence stay RETAIN even
+when slots remain.
+
+Cards show `Employment route: CHECK_MANUALLY — description and employment
+conditions are unavailable` and say that sponsorship, relocation and work rights
+are unknown. Country-specific remote is labelled "Remote within <country> only:
+country-specific, not worldwide remote". Office roles say relocation is unknown.
+
+## Quota
+
+- `LINKEDIN_MANUAL_REVIEW_DAILY_LIMIT` (default 5, 0 disables, max 50).
+- `LINKEDIN_MANUAL_REVIEW_TIMEZONE` (default `Pacific/Auckland`, IANA name,
+  validated at startup) defines the calendar day.
+- `LINKEDIN_MANUAL_REVIEW_LOOKBACK_DAYS` (default 7, 1–30): how far back RETAIN
+  cards are reconsidered, by prepare-cache time.
+
+The ledger is one key (`linkedin_manual_review_quota`) in the existing
+`telegram_state` table. Each identity is reserved before sending and released
+if the send fails, so restarts and crashes can never exceed the limit (a crash
+can at most leave one slot unused). Unselected cards stay in the prepare cache
+and are reconsidered on later days within the lookback.
+
+## Restriction evidence correction
+
+An extracted `location_restrictions` entry now counts as an unverified
+restriction only if it states a limit (only, must, based in, within,
+residents, citizenship, authorization, visa, permit, timezone/overlap, except,
+or the Russian equivalents). An advertised office city ("london",
+"офис в ташкенте"), a work mode ("hybrid", "он-сайт") or a worldwide phrase
+("удалённая работа из любой точки мира") is not a restriction. An advertised
+"<Country> (Remote)" is recognised as country-specific remote. It is not an
+unverified flag, and it is never worldwide. Source-verified geographic and
+work-authorization restrictions, extraction-only "work authorization required"
+claims and genuine extracted limits are unchanged. This only changes warnings
+and reasons; no ROUTINE/RETAIN/SKIP disposition changes because of it.
+
+## Diagnostics
+
+Each cycle logs a `DELIVERY <identity> decision=... reason="..."` line for every
+analyzed or filtered item:
+
+- `ROUTINE` (sent) or `ALREADY_DELIVERED`;
+- `MANUAL_REVIEW` (sent) or `QUOTA_EXHAUSTED`;
+- `RETAIN`, with the manual-review reason;
+- `SKIP` (technical, seniority/language, domain or confirmed employment
+  incompatibility);
+- `BELOW_MIN_MATCH` or `ERROR`.
+
+Manual-review cards for older reconsidered vacancies are logged too, followed
+by a summary: `Manual review: day=... quota_used=N/5 ...`.
+
+`uv run python -m app linkedin-manual-review-preview` prints today's selection
+and every reconsidered vacancy's outcome without sending or using quota.
+
+## Replay (copy of production DB, 2026-12-01, dry run)
+
+- 31 recovered vacancies: 18 eligible (5 selected today, 13 waiting for quota),
+  10 RETAIN (no Java evidence in a generic title), 2 SKIP (Junior Scalable
+  Capital; Telenor tech lead), and 1 ordinary NZ route (Jobgether C++, below the
+  STRONG threshold, no quota).
+- Earlier 37 analyses: 12 eligible (all waiting for quota), 22 RETAIN, 1 SKIP
+  (SITA Lead), and 2 ordinary NZ routes (Halter, ASB; POTENTIAL, below the
+  threshold).
+- Selected today: TaskVerse Java Developer (Germany remote), Exerizon AI
+  Engineer (Java) (Warsaw remote), Patrianna Senior Java Engineer (Poland
+  remote), Orbis Senior Java Software Engineer (England remote), and Deca People
+  Senior Backend Developer – Java/Kotlin (Oslo remote).
+- Findr Java/AI (Germany remote) is eligible and waiting for quota. Tenth
+  Revolution ".NET or Java | Full Stack" is eligible as POTENTIAL and ranks last
+  of the eligible group.
+- Nov 25–26 rows: 31 already delivered; 26 lack a stored snapshot hash and are
+  reported as insufficient data rather than reconstructed.
+- Expected volume: about 44% of recent LinkedIn analyses are eligible, well
+  above 5 per day, so expect exactly 5 additional cards per day. Better-ranked
+  cards displace older, weaker ones within the 7-day lookback.
+
+## Installation
+
+Install after the backlog commits. No migration: the quota uses the existing
+`telegram_state` table and selections are recorded in the existing prepare-cache
+snapshot. Defaults apply without configuration. To disable, set
+`LINKEDIN_MANUAL_REVIEW_DAILY_LIMIT=0`. Before starting `run`, check the
+selection with `linkedin-manual-review-preview`.
+
+Rollback: revert the commit. The quota key in `telegram_state` is ignored by
+older code; cards already sent remain ordinary delivered identities.
+
+## Limitations
+
+- NZ/CIS POTENTIAL cards still follow the global STRONG threshold (unchanged).
+- Rows without a stored description hash (before Nov 27) cannot be reconsidered.
+- Ranking uses title, location and stored decision only; the real description
+  may still reveal a mismatch. That is why cards are CHECK_MANUALLY.
+- Reconsideration time is the prepare-cache refresh time, so a re-sent alert
+  extends a vacancy's window.

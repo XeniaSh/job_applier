@@ -906,6 +906,20 @@ class TelegramDeliveryStorage:
             )
             conn.commit()
 
+    def list_prepare_cache_ids_since(self, source: str, since_iso: str) -> list[str]:
+        """Identities analyzed or refreshed since `since_iso` (UTC ISO), newest first."""
+        with self._connect() as conn:
+            self._ensure_prepare_cache_columns(conn)
+            rows = conn.execute(
+                """
+                select external_id from vacancy_prepare_cache
+                where source = ? and cached_at >= ? and evaluation_json is not null
+                order by cached_at desc
+                """,
+                (source, since_iso),
+            ).fetchall()
+        return [str(row[0]) for row in rows]
+
     def get_prepare_cache(self, source: str, external_id: str) -> dict | None:
         with self._connect() as conn:
             self._ensure_prepare_cache_columns(conn)

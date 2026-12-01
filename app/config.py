@@ -81,6 +81,10 @@ class Settings(PrepareFeatureSettings):
     linkedin_email_enabled: bool = True
     linkedin_email_imap_timeout_seconds: float = 30.0
     linkedin_email_collection_timeout_seconds: float = 75.0
+    # Bounded CHECK_MANUALLY delivery of incomplete LinkedIn RETAIN cards; 0 disables it.
+    linkedin_manual_review_daily_limit: int = Field(default=5, ge=0, le=50)
+    linkedin_manual_review_timezone: str = "Pacific/Auckland"
+    linkedin_manual_review_lookback_days: int = Field(default=7, ge=1, le=30)
     telegram: TelegramSettings = Field(default_factory=TelegramSettings)
     resumes_dir: Path = Path("resumes")
     resume_profiles_path: Path = Path(__file__).resolve().parent.parent / "resume_profiles.yaml"
@@ -109,6 +113,17 @@ class Settings(PrepareFeatureSettings):
     def validate_positive_finite_timeout(cls, value: float) -> float:
         if not math.isfinite(value) or value <= 0:
             raise ValueError("timeout must be a positive finite number of seconds")
+        return value
+
+    @field_validator("linkedin_manual_review_timezone")
+    @classmethod
+    def validate_manual_review_timezone(cls, value: str) -> str:
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"unknown IANA timezone: {value}") from exc
         return value
 
     @field_validator("greenhouse_boards", mode="before")
