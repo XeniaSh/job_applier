@@ -421,7 +421,7 @@ COVER_LETTER_ACTION = "cl"
 COVER_LETTER_BUTTON_TEXT = "✉️ Cover letter"
 # Optional fourth callback field: generate, language, ask for a pasted
 # description, profile menu page, or a chosen profile token.
-_COVER_LETTER_OP = re.compile(r"(?:go|ru|en|ask|m[0-9]{1,4}|p[a-f0-9]{8})")
+_COVER_LETTER_OP = re.compile(r"(?:go|ru|en|ask|x|m[0-9]{1,4}|p[a-f0-9]{8})")
 
 
 def resume_action_row(source: str, external_id: str) -> list[TelegramInlineButton]:

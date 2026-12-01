@@ -16,6 +16,7 @@ import json
 import logging
 import re
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -36,8 +37,10 @@ logger = logging.getLogger(__name__)
 
 STATE_PREFIX = "cover_letter:"
 REPLY_PREFIX = "cover_letter_reply:"
-MAX_DESCRIPTION_CHARS = 12000
+COLLECT_PREFIX = "cover_letter_collect:"
+MAX_DESCRIPTION_CHARS = 20000  # several Telegram messages (4096 chars each)
 MIN_DESCRIPTION_CHARS = 40
+COLLECT_WINDOW_SECONDS = 600  # follow-up parts of a split paste are appended within this window
 MISSING_DESCRIPTION_NOTICE = (
     "⚠️ Полное описание вакансии недоступно: письмо составлено только по названию, компании и городу. "
     "Требования работодателя не учтены."
@@ -102,7 +105,9 @@ class CoverLetterHandler:
 
     def __init__(self, *, client, storage, profiles_path: Path,
                  load_vacancy: Callable[[str, str], CoverLetterVacancy | None],
-                 generate: Callable[..., object], run: Callable[[Callable[[], None]], None] = _thread_runner):
+                 generate: Callable[..., object], run: Callable[[Callable[[], None]], None] = _thread_runner,
+                 clock: Callable[[], float] | None = None):
+        self._clock = clock or (lambda: time.time())
         self._client = client
         self._storage = storage
         self._profiles_path = profiles_path
@@ -123,6 +128,17 @@ class CoverLetterHandler:
     def _save_state(self, source: str, external_id: str, state: dict) -> None:
         self._storage.set_state(f"{STATE_PREFIX}{source}:{external_id}", json.dumps(state, ensure_ascii=False))
 
+    def _collect(self, chat_id: str) -> dict | None:
+        raw = self._storage.get_state(f"{COLLECT_PREFIX}{chat_id}")
+        try:
+            data = json.loads(raw) if raw else None
+        except ValueError:
+            return None
+        return data if isinstance(data, dict) and data.get("parts") else None
+
+    def _save_collect(self, chat_id: str, data: dict | None) -> None:
+        self._storage.set_state(f"{COLLECT_PREFIX}{chat_id}", json.dumps(data, ensure_ascii=False) if data else "")
+
     # --------------------------------------------------------- callbacks
 
     def handle_callback(self, *, op: str | None, source: str, external_id: str, chat_id: str, message_id: int,
@@ -140,6 +156,23 @@ class CoverLetterHandler:
                 answer("Данные вакансии недоступны.")
                 return
             state = self._state(source, external_id)
+            collect = self._collect(chat_id)
+            pending = collect if collect and (collect.get("source"), collect.get("external_id")) == (
+                source, external_id) else None
+            if op == "x":
+                if pending:
+                    self._save_collect(chat_id, None)
+                answer("Ввод описания отменён" if pending else "Нет незавершённого ввода")
+                return
+            if op == "go" and pending:
+                text = "\n".join(pending["parts"]).strip()
+                if len(text) < MIN_DESCRIPTION_CHARS:
+                    answer("Описание слишком короткое")
+                    return
+                # A new description replaces the previous one only when the user confirms.
+                state["description"] = text[:MAX_DESCRIPTION_CHARS]
+                self._save_state(source, external_id, state)
+                self._save_collect(chat_id, None)
             if op == "ask":
                 self._ask_for_description(vacancy, chat_id, message_id)
                 answer("Вставьте описание ответом на сообщение")
@@ -174,34 +207,58 @@ class CoverLetterHandler:
             answer("Не удалось подготовить сопроводительное письмо. Повторите действие.")
 
     def handle_reply(self, *, chat_id: str, reply_to_message_id: int, message_id: int, text: str) -> bool:
-        """Associate a pasted description with the vacancy whose prompt it replies to."""
+        """Start collecting a description for the vacancy whose prompt this replies to.
+
+        Telegram splits pastes over 4096 characters into several messages and only
+        the first is a reply; the rest are appended by ``handle_text`` within the
+        collection window. Nothing is generated until the user presses Generate.
+        """
         target = self._storage.get_state(f"{REPLY_PREFIX}{chat_id}:{reply_to_message_id}")
         if not target or "\t" not in target:
             return False
         source, external_id = target.split("\t", 1)
-        description = (text or "").strip()
-        if len(description) < MIN_DESCRIPTION_CHARS:
-            self._client.send_text_message("Описание слишком короткое. Вставьте полный текст вакансии ответом "
-                                           "на исходное сообщение.", chat_id=chat_id, reply_to_message_id=message_id)
-            return True
         vacancy = self._load_vacancy(source, external_id)
         if vacancy is None:
             self._client.send_text_message("Данные вакансии недоступны.", chat_id=chat_id,
                                            reply_to_message_id=message_id)
             return True
-        state = self._state(source, external_id)
-        state["description"] = description[:MAX_DESCRIPTION_CHARS]
-        self._save_state(source, external_id, state)
-        self._client.send_text_message(f"Описание сохранено для «{vacancy.title}» ({len(state['description'])} "
-                                       "символов). Генерирую письмо…", chat_id=chat_id,
-                                       reply_to_message_id=message_id)
-        self._start_generation(vacancy, state, chat_id, message_id)
+        part = (text or "").strip()
+        self._save_collect(chat_id, {"source": source, "external_id": external_id, "parts": [part],
+                                     "updated": self._clock()})
+        code = map_source_to_code(source)
+
+        def button(label: str, op: str) -> TelegramInlineButton:
+            return TelegramInlineButton(text=label, callback_data=_callback_data(
+                COVER_LETTER_ACTION, code, external_id, action_id=op))
+
+        self._client.send_text_message(
+            f"Описание для «{vacancy.title}» получено ({len(part)} символов). Если Telegram разбил текст на "
+            "несколько сообщений, остальные части будут добавлены автоматически. Затем нажмите «Сгенерировать».",
+            chat_id=chat_id, reply_to_message_id=message_id,
+            buttons=[[button("✉️ Сгенерировать", "go"), button("✖️ Отмена", "x")]])
+        return True
+
+    def handle_text(self, *, chat_id: str, message_id: int, text: str) -> bool:
+        """Append a follow-up part of a split paste to the open collection, if any."""
+        collect = self._collect(chat_id)
+        if collect is None or self._clock() - float(collect.get("updated") or 0) > COLLECT_WINDOW_SECONDS:
+            return False
+        part = (text or "").strip()
+        if not part:
+            return False
+        collect["parts"].append(part)
+        collect["updated"] = self._clock()
+        self._save_collect(chat_id, collect)
+        total = len("\n".join(collect["parts"]))
+        note = "" if total <= MAX_DESCRIPTION_CHARS else f" Будут использованы первые {MAX_DESCRIPTION_CHARS} символов."
+        self._client.send_text_message(f"Добавлена часть {len(collect['parts'])}: всего {total} символов.{note}",
+                                       chat_id=chat_id, reply_to_message_id=message_id)
         return True
 
     # ------------------------------------------------------------- views
 
     def _buttons(self, vacancy: CoverLetterVacancy, *, regenerate: bool, language: str | None = None,
-                 incomplete: bool = False) -> list[list[TelegramInlineButton]]:
+                 incomplete: bool = False, replace: bool = False) -> list[list[TelegramInlineButton]]:
         code = map_source_to_code(vacancy.source)
 
         def button(text: str, op: str) -> TelegramInlineButton:
@@ -215,6 +272,8 @@ class CoverLetterHandler:
         rows.append([button("Другой профиль", "m0")])
         if incomplete:
             rows.append([button("📝 Вставить описание", "ask")])
+        elif replace:
+            rows.append([button("📝 Заменить описание", "ask")])
         return rows
 
     def _offer_options(self, vacancy: CoverLetterVacancy, chat_id: str, message_id: int) -> None:
@@ -233,7 +292,9 @@ class CoverLetterHandler:
     def _ask_for_description(self, vacancy: CoverLetterVacancy, chat_id: str, message_id: int) -> None:
         ref = self._client.send_text_message(
             f"Ответьте на это сообщение полным текстом вакансии «{vacancy.title}»"
-            + (f" ({vacancy.company})" if vacancy.company else "") + ".",
+            + (f" ({vacancy.company})" if vacancy.company else "")
+            + ". Длинный текст можно отправить несколькими сообщениями подряд; новое описание заменит прежнее "
+            "после нажатия «Сгенерировать».",
             chat_id=chat_id, reply_to_message_id=message_id or None, force_reply=True)
         prompt_id = int(getattr(ref, "message_id", 0) or 0)
         if prompt_id:
@@ -316,7 +377,8 @@ class CoverLetterHandler:
         text = "\n".join(header) + f"\n\n<pre>{html.escape(result.cover_letter)}</pre>"
         self._client.send_text_message(
             text, chat_id=chat_id, reply_to_message_id=message_id or None, parse_mode="HTML",
-            buttons=self._buttons(vacancy, regenerate=True, language=result.language, incomplete=incomplete))
+            buttons=self._buttons(vacancy, regenerate=True, language=result.language, incomplete=incomplete,
+                                  replace=bool(supplied)))
 
 
 def _neutral_evaluation() -> VacancyEvaluation:

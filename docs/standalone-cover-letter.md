@@ -35,9 +35,19 @@ behaviour.
 1. **Complete description** (for example Habr/Uzum): the cover letter is
    generated immediately with the recommended profile.
 2. **PARTIAL / title-only** (LinkedIn email, HH): the bot offers two choices.
-   - `📝 Вставить описание`: a force-reply prompt; the user replies with the
-     full vacancy text. The reply is linked to that vacancy through the
-     prompt's message ID, and the letter is generated from it.
+   - `📝 Вставить описание`: a force-reply prompt. The user replies with the
+     full vacancy text; the reply is linked to that vacancy through the prompt's
+     message ID.
+     - The bot confirms ("получено, N символов") and shows
+       `✉️ Сгенерировать` / `✖️ Отмена`.
+     - Telegram splits pastes over 4096 characters into several messages, and
+       only the first is a reply. Follow-up plain messages from the same
+       sender within 10 minutes are appended ("Добавлена часть k: всего N
+       символов").
+     - Input is capped at 20,000 characters, with a notice when truncated.
+     - Nothing is generated until `✉️ Сгенерировать` is pressed.
+       `✖️ Отмена` discards the unfinished input and keeps the previous
+       description.
    - `✉️ Сгенерировать без описания`: the letter uses only the title, employer
      and location. The answer is marked with a notice that the description is
      missing. The letter itself stays neutral and invents no requirements.
@@ -46,7 +56,10 @@ behaviour.
    - `🔁 Ещё вариант` (regenerate);
    - `English` / `Русский` (switch language);
    - `Другой профиль` (choose another profile);
-   - `📝 Вставить описание`, while the description is still missing.
+   - `📝 Вставить описание` while the description is missing, or
+     `📝 Заменить описание` after one was pasted. A new paste replaces the old
+     description only when `✉️ Сгенерировать` is pressed; cancelling keeps the
+     old one.
 
 **Language default:**
 - the detected language of the description;
@@ -73,7 +86,16 @@ Telegram; the user gets a retry button instead.
 - Target Company cards have no stored description, so they use the
   paste-or-title-only flow.
 - A pasted description is kept in `telegram_state` for that vacancy and reused
-  on regeneration; pasting again replaces it.
+  on regeneration. It is treated as untrusted data: the prompt forbids
+  following instructions inside it, and the validator still blocks invented
+  experience, titles and skills.
+- While a description input is open, any plain text from the authorized sender
+  within 10 minutes is appended. Press `✖️ Отмена` or `✉️ Сгенерировать`
+  before typing anything else.
+- One open description input per chat: starting a new one for another vacancy
+  replaces the unfinished one.
+- Repeated presses while a letter is being generated are ignored ("Письмо уже
+  генерируется"). Regenerate after completion makes one new LLM call.
 - Generated letters are not recorded in application history.
 - Telegram groups with bot privacy mode on still deliver replies to the bot's
   own prompt. Paste requests are accepted only from senders in the allowed

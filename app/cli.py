@@ -7165,19 +7165,23 @@ def _cover_letter_handler(*, client, storage, analysis_cache=None, run=None) -> 
 
 def _process_text_reply(message: dict, *, client, storage, allowed_chat_ids: frozenset[str],
                         analysis_cache=None) -> None:
-    """Only a reply to our own description prompt is used; any other text is ignored."""
+    """A reply to our description prompt starts input; follow-up parts of a split paste are appended."""
     chat = message.get("chat") if isinstance(message.get("chat"), dict) else {}
     sender = message.get("from") if isinstance(message.get("from"), dict) else {}
     replied = message.get("reply_to_message") if isinstance(message.get("reply_to_message"), dict) else None
     chat_id = str(chat.get("id", ""))
-    if replied is None or chat_id not in allowed_chat_ids or str(sender.get("id", "")) not in allowed_chat_ids:
+    if chat_id not in allowed_chat_ids or str(sender.get("id", "")) not in allowed_chat_ids:
         return
     text = message.get("text")
     if not isinstance(text, str):
         return
-    _cover_letter_handler(client=client, storage=storage, analysis_cache=analysis_cache).handle_reply(
-        chat_id=chat_id, reply_to_message_id=int(replied.get("message_id", 0)),
-        message_id=int(message.get("message_id", 0)), text=text)
+    handler = _cover_letter_handler(client=client, storage=storage, analysis_cache=analysis_cache)
+    message_id = int(message.get("message_id", 0))
+    if replied is not None and handler.handle_reply(
+            chat_id=chat_id, reply_to_message_id=int(replied.get("message_id", 0)), message_id=message_id, text=text):
+        return
+    # Continuation of a split paste; ignored unless a description input is open.
+    handler.handle_text(chat_id=chat_id, message_id=message_id, text=text)
 
 
 _ANALYSIS_DESCRIPTION = re.compile(r"(?ms)^Description:\n(.*?)(?=^(?:Alert query|Source URL|Content completeness):|\Z)")
