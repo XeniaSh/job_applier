@@ -142,8 +142,9 @@ states job-seeker API access ended December 15, 2025. This **supersedes all olde
 HH registration/access-pending and RU/KZ/UZ pilot instructions in this plan**.
 No registration action or alternative access investigation is pending. HH remains
 outside regular discovery. See [current HH access status](docs/hh-access-status.md).
-Five HH email alerts are already configured; HH email discovery remains a future
-task and is not part of regular discovery yet.
+Five HH saved-search email alerts are configured. HH email discovery is now
+implemented and installed (2026-12-01), see the P1 HH saved-search email
+discovery section above; it runs only when `HH_EMAIL_ENABLED=true`.
 
 Follow-up backlog only, from supplied production observations: Uzum 1958 worldwide
 remote still shows unverified restriction warnings; career-growth text appears as
