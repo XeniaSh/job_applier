@@ -451,6 +451,7 @@ def _build_hh_email_client(settings: Settings) -> EmailIMAPClient:
 
 
 def _build_hh_email_collector(*, settings: Settings, pending_store, checkpoint_storage=None) -> HHEmailCollector:
+    # Independent of LINKEDIN_EMAIL_MARK_AS_READ. Preview never marks (it never persists).
     return HHEmailCollector(
         _build_hh_email_client(settings),
         checkpoint_storage if checkpoint_storage is not None else ImapCheckpointStorage(),
@@ -458,6 +459,7 @@ def _build_hh_email_collector(*, settings: Settings, pending_store, checkpoint_s
         bootstrap_lookback_days=settings.hh_email_bootstrap_lookback_days,
         bootstrap_message_limit=settings.hh_email_bootstrap_message_limit,
         batch_size=settings.hh_email_batch_size,
+        mark_as_read=bool(getattr(settings, "hh_email_mark_as_read", False)),
     )
 
 
@@ -4844,7 +4846,8 @@ def _log_hh_cycle(pipeline: PipelineResult, collector: HHEmailCollector,
     _run_log(
         f"HH email: mode={report.mode or 'n/a'} messages={report.messages_matched} rejected={report.rejected} "
         f"parse_errors={report.parse_errors} extracted={report.extracted} duplicates={report.duplicates} "
-        f"new_pending={report.newly_pending} prefiltered={counts['prefiltered']} "
+        f"new_pending={report.newly_pending} marked_read={report.marked_read} "
+        f"mark_read_failed={report.mark_read_failed} prefiltered={counts['prefiltered']} "
         f"check_manually={counts['check_manually']} retain={counts['retain']} skip={counts['skip']} "
         f"sent={counts['sent']} already_delivered={counts['already_delivered']} errors={counts['errors']} "
         f"deferred={counts['deferred']} backlog={backlog}",

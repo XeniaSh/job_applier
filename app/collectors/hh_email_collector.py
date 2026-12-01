@@ -45,6 +45,8 @@ class HHEmailCollectReport:
     cross_site_merged: int = 0
     unique: int = 0
     newly_pending: int = 0
+    marked_read: int = 0
+    mark_read_failed: int = 0
     classification_counts: dict[str, int] = field(default_factory=dict)
     vacancies: list[NormalizedVacancy] = field(default_factory=list)
 
@@ -113,6 +115,7 @@ class HHEmailCollector:
         bootstrap_lookback_days: int = 2,
         bootstrap_message_limit: int = 50,
         batch_size: int = 100,
+        mark_as_read: bool = False,
     ) -> None:
         self._email_client = email_client
         self._checkpoints = checkpoint_storage
@@ -120,6 +123,7 @@ class HHEmailCollector:
         self._bootstrap_lookback_days = max(1, int(bootstrap_lookback_days))
         self._bootstrap_message_limit = max(1, int(bootstrap_message_limit))
         self._batch_size = max(1, int(batch_size))
+        self._mark_as_read = bool(mark_as_read)
         self.last_report = HHEmailCollectReport()
 
     def collect(self) -> list[NormalizedVacancy]:
@@ -154,6 +158,7 @@ class HHEmailCollector:
 
         cards: dict[str, HHEmailVacancy] = {}
         searches: dict[str, list[dict]] = {}
+        processed_uids: list[str] = []  # fully parsed saved-search alerts only
         for raw in sync.messages:
             try:
                 parsed = parse_hh_email(raw)
@@ -161,6 +166,8 @@ class HHEmailCollector:
                 report.parse_errors += 1
                 logger.error("HH email parse failed: %s", type(exc).__name__)
                 continue
+            if parsed.vacancies and not parsed.skipped_blocks:
+                processed_uids.append(str(raw.uid))
             for vacancy in parsed.vacancies:
                 report.extracted += 1
                 key = hh_external_id(vacancy.site, vacancy.vacancy_id)
@@ -190,7 +197,18 @@ class HHEmailCollector:
                 self._checkpoints.save(source=self.SOURCE, account_key=self._account_key(), folder=folder,
                                        last_uid=int(sync.checkpoint_after), uidvalidity=sync.uidvalidity)
                 report.checkpoint_advanced = True
+            if self._mark_as_read and processed_uids:
+                self._mark_processed(processed_uids, sync.uidvalidity, report)
         return report
+
+    def _mark_processed(self, uids: list[str], uidvalidity: str | None, report: HHEmailCollectReport) -> None:
+        """Best effort, after the backlog write: a flag failure loses nothing and re-sends nothing."""
+        try:
+            report.marked_read = int(self._email_client.mark_messages_seen(uids, expected_uidvalidity=uidvalidity))
+        except Exception as exc:  # noqa: BLE001 - vacancies are already durable; mail just stays unread
+            report.mark_read_failed = len(uids)
+            logger.warning("HH mark-as-read failed for %d message(s): %s; vacancies are safely queued, "
+                           "messages stay unread", len(uids), type(exc).__name__)
 
     def _account_key(self) -> str:
         digest = hashlib.sha256(self._email_client.username.strip().lower().encode("utf-8")).hexdigest()

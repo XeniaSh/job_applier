@@ -92,6 +92,8 @@ class Settings(PrepareFeatureSettings):
     hh_email_bootstrap_lookback_days: int = Field(default=2, ge=1, le=7)
     hh_email_bootstrap_message_limit: int = Field(default=50, ge=1, le=200)
     hh_email_batch_size: int = Field(default=100, ge=1, le=500)
+    # Marks only fully processed saved-search alerts read, after the backlog write.
+    hh_email_mark_as_read: bool = False
     telegram: TelegramSettings = Field(default_factory=TelegramSettings)
     resumes_dir: Path = Path("resumes")
     resume_profiles_path: Path = Path(__file__).resolve().parent.parent / "resume_profiles.yaml"

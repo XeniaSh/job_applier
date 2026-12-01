@@ -240,11 +240,22 @@ class _ReplayClient:
     folder = "HH Jobs"
     username = "person@example.com"
 
-    def __init__(self, messages, checkpoint_after=None, uidvalidity="77"):
+    def __init__(self, messages, checkpoint_after=None, uidvalidity="77", mark_error=None, on_mark=None):
         self.messages = messages
         self.checkpoint_after = checkpoint_after
         self.uidvalidity = uidvalidity
         self.requests: list[dict] = []
+        self.marked: list[tuple[list[str], str | None]] = []
+        self.mark_error = mark_error
+        self.on_mark = on_mark
+
+    def mark_messages_seen(self, uids, *, expected_uidvalidity):
+        if self.on_mark is not None:
+            self.on_mark()
+        if self.mark_error is not None:
+            raise self.mark_error
+        self.marked.append((list(uids), expected_uidvalidity))
+        return len(uids)
 
     def fetch_linkedin_messages_sync(self, **kwargs):
         from app.collectors.email_imap_client import ImapSyncResult
@@ -580,3 +591,135 @@ def test_hh_exception_does_not_lower_strong_threshold_for_other_sources(tmp_path
     assert item.delivery_selection.disposition == "ROUTINE" and not item.telegram_eligible
     assert not item.manual_review
     assert cli._final_delivery_decision(item, None)[0] == "BELOW_MIN_MATCH"  # noqa: SLF001
+
+
+# ------------------------------------------------------- HH mark-as-read
+
+
+def _alerts():
+    return [_raw(name, uid=str(uid)) for uid, name in enumerate(FIXTURE_FILES, start=11)]
+
+
+def _marking_collector(tmp_path, client, mark_as_read=True):
+    db = tmp_path / "jobs.db"
+    return HHEmailCollector(client, ImapCheckpointStorage(db_path=db), PendingVacancyStorage(db_path=db),
+                            mark_as_read=mark_as_read)
+
+
+def test_mark_as_read_defaults_to_false(tmp_path):
+    client = _ReplayClient(_alerts(), checkpoint_after=15)
+    _collector(tmp_path, client).collect()
+    assert client.marked == []
+    from app.config import Settings
+    assert Settings.model_fields["hh_email_mark_as_read"].default is False
+
+
+def test_enabled_marks_processed_alerts_only_after_backlog_and_checkpoint(tmp_path):
+    db = tmp_path / "jobs.db"
+    state = {}
+
+    def on_mark():
+        state["pending"] = PendingVacancyStorage(db_path=db).counts(SOURCE).total
+        state["checkpoint"] = _checkpoint(tmp_path).last_uid
+
+    client = _ReplayClient(_alerts(), checkpoint_after=15, on_mark=on_mark)
+    collector = _marking_collector(tmp_path, client)
+    collector.collect()
+    assert client.marked == [(["11", "12", "13", "14", "15"], "77")]
+    assert state == {"pending": 29, "checkpoint": 15}
+    assert collector.last_report.marked_read == 5
+
+
+def test_duplicate_only_notification_is_marked(tmp_path):
+    _marking_collector(tmp_path, _ReplayClient(_alerts(), checkpoint_after=15)).collect()
+    client = _ReplayClient([_raw("moscow", uid="16")], checkpoint_after=16)
+    collector = _marking_collector(tmp_path, client)
+    collector.collect()
+    assert collector.last_report.newly_pending == 0 and client.marked == [(["16"], "77")]
+
+
+def test_parse_failure_is_not_marked_and_persistence_failure_marks_nothing(tmp_path):
+    broken = _synthetic(unsubscribe="<null/applicant/autosearch-unsubscribe.xml?vss=1>", body="<p>no vacancies</p>")
+    client = _ReplayClient([_raw("cis", uid="21"), broken], checkpoint_after=22)
+    _marking_collector(tmp_path, client).collect()
+    assert client.marked == [(["21"], "77")]  # the email without parsed vacancies stays unread
+
+    client = _ReplayClient([_raw("ai", uid="31")], checkpoint_after=31)
+    (tmp_path / "second").mkdir()
+    collector = _marking_collector(tmp_path / "second", client)
+
+    def fail(_vacancies):
+        raise RuntimeError("disk full")
+
+    collector._pending.enqueue_many = fail  # noqa: SLF001
+    with pytest.raises(RuntimeError):
+        collector.collect()
+    assert client.marked == []
+
+
+def test_flag_failure_keeps_vacancies_and_does_not_duplicate(tmp_path, caplog):
+    from app.collectors.email_imap_client import EmailConnectionError
+    client = _ReplayClient(_alerts(), checkpoint_after=15, mark_error=EmailConnectionError("IMAP connection failed."))
+    collector = _marking_collector(tmp_path, client)
+    with caplog.at_level("WARNING"):
+        due = collector.collect()
+    assert len(due) == 29 and _checkpoint(tmp_path).last_uid == 15
+    assert collector.last_report.mark_read_failed == 5 and "HH mark-as-read failed" in caplog.text
+    again = _marking_collector(tmp_path, _ReplayClient([], checkpoint_after=15))
+    assert len(again.collect()) == 29 and again.last_report.newly_pending == 0
+
+
+def test_preview_never_marks_even_when_enabled(tmp_path):
+    client = _ReplayClient(_alerts(), checkpoint_after=15)
+    collector = HHEmailCollector(client, ReadOnlyImapCheckpointStorage(db_path=tmp_path / "none.db"), None,
+                                 mark_as_read=True)
+    assert collector.preview().unique == 29 and client.marked == []
+
+
+class _MarkAdapter(_Adapter):
+    def close(self):
+        self.calls.append(("close",))
+        return ("OK", [])
+
+    def logout(self):
+        self.calls.append(("logout",))
+        return ("BYE", [])
+
+
+def test_real_client_flags_only_the_saved_search_alert_and_never_moves_or_expunges(tmp_path):
+    adapter = _MarkAdapter({7: (FIXTURES / FIXTURE_FILES["ai"]).read_bytes(), 8: bytes(_synthetic().email_message)})
+    db = tmp_path / "jobs.db"
+    collector = HHEmailCollector(_client(adapter), ImapCheckpointStorage(db_path=db),
+                                 PendingVacancyStorage(db_path=db), mark_as_read=True)
+    collector.collect()
+    stores = [c for c in adapter.calls if c[0] == "store"]
+    assert stores == [("store", "7", "+FLAGS", "(\\Seen)")]  # confirmation code (UID 8) untouched
+    after_store = adapter.calls[adapter.calls.index(stores[0]):]
+    assert ("close",) not in after_store  # CLOSE on a read-write mailbox could expunge
+    assert not [c for c in adapter.calls if c[0] in {"copy", "move", "expunge"}]
+    assert adapter.fetch_specs() == [FETCH_PEEK, FETCH_PEEK]  # collection itself stays read-only
+
+
+def test_uidvalidity_change_before_flagging_refuses(tmp_path):
+    from app.collectors.email_imap_client import EmailMessageError
+    adapter = _MarkAdapter({7: b""}, uidvalidity="78")
+    with pytest.raises(EmailMessageError):
+        _client(adapter).mark_messages_seen(["7"], expected_uidvalidity="77")
+    assert not [c for c in adapter.calls if c[0] == "store"]
+
+
+def test_hh_and_linkedin_mark_as_read_are_independent(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "ImapCheckpointStorage", lambda *a, **k: ImapCheckpointStorage(db_path=tmp_path / "j.db"))
+    base = dict(hh_email_folder="HH Jobs", hh_email_bootstrap_lookback_days=2, hh_email_bootstrap_message_limit=50,
+                hh_email_batch_size=100, linkedin_email_imap_host="imap.example.com", linkedin_email_imap_port=993,
+                linkedin_email_username="person@example.com", linkedin_email_password="x",
+                linkedin_email_imap_timeout_seconds=30.0, linkedin_email_collection_timeout_seconds=75.0)
+    hh_off = cli._build_hh_email_collector(  # noqa: SLF001
+        settings=SimpleNamespace(**base, linkedin_email_mark_as_read=True, hh_email_mark_as_read=False),
+        pending_store=None)
+    hh_on = cli._build_hh_email_collector(  # noqa: SLF001
+        settings=SimpleNamespace(**base, linkedin_email_mark_as_read=False, hh_email_mark_as_read=True),
+        pending_store=None)
+    assert hh_off._mark_as_read is False and hh_on._mark_as_read is True  # noqa: SLF001
+    for collector in (hh_off, hh_on):  # the read path never marks, whatever either setting says
+        assert collector._email_client._marks_read() is False  # noqa: SLF001

@@ -437,6 +437,54 @@ class EmailIMAPClient:
         finally:
             self._cleanup_client(client, abort=network_broken)
 
+    def mark_messages_seen(self, uids: list[str], *, expected_uidvalidity: str | None) -> int:
+        """Explicitly add \\Seen to the given UIDs (only flags; never copy, move or delete).
+
+        Refuses when the mailbox UIDVALIDITY differs from the one the UIDs were
+        read under. Returns the number of UIDs flagged.
+        """
+        clean = [str(int(uid)) for uid in uids if str(uid).isdigit()]
+        if not clean:
+            return 0
+        args = {"uids": clean, "expected_uidvalidity": expected_uidvalidity}
+        if self._provided_adapter is not None:
+            return self._mark_seen_direct(**args)
+        from app.collectors import imap_helper
+
+        return imap_helper.run_supervised(
+            operation="mark_seen",
+            config=self._helper_config(),
+            args=args,
+            timeout_seconds=self._collection_timeout,
+        )
+
+    def _mark_seen_direct(self, *, uids: list[str], expected_uidvalidity: str | None) -> int:
+        client = self._open_authenticated_client()
+        network_broken = False
+        try:
+            status, _ = client.select(f'"{self._folder}"')
+            if status != "OK":
+                raise EmailConnectionError("Cannot select mailbox.")
+            uidvalidity = self._read_uidvalidity(client)
+            if expected_uidvalidity is None or uidvalidity != str(expected_uidvalidity):
+                raise EmailMessageError("UIDVALIDITY changed; refusing to flag messages")
+            status, _ = client.uid("store", ",".join(uids), "+FLAGS", "(\\Seen)")
+            if status != "OK":
+                raise EmailMessageError("IMAP STORE \\Seen failed")
+            return len(uids)
+        except (OSError, imaplib.IMAP4.error) as exc:
+            network_broken = True
+            raise _normalize_connection_error(exc) from None
+        finally:
+            # LOGOUT only: CLOSE on a read-write mailbox would expunge \\Deleted mail.
+            if network_broken:
+                self._cleanup_client(client, abort=True)
+            else:
+                try:
+                    client.logout()
+                except (imaplib.IMAP4.error, OSError):
+                    pass
+
     def list_mailboxes(self) -> list[str]:
         if self._provided_adapter is not None:
             return self._list_mailboxes_direct()

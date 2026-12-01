@@ -91,6 +91,28 @@ mail as read even with `LINKEDIN_EMAIL_MARK_AS_READ=false`.
 After installation, LinkedIn alert emails stay unread unless
 `LINKEDIN_EMAIL_MARK_AS_READ=true`.
 
+## HH mark-as-read (optional)
+
+With `HH_EMAIL_MARK_AS_READ=true`, a regular `run` cycle marks HH saved-search
+alerts as read. Collection itself stays read-only (EXAMINE + BODY.PEEK); marking
+is a separate, explicit `UID STORE +FLAGS (\Seen)` step.
+
+- **When it happens:** only after the cycle's vacancies are durably in the
+  backlog and the HH checkpoint is saved. If parsing or the backlog write
+  fails, nothing is marked.
+- **Which messages:** only alerts whose every vacancy block parsed. That
+  includes alerts whose vacancies were all already known. Confirmation codes,
+  employer replies and other mail are never fetched as alerts, so they are
+  never marked.
+- **Safety:** the flag step re-checks UIDVALIDITY and refuses on a change. It
+  ends with LOGOUT (no CLOSE, so nothing can be expunged) and never copies,
+  moves or deletes mail.
+- **Flag failures:** logged (`HH mark-as-read failed …`) and counted
+  (`mark_read_failed` in the `HH email:` line). Vacancies stay queued and the
+  checkpoint has already moved, so nothing is lost or re-delivered; the email
+  simply stays unread.
+- **Preview** never marks, whatever this setting says.
+
 ## Configuration
 
 | Setting | Default | Meaning |
@@ -100,6 +122,7 @@ After installation, LinkedIn alert emails stay unread unless
 | `HH_EMAIL_BOOTSTRAP_LOOKBACK_DAYS` | `2` (1–7) | First-run / new-UIDVALIDITY window |
 | `HH_EMAIL_BOOTSTRAP_MESSAGE_LIMIT` | `50` (1–200) | Newest messages read in that window |
 | `HH_EMAIL_BATCH_SIZE` | `100` (1–500) | Messages per cycle |
+| `HH_EMAIL_MARK_AS_READ` | `false` | Mark fully processed saved-search alerts read (independent of `LINKEDIN_EMAIL_MARK_AS_READ`) |
 
 IMAP host, account and timeouts are the existing `LINKEDIN_EMAIL_*` values. No
 schema migration is needed: `pending_vacancies`, `imap_checkpoints`,

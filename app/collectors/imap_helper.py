@@ -275,6 +275,10 @@ def run_supervised(
         data = response["result"]
         if operation == "sync":
             result: Any = decode_sync_result(data)
+        elif operation == "mark_seen":
+            if not isinstance(data, int) or isinstance(data, bool):
+                raise ValueError("bad mark_seen")
+            result = data
         elif operation == "list":
             if not isinstance(data, list) or not all(isinstance(item, str) for item in data):
                 raise ValueError("bad list")
@@ -328,6 +332,10 @@ def _handle_request(request: dict[str, Any]) -> Any:
         return encode_sync_result(client._fetch_sync_direct(**args))
     if request["operation"] == "list":
         return client._list_mailboxes_direct()
+    if request["operation"] == "mark_seen":
+        args = request["args"]
+        return client._mark_seen_direct(uids=[str(u) for u in args["uids"]],
+                                        expected_uidvalidity=args.get("expected_uidvalidity"))
     raise ValueError("unknown operation")
 
 
