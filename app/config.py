@@ -44,6 +44,10 @@ class PrepareFeatureSettings(BaseSettings):
     """Read Prepare rollout flags without requiring unrelated LLM credentials."""
 
     smartrecruiters_prepare_enabled: bool = False
+    # Global ATS Prepare (browser autofill) switch for every provider. When
+    # false, no Prepare button is offered and Prepare callbacks are rejected
+    # before any browser is launched. Provider switches still apply when true.
+    application_prepare_enabled: bool = True
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -58,6 +62,14 @@ def smartrecruiters_prepare_enabled() -> bool:
     """Check current configuration at each routing boundary; fail closed."""
     try:
         return PrepareFeatureSettings().smartrecruiters_prepare_enabled
+    except (ValidationError, OSError):
+        return False
+
+
+def application_prepare_enabled() -> bool:
+    """Check the global ATS Prepare switch at each routing boundary; fail closed."""
+    try:
+        return PrepareFeatureSettings().application_prepare_enabled
     except (ValidationError, OSError):
         return False
 
@@ -112,6 +124,9 @@ class Settings(PrepareFeatureSettings):
     habr_discovery_config_path: Path = Path("config/habr_discovery.yaml")
     uzum_discovery_enabled: bool = False
     datacom_discovery_enabled: bool = False
+    # Target Companies discovery cycles only. Delivered Target Companies cards,
+    # their chat authorization and caches are unaffected when false.
+    target_companies_enabled: bool = True
     uzum_discovery_config_path: Path = Path("config/uzum_discovery.yaml")
 
     @field_validator(

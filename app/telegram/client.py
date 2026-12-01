@@ -6,7 +6,7 @@ import httpx
 import threading
 from pathlib import Path
 from app.application.autofill.smartrecruiters_url import supports_prepare_source, supports_prepare_vacancy
-from app.config import smartrecruiters_prepare_enabled
+from app.config import application_prepare_enabled, smartrecruiters_prepare_enabled
 
 from app.telegram.formatter import (
     format_application_ready_card_html,
@@ -561,12 +561,14 @@ def source_supports_prepare(source: str) -> bool:
 def source_supports_application_prepare(source: str) -> bool:
     """Return whether explicit Target Company application prepare is offered."""
     canonical = _canonical_source(source)
-    return (
+    supported = (
         canonical.startswith(_TARGET_COMPANY_GREENHOUSE_SOURCE_PREFIX)
         or canonical.startswith(_TARGET_COMPANY_LEVER_SOURCE_PREFIX)
         or canonical.startswith(_TARGET_COMPANY_ASHBY_SOURCE_PREFIX)
         or (supports_prepare_source(canonical) and smartrecruiters_prepare_enabled())
     )
+    # The global switch overrides every provider switch; read only for ATS sources.
+    return supported and application_prepare_enabled()
 
 
 def _canonical_source(source: str) -> str:

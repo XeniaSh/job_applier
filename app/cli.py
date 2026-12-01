@@ -140,7 +140,7 @@ from app.application.preparation_service import (
 )
 from app.application.resume_cache_service import KNOWN_RESUME_NAMES, ResumeCacheService
 from app.cover_letter_documents import resolve_cover_letter_artifact_paths
-from app.config import Settings
+from app.config import Settings, application_prepare_enabled
 from app.formatter import format_evaluation_ru
 from app.llm_client import CoverLetterValidationError, LLMClient, LLMRequestError, LLMResponseError
 from app.models import Decision, VacancyEvaluation
@@ -1787,6 +1787,10 @@ def _run_target_companies_cycle(
     datacom_watcher: DatacomTargetWatcher | None = None,
     telegram_client: TelegramClient | None = None,
 ) -> _TargetCompaniesCycleResult:
+    if not getattr(settings, "target_companies_enabled", True):
+        # Checked before config, cache or job-board access. The chat ID stays
+        # authorized so delivered Target Companies cards keep their actions.
+        return _TargetCompaniesCycleResult(enabled=False, skip_reason="disabled")
     chat_id = _target_companies_run_chat_id(settings)
     if not chat_id:
         return _TargetCompaniesCycleResult(enabled=False, skip_reason="missing_chat_id")
@@ -3194,6 +3198,7 @@ def run_pipeline(
         pending_store=pending_store,
     )
     collectors: list[Collector] = runtime_collectors
+    _log_feature_switches(settings)
     telegram_client = _telegram_client_for(settings, TelegramDestination.LINKEDIN)
     _recover_and_requeue_abandoned_preparations(
         settings=settings,
@@ -5805,6 +5810,23 @@ def _notify_review_ready(
             )
 
 
+APPLICATION_PREPARE_DISABLED_TEXT = "Application preparation is disabled in this deployment."
+
+
+def _log_feature_switches(settings: Settings) -> None:
+    if not getattr(settings, "target_companies_enabled", True):
+        _run_log(
+            "Target companies: discovery disabled (TARGET_COMPANIES_ENABLED=false); "
+            "existing Target Companies cards remain actionable",
+            component="main",
+        )
+    if not application_prepare_enabled():
+        _run_log(
+            "Application prepare: disabled (APPLICATION_PREPARE_ENABLED=false); no browser autofill",
+            component="main",
+        )
+
+
 def _dispatch_target_company_application_prepare(
     *,
     source: str,
@@ -5820,6 +5842,11 @@ def _dispatch_target_company_application_prepare(
     vacancy_url: str | None = None,
     tracking_request_id: str | None = None,
 ) -> None:
+    if not application_prepare_enabled():
+        # Enforced here, not only when rendering buttons: Prepare buttons on
+        # cards delivered before the switch was turned off must not open a browser.
+        answer_once(APPLICATION_PREPARE_DISABLED_TEXT)
+        return
     if not source_supports_application_prepare(source):
         answer_once("Preparation is not available for this vacancy.")
         return

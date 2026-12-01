@@ -1,5 +1,17 @@
 # JobApplier — Implementation Plan
 
+## P0 — VPS deployment readiness (2026-12-02)
+
+Accepted approach: browser-free deployment on the existing Cherry Servers VPS
+(Ubuntu 22.04, uv, Python 3.13, systemd with memory/CPU limits, SQLite, no new
+inbound ports, no extra spending). Stage 0 implemented locally: independent
+`TARGET_COMPANIES_ENABLED` and `APPLICATION_PREPARE_ENABLED` switches (both
+default true). With discovery off, the Target Companies chat stays authorized
+and the delivered cards keep their non-browser actions. Prepare is
+rejected in the request handler without launching a browser. `.env.*`
+backups are git-ignored. VPS preparation, cutover and live acceptance are
+pending approval. See [deployment plan](docs/vps-deployment.md).
+
 ## P1 — Standalone cover letter generation (2026-12-02)
 
 Implemented locally: `✉️ Cover letter` on every delivered card (LinkedIn, HH,

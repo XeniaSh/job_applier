@@ -4,6 +4,8 @@ __pycache__/
 .pytest_cache/
 .python-version
 .env
+.env.*
+!.env.example
 *.pyc
 data/
 data/debug/
