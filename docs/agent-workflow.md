@@ -47,21 +47,27 @@ ordinary `git push` never requires stopping it.
 - Push production `main` after each successfully installed and approved task.
   Do not let accepted but unpushed commits accumulate. Intermediate
   `agent-work` commits are not pushed.
+- `origin` is `XeniaSh/job_applier`, an **intentionally public portfolio
+  repository** that the user shares with recruiters. It must stay public at
+  its current URL; never change its visibility. Every pushed commit is public.
 - Before every push:
   1. The production working tree is clean, on branch `main`.
-  2. `origin` is the intended private repository. Check with
-     `git remote get-url origin` and, where available,
-     `gh repo view --json visibility`. Never print credentials or tokens.
+  2. `origin` is the intended repository (`git remote get-url origin`).
+     Never print credentials or tokens.
   3. Run `git fetch origin`. `origin/main` must be an ancestor of `main`
      (`git merge-base --is-ancestor origin/main main`), so the push is a
      normal fast-forward.
-  4. Inspect the unpushed history (`git log origin/main..main`, plus file
-     names and diffs) for credentials, private configuration, resumes,
-     databases, raw emails, personal identifiers and tracking tokens. Check
-     email-derived test fixtures in particular. Never print matched sensitive
-     values.
+  4. Check every outgoing commit (`git log origin/main..main`, plus file names
+     and diffs) for genuinely sensitive information: credentials, tokens,
+     contact details, private configuration (`.env`, local profile and resume
+     registries), actual resumes, databases, and raw personal correspondence.
+     Never print matched sensitive values.
+- Prefer synthetic fixtures and examples in new development. Sanitized public
+  vacancy examples, generic search queries and technical diagnostics (for
+  example IMAP UIDs or replay counts) are acceptable in this repository and are
+  not publication blockers by themselves.
 - Stop and report instead of pushing on remote divergence, unexpected
-  commits or files, or any security concern.
+  commits or files, or genuinely sensitive content.
 - Never force-push, rewrite published history, or push `agent-work` without
   explicit user authorization.
 
