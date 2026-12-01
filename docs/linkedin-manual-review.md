@@ -143,14 +143,19 @@ older code; cards already sent remain ordinary delivered identities.
 ## Limitations
 
 - Employer domain exclusions for LinkedIn cards rely on the explicit employer
-  list, because cards carry no self-description. Employers in excluded domains
-  that are not listed (for example RubyPlay, an iGaming studio, in the current
-  queue) are not recognised until added to `config/discovery_policy.yaml`.
+  list, because cards carry no self-description. Unlisted employers in excluded
+  domains are not recognised until added to `config/discovery_policy.yaml`
+  (Patrianna and RubyPlay are listed as gambling).
 - Future enrichment, not implemented: TaskVerse and similar posters may publish
   vacancies for several underlying employers. Aggregator detection and resolving
   the real employer are not done, so domain checks and ranking see the poster.
 
 - NZ/CIS POTENTIAL cards still follow the global STRONG threshold (unchanged).
+- Prerequisite before any future lowering of the STRONG threshold: the ordinary
+  NZ/CIS route does not apply the seniority (Lead/Head) or core-stack exclusions
+  used by manual review. Jobgether "Head of Trading Desk Platform (C++)" is
+  undeliverable today only because its POTENTIAL is below STRONG. Add ordinary-
+  route seniority/technical filtering first.
 - Rows without a stored description hash (before Nov 27) cannot be reconsidered.
 - Ranking uses title, location and stored decision only; the real description
   may still reveal a mismatch. That is why cards are CHECK_MANUALLY.

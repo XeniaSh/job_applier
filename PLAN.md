@@ -14,8 +14,10 @@ kept. Final delivery decisions are logged per item. Replay: 30 eligible
 (18 of the 31 recovered), 5 per day. Acceptance correction: Patrianna listed as
 gambling in the existing domain policy; advertised remote no longer labelled
 country-only. Future enrichment (not implemented): aggregator posters such as
-TaskVerse hide the underlying employer. Installation and live card review are
-user-run. See [policy, replay and configuration](docs/linkedin-manual-review.md).
+TaskVerse hide the underlying employer. RubyPlay listed as gambling. Prerequisite
+for any future lowering of the STRONG threshold: add seniority/technical filtering
+to the ordinary NZ/CIS route (Jobgether C++ Head role is blocked only by STRONG).
+Installation and live card review are user-run. See [policy, replay and configuration](docs/linkedin-manual-review.md).
 
 ## P0 — LinkedIn discovery data loss (2026-12-01)
 

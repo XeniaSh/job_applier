@@ -12,6 +12,7 @@ employer_domains:
   Binance: [crypto_exchange]
   Coinbase: [crypto_exchange]
   Patrianna: [gambling]  # social casino / iGaming; LinkedIn cards carry no self-description
+  RubyPlay: [gambling]  # iGaming slot-game developer
 source_domains:
   target_company:lever:binance: [crypto_exchange]
   target_company:greenhouse:coinbase: [crypto_exchange]

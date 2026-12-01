@@ -339,6 +339,8 @@ def test_patrianna_is_excluded_by_the_existing_domain_policy(tmp_path, monkeypat
 
     assert excluded_domain_reason(company="Patrianna", source=SOURCE, text="", policy=load_domain_policy()) \
         == "excluded employer/project domain: gambling"
+    assert excluded_domain_reason(company="RubyPlay", source=SOURCE, text="", policy=load_domain_policy()) \
+        == "excluded employer/project domain: gambling"
     env = _Env(tmp_path, monkeypatch)
     env.seed(_vacancy("patrianna", "Senior Java Engineer", "Poland (Remote)", company="Patrianna"), _evaluation())
     env.seed(_vacancy("deca", "Senior Backend Developer – Java / Kotlin", "Oslo (Remote)", company="Deca People AS"),
