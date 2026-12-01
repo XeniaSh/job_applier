@@ -13,6 +13,10 @@ employer_domains:
   Coinbase: [crypto_exchange]
   Patrianna: [gambling]  # social casino / iGaming; LinkedIn cards carry no self-description
   RubyPlay: [gambling]  # iGaming slot-game developer
+  WHITEBIRD: [crypto_exchange]  # whitebird.io crypto exchange/trading platform; exact aliases below
+  White Bird: [crypto_exchange]
+  Уайт Бёрд: [crypto_exchange]  # HH display name
+  Уайт Берд: [crypto_exchange]
 source_domains:
   target_company:lever:binance: [crypto_exchange]
   target_company:greenhouse:coinbase: [crypto_exchange]

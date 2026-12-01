@@ -13,8 +13,9 @@ QA/mobile/sales/analysis/junior/management/incompatible-stack titles SKIP.
 HH is a source-level priority lane; no remote, location or eligibility is
 inferred, and the LinkedIn quota is untouched. Shared fix: disabled
 mark-as-read now really leaves mail unread. Replay of the five observed alerts:
-29 unique, 13 CHECK_MANUALLY, 1 RETAIN, 15 SKIP. Installation, label setup and
-live verification are user-run. See [design, preview and bootstrap](docs/hh-email-discovery.md).
+29 unique, 11 CHECK_MANUALLY, 2 RETAIN, 16 SKIP after acceptance corrections
+(WHITEBIRD crypto exchange excluded; Java desktop RETAIN). Label setup and live
+verification are user-run. See [design, preview and bootstrap](docs/hh-email-discovery.md).
 
 ## P0 — Useful LinkedIn delivery for incomplete cards (2026-12-01)
 

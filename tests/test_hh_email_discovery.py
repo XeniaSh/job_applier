@@ -376,7 +376,8 @@ def test_russian_seniority(title, label):
 @pytest.mark.parametrize("title, outcome, category", [
     ("Senior Java Developer", "CANDIDATE", "jvm_backend"),
     ("Senior Full-stack Developer (Java / Kotlin + React)", "CANDIDATE", "jvm_fullstack"),
-    ("Ведущий инженер-программист (Java desкtop)", "CANDIDATE", "jvm_desktop"),
+    ("Ведущий инженер-программист (Java desкtop)", "RETAIN", "jvm_desktop"),
+    ("System Architect (Java)", "CANDIDATE", "jvm_architect"),
     ("AI-инженер (NLP, поисковые системы) / Middle+ / Senior", "CANDIDATE", "ai_engineering"),
     ("Applied AI Engineer", "CANDIDATE", "ai_engineering"),
     ("LLM Engineer", "CANDIDATE", "ai_engineering"),
@@ -528,10 +529,54 @@ def test_disabled_source_is_not_built_and_enabled_source_builds_without_network(
 
 
 def test_replay_of_observed_alerts_matches_accepted_routing():
+    from app.company_watch.domain_policy import excluded_domain_reason, load_domain_policy
+    policy = load_domain_policy()  # repository config/discovery_policy.yaml
     report = HHEmailCollector(_ReplayClient([_raw(n) for n in FIXTURE_FILES]),
                               ReadOnlyImapCheckpointStorage(Path("/nonexistent.db")), None).preview()
-    routed = {v.external_id: route_hh_vacancy(v, constraints=CONSTRAINTS).disposition for v in report.vacancies}
+    routed = {v.external_id: route_hh_vacancy(
+        v, constraints=CONSTRAINTS,
+        domain_reason=excluded_domain_reason(company=v.company or "", source=v.source, policy=policy)).disposition
+        for v in report.vacancies}
     totals = {d: list(routed.values()).count(d) for d in set(routed.values())}
-    assert (report.extracted, report.unique, totals) == (30, 29, {HH_CHECK_MANUALLY: 13, "RETAIN": 1, "SKIP": 15})
+    assert (report.extracted, report.unique, totals) == (30, 29, {HH_CHECK_MANUALLY: 11, "RETAIN": 2, "SKIP": 16})
     assert routed["ru-139997487"] == "RETAIN"  # gamedev backend: generic, not gambling
-    assert routed["ru-138797233"] == HH_CHECK_MANUALLY  # Java desktop: secondary but deliverable
+    assert routed["ru-138797233"] == "RETAIN"  # Пеленг Java desktop: secondary, not delivered
+    assert routed["ru-139991288"] == "SKIP"  # WHITEBIRD / Уайт Бёрд: crypto exchange
+    assert routed["ru-139972923"] == HH_CHECK_MANUALLY  # System Architect (Java)
+
+
+def test_whitebird_aliases_are_exact_and_trading_is_not_a_keyword_ban():
+    from app.company_watch.domain_policy import excluded_domain_reason, load_domain_policy
+    policy = load_domain_policy()
+    for name in ("Уайт Бёрд", "Уайт Берд", "WHITEBIRD", "White Bird", "whitebird"):
+        assert excluded_domain_reason(company=name, source=SOURCE, policy=policy)
+    assert excluded_domain_reason(company="Пеленг", source=SOURCE, policy=policy) is None
+    assert excluded_domain_reason(company="Acme Trading Systems", source=SOURCE, policy=policy) is None
+    assert hh_title_decision("Senior Java Developer (Trading)").outcome == "CANDIDATE"
+
+
+def test_hh_exception_does_not_lower_strong_threshold_for_other_sources(tmp_path, monkeypatch):
+    from app.collectors.vacancy_collector import NormalizedVacancy
+    from app.models import Decision, RecommendedCoverTemplate, RecommendedResume, VacancyEvaluation
+    env = _Env(tmp_path, monkeypatch)
+
+    class Potential:
+        def analyze(self, *_a, **_k):
+            return VacancyEvaluation(decision=Decision.POTENTIAL_MATCH, summary="s",
+                                     recommended_resume=RecommendedResume.JAVA,
+                                     recommended_cover_template=RecommendedCoverTemplate.GENERIC)
+
+    nz = NormalizedVacancy(source="linkedin-email", external_id="li-1", title="Senior Java Developer",
+                           company="Acme", location="Auckland, New Zealand", employment=None, description="",
+                           url="https://www.linkedin.com/jobs/view/1/", published_at=None,
+                           content_completeness="PARTIAL")
+    pipeline = cli._collect_pipeline_items(  # noqa: SLF001
+        collectors=[cli.RuntimeCollector(name="linkedin-email", collect_fn=lambda: [nz])],
+        safe_error_formatter=lambda source, exc: type(exc).__name__)
+    cli._analyze_pipeline_items(analyzer=Potential(), seen_jobs=env.seen, pipeline=pipeline, limit=20,  # noqa: SLF001
+                                skip_seen=True, mark_seen=False, domain_policy=DomainPolicy(),
+                                telegram_min_match="STRONG")
+    (item,) = [i for i in pipeline.items if i.vacancy]
+    assert item.delivery_selection.disposition == "ROUTINE" and not item.telegram_eligible
+    assert not item.manual_review
+    assert cli._final_delivery_decision(item, None)[0] == "BELOW_MIN_MATCH"  # noqa: SLF001

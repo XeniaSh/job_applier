@@ -134,7 +134,8 @@ def hh_title_decision(title: str) -> HHTitleDecision:
         labels = {"java": "Java", "kotlin": "Kotlin", "jvm": "JVM", "spring": "Spring", "spring boot": "Spring Boot"}
         stack = "/".join(dict.fromkeys(labels.get(hit, hit) for hit in jvm))
         if _DESKTOP.search(normalized):
-            return HHTitleDecision("CANDIDATE", "jvm_desktop",
+            # Secondary direction: kept for history, never delivered via the HH lane.
+            return HHTitleDecision("RETAIN", "jvm_desktop",
                                    f"Java desktop engineering title ({stack}); secondary, not a backend role", 3)
         if _FULLSTACK.search(normalized):
             return HHTitleDecision("CANDIDATE", "jvm_fullstack",

@@ -49,9 +49,9 @@ vacancy-page fetching and no browser automation.
      - Java full-stack and Java architect;
      - named AI/LLM engineering roles (AI Engineer, LLM Engineer, Applied AI
        Engineer, AI Developer, AI-инженер). This is the secondary direction.
-     - Java desktop, which is secondary and not a backend role.
    - **RETAIN:** engineering titles without JVM or AI evidence, for example
-     "Backend Developer (gamedev)". Gamedev is not treated as gambling.
+     "Backend Developer (gamedev)", and Java desktop roles (secondary, not
+     delivered through the HH lane). Gamedev is not treated as gambling.
    - "Ведущий"/"Старший" are senior IC levels, not Tech Lead.
    - The saved-search query is context only, never a requirement.
    - A city is not a work-rights restriction, `hh.ru` is not a country, and
@@ -69,6 +69,13 @@ vacancy-page fetching and no browser automation.
 6. **Limits.** HH uses the shared 20-item limit, the per-source minimum slot,
    backoff and retry. It is a source-level priority lane, like Habr. There is
    no HH daily quota, and the LinkedIn manual-review quota is never touched.
+
+## Threshold isolation
+
+The HH POTENTIAL delivery exception applies only to `hh-email` items routed by
+`route_hh_vacancy`. Other sources keep the global `TELEGRAM__JOB_FEED__MIN_MATCH`
+(STRONG): for example, a POTENTIAL NZ LinkedIn card stays `BELOW_MIN_MATCH`
+(covered by a regression test).
 
 ## IMAP read-state fix (shared)
 
@@ -148,21 +155,21 @@ schema migration is needed: `pending_vacancies`, `imap_checkpoints`,
 ## Replay (sanitized fixtures of the five 2026-12-01 alerts)
 
 30 entries, 29 unique (Экомобайл Senior Backend Developer Kotlin appeared in two
-searches). Expected initial Telegram volume: **13 cards**.
+searches). Expected initial Telegram volume: **11 cards** (after the acceptance corrections).
 
 | Decision | Vacancies |
 |---|---|
-| CHECK_MANUALLY: JVM backend (7) | Senior Backend Developer Kotlin (Экомобайл); Senior Java Developer (Научсофт); Middle Java Developer (MBANK); Ведущий программист Senior Java Developer (Trading) (Уайт Бёрд); Java-разработчик (Volna.tech); Middle+/Senior Java developer (X5 Tech); Программист-разработчик Java Spring Boot (Mesh Group) |
+| CHECK_MANUALLY: JVM backend (6) | Senior Backend Developer Kotlin (Экомобайл); Senior Java Developer (Научсофт); Middle Java Developer (MBANK); Java-разработчик (Volna.tech); Middle+/Senior Java developer (X5 Tech); Программист-разработчик Java Spring Boot (Mesh Group) |
 | CHECK_MANUALLY: full-stack/architect (2) | Senior Full-stack Developer (Java / Kotlin + React) (DIS Group); System Architect (Java) (iFuture) |
 | CHECK_MANUALLY: AI (3) | AI-инженер (NLP, поисковые системы) (Квазар); AI Developer / Разработчик ИИ-решений ×2, Moscow and Saint Petersburg (Бридж Групп) |
-| CHECK_MANUALLY: Java desktop, secondary (1) | Ведущий инженер-программист (Java desktop) (Пеленг) |
-| RETAIN (1) | Backend Developer (gamedev) (MadOut Games): no JVM evidence in the title; the query is context only |
+| RETAIN (2) | Backend Developer (gamedev) (MadOut Games): no JVM evidence in the title, the query is context only; Ведущий инженер-программист (Java desktop) (Пеленг): secondary direction, not listed in the domain policy |
+| SKIP: domain (1) | Ведущий программист Senior Java Developer (Trading) (Уайт Бёрд / WHITEBIRD): `crypto_exchange` (exact employer aliases; no "Trading" keyword ban) |
 | SKIP: QA (4) | Senior AQA Engineer (Java) (hh.kz); Тестировщик Fullstack Java; Старший инженер автоматизации тестирования (Java); QA Engineer Full Stack / Тестировщик (Java) |
 | SKIP: non-engineering (4) | Product Owner / Product Manager (AI-агенты); Менеджер по продажам ×2; Middle+ Business/System Analyst (LLM) |
 | SKIP: incompatible stack (6) | Python Backend / AI Engineer; Senior Data Scientist (LLM, TTS); Разработчик 1С; Вайбкодер (Битрикс24, 1С); Middle .Net Developer; PHP Backend Developer |
 | SKIP: mobile (1) | Мобильный разработчик (Kotlin/Swift) |
 
-In all, 15 are SKIP: 4 QA, 4 non-engineering, 6 incompatible stack and 1 mobile.
+In all, 16 are SKIP: 1 domain, 4 QA, 4 non-engineering, 6 incompatible stack and 1 mobile.
 
 ## Limitations and open questions
 
