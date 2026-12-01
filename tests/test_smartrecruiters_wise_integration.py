@@ -535,7 +535,9 @@ def test_first_cycle_counts_labels_and_wise_only_allowlist(world: _World, tmp_pa
         buttons = [button for row in rows for button in row]
         assert [button.get("url") for button in buttons if "url" in button] == [job.url]
         callbacks = [button["callback_data"] for button in buttons if "callback_data" in button]
-        expected = [f"applied:tcs.wise:{job.posting_id}", f"skip:tcs.wise:{job.posting_id}"]
+        expected = [f"applied:tcs.wise:{job.posting_id}", f"skip:tcs.wise:{job.posting_id}",
+                    f"getcv:tcs.wise:{job.posting_id}", f"cvmenu:tcs.wise:{job.posting_id}",
+                    f"cl:tcs.wise:{job.posting_id}"]
         if prepare_enabled:
             expected.insert(0, f"prepapp:tcs.wise:{job.posting_id}")
         assert callbacks == expected
