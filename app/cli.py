@@ -2650,6 +2650,10 @@ def reset_imap_checkpoint(
 def recover_linkedin_email_uids(
     first_uid: int = typer.Option(..., "--first-uid", min=1, help="First IMAP UID of the affected range."),
     last_uid: int = typer.Option(..., "--last-uid", min=1, help="Last IMAP UID of the affected range (inclusive)."),
+    expected_uidvalidity: str = typer.Option(
+        ..., "--expected-uidvalidity",
+        help="UIDVALIDITY recorded when the range was observed; on mismatch nothing is read or queued.",
+    ),
     dry_run: bool = typer.Option(False, "--dry-run", help="Report unseen vacancies without queuing them."),
 ) -> None:
     """Queue still-unseen vacancies from an explicit UID range for the regular run.
@@ -2680,9 +2684,14 @@ def recover_linkedin_email_uids(
             pending_store=pending_store,
         )
         try:
-            report = collector.recover_uid_range(first_uid, last_uid, dry_run=dry_run)
+            report = collector.recover_uid_range(
+                first_uid, last_uid, expected_uidvalidity=expected_uidvalidity, dry_run=dry_run,
+            )
         except (EmailConnectionError, EmailAuthenticationError) as exc:
             typer.secho(f"IMAP recovery failed: {type(exc).__name__}", err=True, fg=typer.colors.RED)
+            raise typer.Exit(code=1) from exc
+        except ValueError as exc:
+            typer.secho(f"Recovery refused: {exc}", err=True, fg=typer.colors.RED)
             raise typer.Exit(code=1) from exc
         prefix = "DRY RUN " if dry_run else ""
         typer.echo(
@@ -3099,6 +3108,7 @@ def run_pipeline(
                         verbose=verbose,
                         telegram_min_match=settings.telegram.job_feed.min_match,
                         analysis_lookup=deliveries.get_prepare_cache,
+                        pending_store=pending_store,
                     )
                     analyze_ms = max(0, int((time.monotonic() - analyze_start) * 1000))
                     telegram_start = time.monotonic()
@@ -4085,6 +4095,7 @@ def _analyze_pipeline_items(
     telegram_min_match: str = "STRONG",
     domain_policy: DomainPolicy | None = None,
     analysis_lookup: Callable | None = None,
+    pending_store: PendingVacancyStorage | None = None,
 ) -> None:
     policy = domain_policy if domain_policy is not None else load_domain_policy()
     companies = _priority_companies()
@@ -4105,6 +4116,10 @@ def _analyze_pipeline_items(
             item.preanalysis_outcome = "error"
             continue
 
+        # Evaluation saved before mark_seen: proof that analysis completed even
+        # if the process died before history/delivery. Reused without an LLM
+        # call; a matching prepare-cache snapshot below still takes precedence.
+        item.cached_evaluation = _pending_saved_evaluation(pending_store, vacancy)
         if item.already_seen and skip_seen and item.habr_discovery is None:
             previous = analysis_lookup(item.storage_source, item.storage_external_id) if analysis_lookup else None
             changed_description = False
@@ -4157,7 +4172,7 @@ def _analyze_pipeline_items(
             item.vacancy, company=companies.get((item.vacancy.company or "").casefold())) else 1,
         *_pipeline_employment_priority(item, companies),
     ))
-    for item in analyzable[:limit]:
+    for item in _select_with_source_floor(analyzable, limit):
         item.considered = True
         vacancy = item.vacancy
         if vacancy is None:
@@ -4177,9 +4192,14 @@ def _analyze_pipeline_items(
                     "info_items": list(item.habr_policy.notices) + [s for s in evaluation.info_items if "linkedin" not in s.casefold()],
                     "warning_signals": [s for s in evaluation.warning_signals if s.get("code") != "incomplete_description"],
                 })
+            elif item.cached_evaluation is not None:
+                evaluation = item.cached_evaluation
             else:
-                evaluation = item.cached_evaluation or analyzer.analyze(
-                    analysis_text, content_completeness=_analysis_completeness(vacancy))
+                evaluation = analyzer.analyze(analysis_text, content_completeness=_analysis_completeness(vacancy))
+                if pending_store is not None and vacancy.source == _PENDING_SOURCE:
+                    # Durable before mark_seen, so a crash cannot leave a seen
+                    # backlog entry without evidence of completed analysis.
+                    pending_store.save_evaluation(vacancy.source, vacancy.external_id, evaluation.model_dump_json())
             evaluation = apply_cached_technical_evidence(vacancy, evaluation)
         except Exception as exc:  # noqa: BLE001
             item.error = f"Habr analysis error: {type(exc).__name__}" if item.habr_discovery is not None else str(exc)
@@ -4234,6 +4254,44 @@ def _analyze_pipeline_items(
 
 # Source whose collector persists a durable backlog before advancing its checkpoint.
 _PENDING_SOURCE = "linkedin-email"
+
+
+def _pending_saved_evaluation(
+    pending_store: PendingVacancyStorage | None, vacancy: NormalizedVacancy,
+) -> VacancyEvaluation | None:
+    if pending_store is None or vacancy.source != _PENDING_SOURCE:
+        return None
+    saved = pending_store.saved_evaluation(vacancy.source, vacancy.external_id)
+    if not saved:
+        return None
+    try:
+        return VacancyEvaluation.model_validate_json(saved)
+    except ValueError:
+        return None
+
+
+def _select_with_source_floor(ordered: list[PipelineItem], limit: int) -> list[PipelineItem]:
+    """Bounded selection where every source with work gets at least one slot.
+
+    The first item of each source (in priority order) is reserved, then the
+    remaining slots follow the shared priority order, so a large backlog from
+    one source cannot starve another. Selected items keep priority order.
+    """
+    if limit <= 0:
+        return []
+    picked: set[int] = set()
+    sources: set[str] = set()
+    for item in ordered:
+        if len(picked) >= limit:
+            break
+        if item.source not in sources:
+            sources.add(item.source)
+            picked.add(id(item))
+    for item in ordered:
+        if len(picked) >= limit:
+            break
+        picked.add(id(item))
+    return [item for item in ordered if id(item) in picked]
 
 
 def _analysis_completeness(vacancy: NormalizedVacancy) -> str:

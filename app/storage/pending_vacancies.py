@@ -46,17 +46,29 @@ class PendingVacancyStorage:
 
         An existing entry keeps its queue position and retry state; only its
         snapshot is refreshed, so re-extraction never resets or duplicates it.
+        A saved evaluation survives only if the analyzer input is unchanged.
         """
         enqueued_at = datetime.now(timezone.utc).isoformat()
         inserted = 0
         with self._connect() as conn:
             for vacancy in vacancies:
                 payload = json.dumps(asdict(vacancy), ensure_ascii=False)
-                cursor = conn.execute(
-                    "update pending_vacancies set vacancy_json = ? where source = ? and external_id = ?",
-                    (payload, vacancy.source, vacancy.external_id),
-                )
-                if cursor.rowcount == 0:
+                row = conn.execute(
+                    "select vacancy_json from pending_vacancies where source = ? and external_id = ?",
+                    (vacancy.source, vacancy.external_id),
+                ).fetchone()
+                if row is not None:
+                    previous = _decode(row[0])
+                    same_input = previous is not None and previous.to_analysis_text() == vacancy.to_analysis_text()
+                    conn.execute(
+                        """
+                        update pending_vacancies
+                        set vacancy_json = ?, evaluation_json = case when ? then evaluation_json else null end
+                        where source = ? and external_id = ?
+                        """,
+                        (payload, int(same_input), vacancy.source, vacancy.external_id),
+                    )
+                else:
                     conn.execute(
                         """
                         insert into pending_vacancies
@@ -82,13 +94,30 @@ class PendingVacancyStorage:
             ).fetchall()
         vacancies = []
         for external_id, payload in rows:
-            try:
-                data = json.loads(payload)
-                vacancies.append(NormalizedVacancy(**{k: v for k, v in data.items() if k in _VACANCY_FIELDS}))
-            except (ValueError, TypeError):
+            vacancy = _decode(payload)
+            if vacancy is None:
                 # Kept for inspection; one bad row must not block the source.
                 logger.warning("Pending vacancy %s:%s has an unreadable snapshot; skipped", source, external_id)
+                continue
+            vacancies.append(vacancy)
         return vacancies
+
+    def save_evaluation(self, source: str, external_id: str, evaluation_json: str) -> None:
+        """Durably keep the analyzer result before the vacancy is marked seen."""
+        with self._connect() as conn:
+            conn.execute(
+                "update pending_vacancies set evaluation_json = ? where source = ? and external_id = ?",
+                (evaluation_json, source, external_id),
+            )
+            conn.commit()
+
+    def saved_evaluation(self, source: str, external_id: str) -> str | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "select evaluation_json from pending_vacancies where source = ? and external_id = ?",
+                (source, external_id),
+            ).fetchone()
+        return row[0] if row and row[0] else None
 
     def contains(self, source: str, external_id: str) -> bool:
         with self._connect() as conn:
@@ -149,8 +178,20 @@ class PendingVacancyStorage:
                     attempts integer not null default 0,
                     next_attempt_at real not null default 0,
                     last_error text,
+                    evaluation_json text,
                     primary key (source, external_id)
                 )
                 """
             )
+            columns = {row[1] for row in conn.execute("pragma table_info(pending_vacancies)")}
+            if "evaluation_json" not in columns:  # table created by the first backlog commit
+                conn.execute("alter table pending_vacancies add column evaluation_json text")
             conn.commit()
+
+
+def _decode(payload: str) -> NormalizedVacancy | None:
+    try:
+        data = json.loads(payload)
+        return NormalizedVacancy(**{k: v for k, v in data.items() if k in _VACANCY_FIELDS})
+    except (ValueError, TypeError):
+        return None

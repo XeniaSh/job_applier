@@ -121,15 +121,21 @@ class _Env:
         finally:
             self.now[0] -= 10 ** 9
 
-    def cycle(self, analyzer: _Analyzer, limit: int = 20) -> cli.PipelineResult:
+    analysis_lookup = None
+
+    def cycle(self, analyzer: _Analyzer, limit: int = 20, deliver=None) -> cli.PipelineResult:
         pipeline = cli._collect_pipeline_items(  # noqa: SLF001
             collectors=[cli.RuntimeCollector(name=SOURCE, collect_fn=self.collector.collect)],
             safe_error_formatter=lambda source, exc: f"{source}: {type(exc).__name__}",
         )
         cli._analyze_pipeline_items(  # noqa: SLF001
             analyzer=analyzer, seen_jobs=self.seen, pipeline=pipeline, limit=limit,
-            skip_seen=True, mark_seen=True, domain_policy=DomainPolicy(),
+            skip_seen=True, mark_seen=True, domain_policy=DomainPolicy(), pending_store=self.store,
+            analysis_lookup=self.analysis_lookup,
         )
+        if deliver is not None:
+            cli._deliver_pipeline_items(pipeline=pipeline, deliveries=deliver[0],  # noqa: SLF001
+                                        telegram_client=deliver[1], chat_id="synthetic")
         cli._settle_pending_items(pipeline=pipeline, pending_store=self.store)  # noqa: SLF001
         return pipeline
 
@@ -430,17 +436,17 @@ def test_uid_range_recovery_queues_only_unseen_and_keeps_checkpoint(env):
                                  folder="INBOX", last_uid=1720, uidvalidity="7")
     environment.seen.mark_seen(SOURCE, "done1")
 
-    dry = environment.collector.recover_uid_range(1683, 1718, dry_run=True)
+    dry = environment.collector.recover_uid_range(1683, 1718, expected_uidvalidity="7", dry_run=True)
     assert dry["enqueued"] == 0 and environment.pending_ids() == []
 
-    report = environment.collector.recover_uid_range(1683, 1718)
+    report = environment.collector.recover_uid_range(1683, 1718, expected_uidvalidity="7")
     assert report["unique"] == 4 and report["already_seen"] == 1 and report["enqueued"] == 3
     assert environment.mailbox.search_calls[-1] == "UID 1683:1718"
     assert "1719" not in environment.mailbox.fetch_calls and "1720" not in environment.mailbox.fetch_calls
     assert environment.checkpoint() == 1720
     assert sorted(environment.pending_ids()) == ["lost1", "lost2", "lost3"]
 
-    repeat = environment.collector.recover_uid_range(1683, 1718)
+    repeat = environment.collector.recover_uid_range(1683, 1718, expected_uidvalidity="7")
     assert repeat["enqueued"] == 0 and repeat["already_pending"] == 3
 
     analyzer = _Analyzer()
@@ -454,7 +460,7 @@ def test_uid_range_recovery_queues_only_unseen_and_keeps_checkpoint(env):
 def test_uid_range_recovery_rejects_invalid_range(env):
     environment = env({})
     with pytest.raises(ValueError):
-        environment.collector.recover_uid_range(1718, 1683)
+        environment.collector.recover_uid_range(1718, 1683, expected_uidvalidity="7")
 
 
 def _recovery_env(monkeypatch, tmp_path):
@@ -468,8 +474,8 @@ def _recovery_env(monkeypatch, tmp_path):
     class Collector:
         SOURCE = SOURCE
 
-        def recover_uid_range(self, first, last, *, dry_run=False):
-            calls.append((first, last, dry_run))
+        def recover_uid_range(self, first, last, *, expected_uidvalidity, dry_run=False):
+            calls.append((first, last, expected_uidvalidity, dry_run))
             return {"unique": 4, "already_seen": 1, "enqueued": 0 if dry_run else 3}
 
     def build(**kwargs):
@@ -487,14 +493,14 @@ def test_recovery_command_queues_without_running_pipeline(monkeypatch, tmp_path)
 
     calls = _recovery_env(monkeypatch, tmp_path)
     runner = CliRunner()
-    dry = runner.invoke(cli.app, ["recover-linkedin-email-uids", "--first-uid", "1683", "--last-uid", "1718", "--dry-run"])
+    dry = runner.invoke(cli.app, ["recover-linkedin-email-uids", "--first-uid", "1683", "--last-uid", "1718", "--expected-uidvalidity", "13", "--dry-run"])
     assert dry.exit_code == 0 and "DRY RUN" in dry.output and "enqueued=0" in dry.output
-    real = runner.invoke(cli.app, ["recover-linkedin-email-uids", "--first-uid", "1683", "--last-uid", "1718"])
+    real = runner.invoke(cli.app, ["recover-linkedin-email-uids", "--first-uid", "1683", "--last-uid", "1718", "--expected-uidvalidity", "13"])
     assert real.exit_code == 0 and "enqueued=3" in real.output
-    assert calls == [(1683, 1718, True), (1683, 1718, False)]
+    assert calls == [(1683, 1718, "13", True), (1683, 1718, "13", False)]
     assert not (tmp_path / "data" / "job_applier.lock").exists()  # lock released
 
-    bad = runner.invoke(cli.app, ["recover-linkedin-email-uids", "--first-uid", "1718", "--last-uid", "1683"])
+    bad = runner.invoke(cli.app, ["recover-linkedin-email-uids", "--first-uid", "1718", "--last-uid", "1683", "--expected-uidvalidity", "13"])
     assert bad.exit_code == 2 and len(calls) == 2
 
 
@@ -505,6 +511,203 @@ def test_recovery_command_refuses_while_job_applier_runs(monkeypatch, tmp_path):
     calls = _recovery_env(monkeypatch, tmp_path)
     (tmp_path / "data").mkdir()
     (tmp_path / "data" / "job_applier.lock").write_text(str(os.getpid()))
-    result = CliRunner().invoke(cli.app, ["recover-linkedin-email-uids", "--first-uid", "1", "--last-uid", "2"])
+    result = CliRunner().invoke(cli.app, ["recover-linkedin-email-uids", "--first-uid", "1", "--last-uid", "2", "--expected-uidvalidity", "13"])
     assert result.exit_code == 1 and "stop it before recovery" in result.output
     assert calls == []
+
+
+# --- Final acceptance: crash window, Telegram retry, source fairness, UIDVALIDITY ---
+
+
+def _strong(text: str, content_completeness: str = "FULL") -> VacancyEvaluation:
+    return _Analyzer().analyze(text).model_copy(update={"decision": Decision.STRONG_MATCH})
+
+
+class _StrongAnalyzer(_Analyzer):
+    def analyze(self, text, content_completeness="FULL"):
+        super().analyze(text, content_completeness)
+        return _strong(text)
+
+
+def test_crash_after_mark_seen_before_history_reuses_saved_evaluation(env):
+    environment = env({100: [("nz1", "Auckland, New Zealand")]})
+    analyzer = _StrongAnalyzer()
+    pipeline = cli._collect_pipeline_items(  # noqa: SLF001
+        collectors=[cli.RuntimeCollector(name=SOURCE, collect_fn=environment.collector.collect)],
+        safe_error_formatter=lambda source, exc: "error",
+    )
+    cli._analyze_pipeline_items(analyzer=analyzer, seen_jobs=environment.seen, pipeline=pipeline,  # noqa: SLF001
+                                limit=20, skip_seen=True, mark_seen=True, domain_policy=DomainPolicy(),
+                                pending_store=environment.store)
+    assert environment.seen.is_seen(SOURCE, "nz1") and analyzer.calls == ["nz1"]
+    # Process dies here: no history/prepare cache, no delivery, no settlement.
+
+    environment.restart()
+    retry = _Analyzer()
+    pipeline = environment.cycle(retry)
+    item = next(i for i in pipeline.items if i.vacancy)
+    assert retry.calls == []  # saved analysis reused, no second LLM call
+    assert item.preanalysis_outcome == "new" and item.analysis_result.decision == Decision.STRONG_MATCH
+    assert item.telegram_eligible is True  # NZ STRONG still reaches delivery
+    assert environment.pending_ids() == []
+
+
+def test_seen_entry_without_completion_evidence_is_not_resurrected(env):
+    """Seen at re-arrival with no saved analysis keeps the existing already-seen behavior."""
+    environment = env({100: [("old", "London")]})
+    environment.seen.mark_seen(SOURCE, "old")
+    analyzer = _Analyzer()
+    pipeline = environment.cycle(analyzer)
+    assert analyzer.calls == []
+    assert [i.preanalysis_outcome for i in pipeline.items if i.vacancy] == ["already_seen"]
+
+
+def test_telegram_failure_keeps_entry_and_retries_delivery_without_llm(env, tmp_path, monkeypatch):
+    from app.storage.telegram_delivery import TelegramDeliveryStorage
+    from app.telegram.client import TelegramRequestError
+
+    db = tmp_path / "jobs.db"
+    monkeypatch.setattr(cli, "TelegramDeliveryStorage", lambda *args, **kwargs: TelegramDeliveryStorage(db_path=db))
+    deliveries = TelegramDeliveryStorage(db_path=db)
+    environment = env({100: [("nz1", "Auckland, New Zealand")]})
+    environment.analysis_lookup = deliveries.get_prepare_cache
+    sent = []
+
+    class Client:
+        def __init__(self, fail):
+            self.fail = fail
+
+        def send_vacancy_card(self, card):
+            if self.fail:
+                raise TelegramRequestError("synthetic outage")
+            sent.append(card.external_id)
+            return type("Ref", (), {"message_id": len(sent)})()
+
+    analyzer = _StrongAnalyzer()
+    first = environment.cycle(analyzer, deliver=(deliveries, Client(fail=True)))
+    assert next(i for i in first.items if i.vacancy).error_stage == "telegram"
+    assert environment.seen.is_seen(SOURCE, "nz1")
+    assert environment.pending_ids() == ["nz1"] and environment.store.counts(SOURCE).retrying == 1
+
+    environment.cycle(analyzer, deliver=(deliveries, Client(fail=False)))
+    assert sent == []  # backoff respected
+
+    # Prove the pre-existing protection: the prepare cache written before the
+    # send attempt alone is enough (pending saved analysis removed).
+    import sqlite3
+    with sqlite3.connect(db) as conn:
+        conn.execute("update pending_vacancies set evaluation_json = null")
+    environment.now[0] += RETRY_BASE_SECONDS
+    environment.cycle(analyzer, deliver=(deliveries, Client(fail=False)))
+    assert sent == ["nz1"]
+    assert analyzer.calls == ["nz1"]  # analyzed exactly once across all cycles
+    assert environment.pending_ids() == []
+
+    environment.restart(_Mailbox({100: [], 101: [("nz1", "Auckland, New Zealand")]}))
+    environment.analysis_lookup = deliveries.get_prepare_cache
+    environment.cycle(analyzer, deliver=(deliveries, Client(fail=False)))
+    assert sent == ["nz1"]  # re-arrival is not delivered twice
+
+
+def test_large_linkedin_backlog_cannot_starve_other_sources():
+    def vacancy(source, external_id, location):
+        return NormalizedVacancy(source=source, external_id=external_id, title="Senior Java Engineer",
+                                 company="Acme", location=location, employment=None, description="",
+                                 url=f"https://jobs.example.com/{source}/{external_id}", published_at=None)
+
+    linkedin = [vacancy(SOURCE, f"li{i}", "London") for i in range(40)]
+    uzum = [vacancy("uzum", f"uz{i}", "Ташкент") for i in range(3)]
+    habr = [vacancy("habr", "hb1", "Москва")]
+    pipeline = cli._collect_pipeline_items(  # noqa: SLF001
+        collectors=[cli.RuntimeCollector(name=SOURCE, collect_fn=lambda: linkedin),
+                    cli.RuntimeCollector(name="uzum", collect_fn=lambda: uzum),
+                    cli.RuntimeCollector(name="habr", collect_fn=lambda: habr)],
+        safe_error_formatter=lambda source, exc: "error",
+    )
+    seen = set()
+    storage = type("S", (), {"is_seen": lambda self, s, e: (s, e) in seen,
+                             "mark_seen": lambda self, s, e: seen.add((s, e))})()
+    analyzed = []
+
+    class Analyzer:
+        def analyze(self, text, content_completeness="FULL"):
+            analyzed.append(text.split("jobs.example.com/")[1].split("\n")[0])
+            return _Analyzer().analyze("https://www.linkedin.com/jobs/view/z/")
+
+    cli._analyze_pipeline_items(analyzer=Analyzer(), seen_jobs=storage, pipeline=pipeline, limit=20,  # noqa: SLF001
+                                skip_seen=True, mark_seen=True, domain_policy=DomainPolicy())
+    sources = [entry.split("/")[0] for entry in analyzed]
+    assert len(analyzed) == 20
+    assert analyzed[0] == "habr/hb1"  # priority market first
+    assert "uzum" in sources  # reserved slot despite 40 LinkedIn backlog entries
+    unselected_uzum = [i for i in pipeline.items if i.source == "uzum" and not i.considered]
+    # Not marked seen, so the Uzum collector re-emits it later: delayed, never dropped.
+    assert all(("uzum", i.vacancy.external_id) not in seen for i in unselected_uzum)
+
+    assert cli._select_with_source_floor([], 20) == []  # noqa: SLF001
+    two = cli._select_with_source_floor(  # noqa: SLF001
+        [i for i in pipeline.items if i.vacancy and i.source == SOURCE][:5]
+        + [i for i in pipeline.items if i.source == "uzum"][:1], 2)
+    assert [i.source for i in two] == [SOURCE, "uzum"]
+
+
+def test_saved_evaluation_survives_only_identical_analyzer_input(tmp_path):
+    store = PendingVacancyStorage(db_path=tmp_path / "jobs.db")
+    base = NormalizedVacancy(source=SOURCE, external_id="1", title="Java", company="A", location="London",
+                             employment=None, description="", url="https://x/1", published_at=None,
+                             raw_text_preview="preview one")
+    store.enqueue_many([base])
+    store.save_evaluation(SOURCE, "1", "{}")
+    from dataclasses import replace
+    store.enqueue_many([replace(base, raw_text_preview="preview two")])  # not analyzer input
+    assert store.saved_evaluation(SOURCE, "1") == "{}"
+    store.enqueue_many([replace(base, location="Auckland")])  # analyzer input changed
+    assert store.saved_evaluation(SOURCE, "1") is None
+
+
+def test_first_backlog_table_is_migrated_in_place(tmp_path):
+    import sqlite3
+    db = tmp_path / "jobs.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("""create table pending_vacancies (source text not null, external_id text not null,
+            vacancy_json text not null, enqueued_at text not null, attempts integer not null default 0,
+            next_attempt_at real not null default 0, last_error text, primary key (source, external_id))""")
+        conn.execute("insert into pending_vacancies values ('linkedin-email', '9', ?, 'now', 0, 0, null)",
+                     ('{"source": "linkedin-email", "external_id": "9", "title": "t", "company": null, '
+                      '"location": null, "employment": null, "description": "", "url": "u", "published_at": null}',))
+    store = PendingVacancyStorage(db_path=db)
+    assert [v.external_id for v in store.due(SOURCE)] == ["9"]
+    store.save_evaluation(SOURCE, "9", "{}")
+    assert store.saved_evaluation(SOURCE, "9") == "{}"
+
+
+def test_recovery_refuses_on_uidvalidity_mismatch_without_reading(env):
+    from app.collectors.linkedin_email_collector import UidValidityMismatchError
+
+    environment = env({1683: [("lost1", "London")]})
+    with pytest.raises(UidValidityMismatchError, match="mailbox=7 expected=13"):
+        environment.collector.recover_uid_range(1683, 1718, expected_uidvalidity="13")
+    assert environment.mailbox.fetch_calls == [] and environment.mailbox.search_calls == []
+    assert environment.pending_ids() == [] and environment.checkpoint() is None
+    with pytest.raises(ValueError):
+        environment.collector.recover_uid_range(1683, 1718, expected_uidvalidity=" ")
+
+
+def test_recovery_command_reports_uidvalidity_refusal(monkeypatch, tmp_path):
+    from typer.testing import CliRunner
+    from app.collectors.linkedin_email_collector import UidValidityMismatchError
+
+    _recovery_env(monkeypatch, tmp_path)
+
+    class Refusing:
+        SOURCE = SOURCE
+
+        def recover_uid_range(self, *args, **kwargs):
+            raise UidValidityMismatchError("UIDVALIDITY mismatch: mailbox=99 expected=13")
+
+    monkeypatch.setattr(cli, "_build_linkedin_email_collector", lambda **kwargs: Refusing())
+    result = CliRunner().invoke(cli.app, ["recover-linkedin-email-uids", "--first-uid", "1683", "--last-uid",
+                                          "1718", "--expected-uidvalidity", "13"])
+    assert result.exit_code == 1 and "Recovery refused" in result.output and "mailbox=99" in result.output
+    missing = CliRunner().invoke(cli.app, ["recover-linkedin-email-uids", "--first-uid", "1", "--last-uid", "2"])
+    assert missing.exit_code != 0  # --expected-uidvalidity is mandatory

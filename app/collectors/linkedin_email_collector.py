@@ -25,6 +25,10 @@ from app.vacancy_analyzer import VacancyAnalyzer
 logger = logging.getLogger(__name__)
 
 
+class UidValidityMismatchError(ValueError):
+    """The mailbox UIDVALIDITY differs from the one the UID range was observed under."""
+
+
 @dataclass(frozen=True)
 class LinkedInProcessedVacancy:
     external_id: str
@@ -114,6 +118,7 @@ class LinkedInEmailCollector(VacancyCollector):
     ) -> None:
         self._email_client = email_client
         self._pending_store = pending_store
+        self._last_uidvalidity: str | None = None
         self._analyzer = analyzer
         self._seen_jobs = seen_jobs
         self._checkpoint_storage = checkpoint_storage
@@ -258,24 +263,38 @@ class LinkedInEmailCollector(VacancyCollector):
             return self._pending_store.due(self.SOURCE)
         return [self._normalize(vacancy) for vacancy in unique_vacancies]
 
-    def recover_uid_range(self, first_uid: int, last_uid: int, *, dry_run: bool = False) -> dict[str, int]:
+    def recover_uid_range(
+        self, first_uid: int, last_uid: int, *, expected_uidvalidity: str, dry_run: bool = False,
+    ) -> dict[str, int | str]:
         """Queue still-unseen vacancies from an explicit UID range.
 
-        Never changes the IMAP checkpoint, never analyzes and never delivers:
-        the regular run processes queued vacancies under its normal limit.
+        UIDs identify messages only within one UIDVALIDITY, so the value
+        recorded when the range was observed is mandatory; on a mismatch no
+        message is read and nothing is queued. Never changes the IMAP
+        checkpoint, never analyzes and never delivers: the regular run
+        processes queued vacancies under its normal limit.
         """
         if self._pending_store is None:
             raise ValueError("Recovery requires the pending vacancy store")
         first, last = int(first_uid), int(last_uid)
         if first < 1 or last < first:
             raise ValueError("UID range must satisfy 1 <= first_uid <= last_uid")
+        expected = str(expected_uidvalidity or "").strip()
+        if not expected:
+            raise ValueError("Recovery requires the UIDVALIDITY recorded for the original range")
         unique_vacancies, emails_found, parse_errors, extracted = self._collect_unique_vacancies(
-            uid_range=(first, last), enqueue=False,
+            uid_range=(first, last), enqueue=False, required_uidvalidity=expected,
         )
+        if self._last_uidvalidity != expected:
+            raise UidValidityMismatchError(
+                f"UIDVALIDITY mismatch: mailbox={self._last_uidvalidity or 'unknown'} expected={expected}; "
+                "the UID range no longer identifies the original emails, nothing was read or queued"
+            )
         unseen = [v for v in unique_vacancies if not self._seen_jobs.is_seen(self.SOURCE, v.external_id)]
         already_pending = sum(1 for v in unseen if self._pending_store.contains(self.SOURCE, v.external_id))
         enqueued = 0 if dry_run else self._pending_store.enqueue_many(self._normalize(v) for v in unseen)
         return {
+            "uidvalidity": expected,
             "emails": emails_found,
             "parse_errors": parse_errors,
             "extracted": extracted,
@@ -321,6 +340,7 @@ class LinkedInEmailCollector(VacancyCollector):
 
     def _collect_unique_vacancies(
         self, *, rescan: bool = False, uid_range: tuple[int, int] | None = None, enqueue: bool = True,
+        required_uidvalidity: str | None = None,
     ) -> tuple[list[LinkedInEmailVacancy], int, int, int]:
         self._last_visible_preview_by_external_id = {}
         checkpoint_before = None
@@ -366,6 +386,8 @@ class LinkedInEmailCollector(VacancyCollector):
             sync_kwargs = {}
             if uid_range is not None:
                 sync_kwargs["uid_range"] = [int(uid_range[0]), int(uid_range[1])]
+            if required_uidvalidity is not None:
+                sync_kwargs["required_uidvalidity"] = required_uidvalidity
             sync_result = self._email_client.fetch_linkedin_messages_sync(
                 checkpoint_uid=checkpoint_before,
                 checkpoint_uidvalidity=checkpoint_uidvalidity,
@@ -377,6 +399,7 @@ class LinkedInEmailCollector(VacancyCollector):
                 **sync_kwargs,
             )
             raw_messages = sync_result.messages
+            self._last_uidvalidity = sync_result.uidvalidity
             if sync_result.uidvalidity_changed:
                 logger.warning("LinkedIn IMAP UIDVALIDITY changed for folder %s; running bootstrap sync.", folder)
 

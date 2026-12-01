@@ -186,6 +186,7 @@ class EmailIMAPClient:
         batch_size: int,
         rescan: bool,
         uid_range: list[int] | None = None,
+        required_uidvalidity: str | None = None,
     ) -> ImapSyncResult:
         kwargs = {
             "checkpoint_uid": checkpoint_uid,
@@ -199,6 +200,8 @@ class EmailIMAPClient:
         if uid_range is not None:
             # Explicit recovery read: only the named UIDs, never a checkpoint move.
             kwargs["uid_range"] = [int(uid_range[0]), int(uid_range[1])]
+        if required_uidvalidity is not None:
+            kwargs["required_uidvalidity"] = str(required_uidvalidity)
         if self._provided_adapter is not None:
             return self._fetch_sync_direct(**kwargs)
         # Real network path: one supervised short-lived helper under a hard deadline.
@@ -222,6 +225,7 @@ class EmailIMAPClient:
         batch_size: int,
         rescan: bool,
         uid_range: list[int] | None = None,
+        required_uidvalidity: str | None = None,
     ) -> ImapSyncResult:
         timings_ms: dict[str, int] = {}
         start_connect = time.monotonic()
@@ -244,6 +248,18 @@ class EmailIMAPClient:
                 mode = "rescan"
             elif not incremental_enabled or checkpoint_uid is None or uidvalidity_changed:
                 mode = "bootstrap"
+
+            if mode == "uid_range" and required_uidvalidity is not None and uidvalidity != str(required_uidvalidity):
+                # UIDs from another UIDVALIDITY era name different messages:
+                # read nothing, flag nothing, report the server value.
+                return ImapSyncResult(
+                    mode=mode, checkpoint_before=checkpoint_uid, checkpoint_after=checkpoint_uid,
+                    highest_uid_seen=checkpoint_uid, uidvalidity=uidvalidity, uidvalidity_changed=uidvalidity_changed,
+                    searched_uids=0, fetch_attempted=0, fetch_succeeded=0, decode_succeeded=0, rejected_sender=0,
+                    rejected_subject=0, messages_matched=0, messages_fetched=0,
+                    search_criteria="UIDVALIDITY mismatch; range not searched", rejection_events=[],
+                    classification_counts={}, classification_events=[], timings_ms=timings_ms, messages=[],
+                )
 
             start_search = time.monotonic()
             if mode == "uid_range":
