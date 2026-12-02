@@ -51,14 +51,17 @@ Evidenced on 2026-12-02 (production logs and database):
 - Live Applied and Skip actions on new cards: 12 callbacks (6 Applied, 6 Skip)
   processed, 6 application attempts and their `applied` outcome events
   recorded.
+- Standalone Cover letter generation after the Russian fix: confirmed by the
+  user in Russian and English on the Sette «Java-разработчик» HH vacancy (the
+  incident vacancy); no generation failures logged since the fix was deployed.
 
 Open acceptance checks (not yet evidenced):
 - Delivery of an LLM-analysed card on the VPS (pending the next quota day or a
   full-description vacancy).
 - Live actions on existing Target Companies cards, and Undo.
 - Get resume and Other profile.
-- Standalone Cover letter generation after the Russian fix (three failures
-  before the fix are documented in the incident report).
+- Cover letter regeneration (successful generations and regenerate presses
+  are not logged, so this needs explicit user confirmation).
 - Outcome tracking beyond the automatic `applied` event (interview, rejection,
   and similar outcome updates).
 - Memory usage under a busy discovery batch (the 9-vacancy batch peaked at

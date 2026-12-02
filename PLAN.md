@@ -19,12 +19,32 @@ Deployment files, deploy/rollback and backup-download tooling are versioned in
 Evidenced since cutover: 12 HH cards delivered (0 Telegram errors), first
 real LLM analysis (9 LinkedIn vacancies, 0 errors; held by the exhausted
 daily manual-review quota as designed), and 12 live Applied/Skip actions with
-attempts recorded. Open acceptance checks: delivery of an LLM-analysed card;
-existing Target Companies card actions and Undo; Get resume and Other
-profile; Cover letter after the Russian fix; outcome updates beyond
+attempts recorded; standalone Cover letter confirmed by the user in Russian
+and English after the Russian fix. Open acceptance checks: delivery of an
+LLM-analysed card; existing Target Companies card actions and Undo; Get
+resume and Other profile; Cover letter regeneration; outcome updates beyond
 `applied`; memory under a busy batch; 48-hour stability. Resource limits and Target Companies
 reactivation will be reviewed after real workloads. See
 [VPS production deployment](docs/vps-deployment.md).
+
+## P1 backlog — Cover letter quality (recorded 2026-12-02)
+
+Not implemented. Generation works in Russian and English; the content is
+correct but generic. Improve quality without weakening the safeguards:
+- use more relevant, verified candidate achievements from the profile instead
+  of generic skill summaries;
+- tailor the letter to the specific vacancy requirements when a description
+  is available;
+- keep natural Russian phrasing and the configured grammatical gender;
+- avoid mixed-language job titles in English letters (for example a Russian
+  vacancy title inside an English letter);
+- improve experience wording without sacrificing factual accuracy (see the
+  Russian experience wording backlog item below);
+- include natural openings and closings where appropriate;
+- keep factual validation and prompt-injection protection for vacancy text;
+- avoid excessive length and generic AI-sounding phrases.
+Validate with mocked LLM responses and synthetic vacancies; any paid sample
+generations need explicit approval.
 
 ## Backlog — Russian experience wording validator (recorded 2026-12-02)
 
