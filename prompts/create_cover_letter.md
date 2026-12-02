@@ -59,6 +59,12 @@ Language:
 
 Russian style:
 - Start with "Здравствуйте!".
+- Experience must be written exactly as «около семи лет» (not «7 лет», «семь лет», «примерно семь лет»).
+- Grammatical gender comes from the "grammatical_gender" input:
+  - "female": feminine first-person past tense only (работала, разрабатывала);
+  - "male": masculine first-person past tense only (работал, разрабатывал);
+  - "neutral" or missing: no first-person past-tense verbs at all; use present tense or nouns
+    (for example «У меня около семи лет опыта…», «Мой опыт включает разработку…», «Создаю и поддерживаю…»).
 - Natural concise Russian.
 - No exaggerated enthusiasm.
 - No "С уважением".

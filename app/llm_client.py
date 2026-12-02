@@ -122,6 +122,9 @@ class LLMClient:
             # recommendation so the model receives exactly one resume profile ID.
             "analysis": analysis.model_dump(exclude={"recommended_resume"}),
             "recommended_resume": recommended_resume,
+            # Russian first-person past tense is gendered and validated against
+            # this value; the model must know it to write a compliant letter.
+            "grammatical_gender": grammatical_gender,
         }
         if required_language in {"ru", "en"}:
             # Explicit user choice (standalone cover letters); absent for Prepare.
@@ -134,6 +137,7 @@ class LLMClient:
                 vacancy_payload = (
                     f"{user_payload}\n\nPrevious draft failed validation: {last_error}. "
                     "Rewrite the cover letter so it complies with that rule. "
+                    f"{_cover_letter_retry_hint(str(last_error), grammatical_gender)}"
                     "Use at most two highly relevant core technologies. "
                     "Do not dump a long technology list."
                 )
@@ -168,11 +172,19 @@ class LLMClient:
                 CoverLetterValidationError,
             ) as exc:
                 last_error = exc
-                logger.warning(
-                    "Invalid cover letter response on attempt %d of 2: %s",
-                    attempt,
-                    type(exc).__name__,
-                )
+                if isinstance(exc, CoverLetterValidationError):
+                    # Rule descriptions only; never the generated letter or profile text.
+                    logger.warning(
+                        "Cover letter attempt %d of 2 rejected: kind=validation rule=%s",
+                        attempt,
+                        str(exc)[:200],
+                    )
+                else:
+                    logger.warning(
+                        "Cover letter attempt %d of 2 rejected: kind=parse error=%s",
+                        attempt,
+                        type(exc).__name__,
+                    )
 
         if isinstance(last_error, CoverLetterValidationError):
             raise CoverLetterValidationError(str(last_error)) from last_error
@@ -608,6 +620,25 @@ def _validate_cover_letter(
         raise CoverLetterValidationError(
             f"Cover letter used resume '{result.used_resume}' instead of '{recommended_resume}'."
         )
+
+
+def _cover_letter_retry_hint(error: str, grammatical_gender: str) -> str:
+    """Concrete rewrite guidance for rules the model cannot satisfy from the rule name alone."""
+    lower = error.lower()
+    if "gendered past-tense" in lower:
+        return ("In Russian, use no first-person past-tense verbs at all (no «работал/работала», "
+                "«разрабатывал/разрабатывала», «участвовал/участвовала», «занимался/занималась»). "
+                "Use present tense or nouns, for example «У меня около семи лет опыта…», "
+                "«Мой опыт включает разработку…». ")
+    if "must not use masculine" in lower or "must not use feminine" in lower:
+        form = "feminine (работала, разрабатывала)" if grammatical_gender == "female" else "masculine (работал, разрабатывал)"
+        return f"In Russian, use only {form} first-person past-tense forms, or present tense. "
+    if "seven-years wording" in lower:
+        return ('Write the experience exactly as "around seven years" in English or «около семи лет» in Russian; '
+                "no digits and no other wording. ")
+    if "exceeds" in lower and "words" in lower:
+        return "Shorten the letter well below the word limit. "
+    return ""
 
 
 def _count_complete_sentences(text: str) -> int:

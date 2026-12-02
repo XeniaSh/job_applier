@@ -100,3 +100,18 @@ Telegram; the user gets a retry button instead.
 - Telegram groups with bot privacy mode on still deliver replies to the bot's
   own prompt. Paste requests are accepted only from senders in the allowed
   list, as with resume retrieval.
+
+## Russian letters and grammatical gender
+
+Russian first-person past tense is gendered, and the validator enforces
+`CANDIDATE_GRAMMATICAL_GENDER` (or a `Grammatical gender:` field in the
+candidate profile): `female` and `male` allow only the matching forms;
+`neutral` (the default) allows no gendered past-tense verbs. The value is sent
+to the model with the prompt rule and rule-specific retry guidance, so neutral
+letters use present tense or nouns («У меня около семи лет опыта…»). The value
+is never inferred from a name; set it explicitly to allow gendered phrasing.
+
+Failures are logged by kind (`validation` with the failed rule, `parse`,
+`provider`, `internal`; never the letter text). A validation failure after the
+two model attempts tells the user why and that repeating with the same data is
+unlikely to help; provider and format errors invite a retry.

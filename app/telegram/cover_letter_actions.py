@@ -360,11 +360,12 @@ class CoverLetterHandler:
             result = self._generate(vacancy_text=vacancy_text, analysis=analysis, profile_id=profile_id,
                                     language=language, location=vacancy.location)
         except Exception as exc:  # noqa: BLE001 - never relay provider errors or secrets to Telegram
-            logger.warning("Cover letter generation failed for %s:%s: %s", vacancy.source, vacancy.external_id,
-                           type(exc).__name__)
+            kind, user_text = _generation_failure(exc)
+            logger.warning("Cover letter generation failed for %s:%s: kind=%s error=%s%s", vacancy.source,
+                           vacancy.external_id, kind, type(exc).__name__,
+                           f" rule={str(exc)[:200]}" if kind == "validation" else "")
             self._client.send_text_message(
-                "Не удалось сгенерировать сопроводительное письмо, соответствующее правилам. Попробуйте ещё раз.",
-                chat_id=chat_id, reply_to_message_id=message_id or None,
+                user_text, chat_id=chat_id, reply_to_message_id=message_id or None,
                 buttons=self._buttons(vacancy, regenerate=True, language=language, incomplete=incomplete))
             return
         header = [f"✉️ Сопроводительное письмо — {html.escape(vacancy.title)}"
@@ -379,6 +380,36 @@ class CoverLetterHandler:
             text, chat_id=chat_id, reply_to_message_id=message_id or None, parse_mode="HTML",
             buttons=self._buttons(vacancy, regenerate=True, language=result.language, incomplete=incomplete,
                                   replace=bool(supplied)))
+
+
+_VALIDATION_REASONS_RU = (
+    ("gendered past-tense", "грамматический род глаголов в русском тексте"),
+    ("verb forms", "грамматический род глаголов в русском тексте"),
+    ("seven-years wording", "формулировка опыта работы"),
+    ("exceeds", "длина письма"),
+    ("technolog", "упоминание технологий, не подтверждённых профилем или вакансией"),
+    ("language must be", "язык письма"),
+    ("used resume", "выбранный профиль резюме"),
+)
+
+
+def _generation_failure(exc: Exception) -> tuple[str, str]:
+    """Classify a generation failure and return (kind, actionable Russian user text)."""
+    from app.llm_client import CoverLetterValidationError, LLMRequestError, LLMResponseError
+
+    if isinstance(exc, CoverLetterValidationError):
+        lower = str(exc).lower()
+        reason = next((text for marker, text in _VALIDATION_REASONS_RU if marker in lower), "правила проверки фактов и стиля")
+        return "validation", (
+            "Письмо не прошло проверку после двух попыток модели (причина: " + reason + "). "
+            "Повторная генерация с теми же данными, скорее всего, даст тот же результат: "
+            "попробуйте другой язык или профиль либо замените описание вакансии."
+        )
+    if isinstance(exc, LLMRequestError):
+        return "provider", "Сервис генерации сейчас недоступен. Попробуйте ещё раз через минуту."
+    if isinstance(exc, LLMResponseError):
+        return "parse", "Модель вернула ответ в неверном формате. Можно попробовать ещё раз."
+    return "internal", "Не удалось сгенерировать сопроводительное письмо из-за внутренней ошибки. Попробуйте позже."
 
 
 def _neutral_evaluation() -> VacancyEvaluation:
