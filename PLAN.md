@@ -23,6 +23,18 @@ busy batch; 48-hour stability. Resource limits and Target Companies
 reactivation will be reviewed after real workloads. See
 [VPS production deployment](docs/vps-deployment.md).
 
+## Backlog — Russian experience wording validator (recorded 2026-12-02)
+
+Not implemented. The cover-letter validator accepts only the exact Russian
+phrase «около семи лет» (and "around/approximately seven years" in English).
+Future targeted improvement: accept semantically equivalent written and
+numeric formulations (for example «около 7 лет», «примерно семь лет»,
+«почти семь лет») when they are consistent with the candidate's factual
+experience in the profile, while still rejecting understated or overstated
+durations ("6 years", «более десяти лет»), exact dates and fabricated
+experience. Context: the 2026-12-02 Russian cover letter incident (fixed in
+`1581a34` by informing the model of grammatical gender and exact wording).
+
 ## P1 — Standalone cover letter generation (2026-12-02)
 
 Implemented locally: `✉️ Cover letter` on every delivered card (LinkedIn, HH,
