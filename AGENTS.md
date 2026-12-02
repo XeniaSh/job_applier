@@ -1,6 +1,6 @@
 # Agent workflow
 
-The canonical development, installation, push and production-safety workflow
+The canonical development, integration, push, VPS deployment and production-safety workflow
 for all agents (Codex and Claude Code) is
 [`docs/agent-workflow.md`](docs/agent-workflow.md). It takes precedence over any
 conflicting rule below; the rules below cover the autonomous development loop.
@@ -20,8 +20,10 @@ must equal exactly `agent-work`.
 
 Never checkout, switch, merge, rebase, reset, push, modify `main` or another
 ref, or operate on the main working tree, except for a user-approved
-installation and the push that follows it, performed in the production checkout
-exactly as defined in `docs/agent-workflow.md`.
+installation and the push and VPS deployment that follow it, performed in the
+local integration checkout and on the VPS exactly as defined in
+`docs/agent-workflow.md`. The local integration checkout is not the live
+service: never launch Job Applier there.
 
 ## Roles
 
@@ -85,8 +87,8 @@ For each iteration:
    not stop merely because one task is complete.
 
 The loop never changes `main`, pushes, merges, or deploys on its own. Installation
-into `main` and the following push happen only after the user approves
-installation (see `docs/agent-workflow.md`). The loop does not expand the task
+into `main`, the following push and the VPS deployment happen only after the user
+approves installation (see `docs/agent-workflow.md`). The loop does not expand the task
 scope or bypass the human boundaries below.
 
 ## Human boundaries
@@ -101,7 +103,9 @@ Stop the autonomous loop and ask the user only when safe progress requires:
   from `PLAN.md`;
 - destructive or migratory work on real user data;
 - installation into `main` (cherry-pick) that the user has not approved; the push
-  after an approved installation follows `docs/agent-workflow.md`;
+  and VPS deployment after an approved installation follow
+  `docs/agent-workflow.md`;
+- any server change outside the standard deployment procedure;
 - an action that could submit an application or cause another external,
   irreversible side effect;
 - substantial architecture uncertainty outside the existing plan;
@@ -182,7 +186,8 @@ Never discard, reset, overwrite, or revert changes merely because you did not cr
 Do not use destructive Git commands.
 
 Do not push, merge, rebase, deploy, or change `main`, except for an approved
-installation and its push as defined in `docs/agent-workflow.md`. Never
+installation, its push and its VPS deployment as defined in
+`docs/agent-workflow.md`. Never
 force-push, rewrite published history, or push `agent-work`. A local commit is
 allowed after Codex has accepted a bounded task in the autonomous project loop
 above; outside that loop, commit only when the user explicitly asks.
@@ -196,8 +201,8 @@ practical. Codex may commit automatically only after implementation, focused
 verification, and review have passed with no known blocking defects. If the
 task is not accepted, do not commit it. Never include unrelated working-tree
 changes, and never use this policy to push, merge, cherry-pick into `main`, or
-rewrite existing history; installation and push require the user's installation
-approval (`docs/agent-workflow.md`).
+rewrite existing history; installation, push and deployment require the user's
+installation approval (`docs/agent-workflow.md`).
 
 ## Planning policy
 

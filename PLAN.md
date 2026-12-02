@@ -1,17 +1,27 @@
 # JobApplier — Implementation Plan
 
-## P0 — VPS deployment readiness (2026-12-02)
+## P0 — VPS production deployment (2026-12-02)
 
-Accepted approach: browser-free deployment on the existing Cherry Servers VPS
-(Ubuntu 22.04, uv, Python 3.13, systemd with memory/CPU limits, SQLite, no new
-inbound ports, no extra spending). Stage 0 installed in production on
-2026-12-02 (both switches at their default true on the MacBook): independent
-`TARGET_COMPANIES_ENABLED` and `APPLICATION_PREPARE_ENABLED` switches (both
-default true). With discovery off, the Target Companies chat stays authorized
-and the delivered cards keep their non-browser actions. Prepare is
-rejected in the request handler without launching a browser. `.env.*`
-backups are git-ignored. VPS preparation (Stage 1), cutover and live
-acceptance are pending approval. See [deployment plan](docs/vps-deployment.md).
+Completed: production migrated to the existing Cherry Servers VPS (cutover at
+`8f324be`); the MacBook checkout is local integration only and its sleep no
+longer interrupts discovery. Browser-free Linux deployment (Python 3.13 via uv,
+`uv sync --frozen --no-dev --no-install-project`, no Playwright browsers) under
+the dedicated `jobapplier` account with systemd resource limits (MemoryHigh
+300M, MemoryMax 400M, MemorySwapMax 256M, CPUQuota 60%) and a persistent 1 GiB
+swap. Target Companies discovery and ATS Prepare disabled independently
+(Stage 0 switches); LinkedIn, HH, Habr and Uzum discovery active; Target
+Companies chat authorization preserved. Database, checkpoints, history,
+outcomes and quotas preserved; credential checks passed; daily verified
+backups enabled; 22 clean initial cycles; OpenVPN and Sing-box unchanged.
+Deployment files, deploy/rollback and backup-download tooling are versioned in
+`deploy/`; the three-environment workflow is in `docs/agent-workflow.md`.
+
+Open acceptance checks: first real LLM analysis and delivery on the VPS; live
+Telegram card actions (including existing Target Companies cards); Get resume
+and Other profile; standalone Cover letter; outcome tracking; memory under a
+busy batch; 48-hour stability. Resource limits and Target Companies
+reactivation will be reviewed after real workloads. See
+[VPS production deployment](docs/vps-deployment.md).
 
 ## P1 — Standalone cover letter generation (2026-12-02)
 
