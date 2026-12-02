@@ -70,7 +70,8 @@ another profile. Split long pastes are collected until Generate; cancel/replace
 supported. Installed 2026-12-02. Russian letters fixed on 2026-12-02
 (`48c59fa`: grammatical gender sent to the model, rule-specific retry
 guidance, classified failure logging and messages; production uses
-`CANDIDATE_GRAMMATICAL_GENDER=female`). Live Telegram acceptance pending. See
+`CANDIDATE_GRAMMATICAL_GENDER=female`). Russian and English generation
+confirmed live by the user on 2026-12-02; regeneration not yet confirmed. See
 [interaction and limitations](docs/standalone-cover-letter.md).
 
 ## P1 — HH saved-search email discovery (2026-12-01)
