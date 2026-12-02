@@ -16,10 +16,13 @@ backups enabled; 22 clean initial cycles; OpenVPN and Sing-box unchanged.
 Deployment files, deploy/rollback and backup-download tooling are versioned in
 `deploy/`; the three-environment workflow is in `docs/agent-workflow.md`.
 
-Open acceptance checks: first real LLM analysis and delivery on the VPS; live
-Telegram card actions (including existing Target Companies cards); Get resume
-and Other profile; standalone Cover letter; outcome tracking; memory under a
-busy batch; 48-hour stability. Resource limits and Target Companies
+Evidenced since cutover: 12 HH cards delivered (0 Telegram errors), first
+real LLM analysis (9 LinkedIn vacancies, 0 errors; held by the exhausted
+daily manual-review quota as designed), and 12 live Applied/Skip actions with
+attempts recorded. Open acceptance checks: delivery of an LLM-analysed card;
+existing Target Companies card actions and Undo; Get resume and Other
+profile; Cover letter after the Russian fix; outcome updates beyond
+`applied`; memory under a busy batch; 48-hour stability. Resource limits and Target Companies
 reactivation will be reviewed after real workloads. See
 [VPS production deployment](docs/vps-deployment.md).
 

@@ -40,13 +40,29 @@ Completed:
 - Existing OpenVPN and Sing-box services operational with unchanged
   configuration and no restarts.
 
+Evidenced on 2026-12-02 (production logs and database):
+- Real vacancy delivery on the VPS: 4 HH saved-search alerts produced 12 HH
+  CHECK_MANUALLY cards (deterministic title route), sent with 0 Telegram
+  errors; the alerts were marked read after durable persistence.
+- First real LLM analysis on the VPS: 9 LinkedIn vacancies analysed in one
+  cycle (7 STRONG, 2 POTENTIAL, 0 errors). They were not delivered because the
+  existing daily manual-review quota (5) was already used: 7 were kept as
+  QUOTA_EXHAUSTED for a later day and 2 retained, as designed.
+- Live Applied and Skip actions on new cards: 12 callbacks (6 Applied, 6 Skip)
+  processed, 6 application attempts and their `applied` outcome events
+  recorded.
+
 Open acceptance checks (not yet evidenced):
-- First real LLM analysis and vacancy delivery on the VPS.
-- Live Telegram card actions, including existing Target Companies cards.
+- Delivery of an LLM-analysed card on the VPS (pending the next quota day or a
+  full-description vacancy).
+- Live actions on existing Target Companies cards, and Undo.
 - Get resume and Other profile.
-- Standalone Cover letter generation.
-- Outcome tracking.
-- Memory usage under a busy discovery batch.
+- Standalone Cover letter generation after the Russian fix (three failures
+  before the fix are documented in the incident report).
+- Outcome tracking beyond the automatic `applied` event (interview, rejection,
+  and similar outcome updates).
+- Memory usage under a busy discovery batch (the 9-vacancy batch peaked at
+  about 150 MiB, which is not yet a busy batch).
 - 48-hour stability observation.
 
 Resource limits and Target Companies reactivation are reviewed separately
