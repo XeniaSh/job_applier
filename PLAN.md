@@ -44,7 +44,10 @@ incomplete vacancies the user pastes the description as a reply (linked to the
 vacancy) or generates from title/employer/location with an explicit notice; no
 invented requirements, no scraping. Copyable output, regenerate, RU/EN and
 another profile. Split long pastes are collected until Generate; cancel/replace
-supported. Installed 2026-12-02; live Telegram acceptance pending. See
+supported. Installed 2026-12-02. Russian letters fixed on 2026-12-02
+(`48c59fa`: grammatical gender sent to the model, rule-specific retry
+guidance, classified failure logging and messages; production uses
+`CANDIDATE_GRAMMATICAL_GENDER=female`). Live Telegram acceptance pending. See
 [interaction and limitations](docs/standalone-cover-letter.md).
 
 ## P1 — HH saved-search email discovery (2026-12-01)
