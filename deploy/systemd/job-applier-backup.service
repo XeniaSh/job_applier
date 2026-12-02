@@ -1,0 +1,12 @@
+[Unit]
+Description=Job Applier consistent state backup
+
+[Service]
+Type=oneshot
+User=jobapplier
+Group=jobapplier
+UMask=0077
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=200M
+ExecStart=/opt/job-applier/bin/backup-state.sh

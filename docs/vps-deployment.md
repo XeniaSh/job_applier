@@ -1,201 +1,321 @@
-# VPS deployment (phase 1, browser-free)
+# VPS production deployment
 
-Status: **accepted approach; Stage 0 (feature switches) implemented. No server-side
-infrastructure exists yet.** This document records the plan only; every server
-step needs explicit user approval when it is carried out.
+Status (2026-12-02): **Job Applier runs in production on the VPS.** The MacBook
+checkout is the local integration checkout only. The workflow rules
+(environments, approvals, push) are in [agent-workflow.md](agent-workflow.md);
+this document is the operational reference.
 
-Goal: continuous vacancy discovery without depending on the MacBook staying
-awake, on the existing paid VPS, with no additional spending.
+Server placeholders used below: `<vps-host>` (SSH target) and `<ssh-key>`
+(the existing private key). The real values are private and are never
+committed. A `~/.ssh/config` host alias is the simplest way to avoid typing
+them.
 
-## Infrastructure
+## Production acceptance status
 
-- Existing Cherry Servers VPS, Amsterdam: Ubuntu 22.04, x86_64, 1 vCPU,
-  957 MiB RAM (about 637 MiB available), 20 GB SSD (15 GB free), no swap.
-- Existing OpenVPN and Sing-box services must remain operational and are never
-  reconfigured, restarted or touched.
-- Dedicated non-root service account (`jobapplier`, no login shell); the
-  operator administers over the existing SSH key.
-- Python 3.13 managed by uv (Ubuntu ships 3.10), `uv sync --frozen --no-dev`,
-  systemd supervision. No Docker, Kubernetes, Redis, PostgreSQL, worker or web
-  server.
-- Browser-free: the Playwright Python package is installed with the locked
-  dependencies but never imported in phase 1; **never run `playwright install`**.
-- Existing SQLite persistence.
-- No new inbound ports. Outbound only: `imap.gmail.com:993`,
-  `api.telegram.org`, the configured LLM provider, `career.habr.com`,
-  `people.uzum.com`.
-- The VPS checks out approved `origin/main` commits (public repository over
-  HTTPS, no deploy key) and never commits.
+Completed:
+- VPS migration (cutover 2026-12-02, commit `8f324be`): the VPS is the sole
+  production environment.
+- Browser-free Linux production deployment (Ubuntu 22.04, Python 3.13 via uv,
+  systemd); no Playwright browsers installed.
+- Dedicated non-root service account `jobapplier`.
+- systemd service with resource limits; persistent 1 GiB swap
+  (`vm.swappiness=10`).
+- Target Companies discovery and ATS Prepare disabled independently
+  (`TARGET_COMPANIES_ENABLED=false`, `APPLICATION_PREPARE_ENABLED=false`,
+  `SMARTRECRUITERS_PREPARE_ENABLED=false`). LinkedIn's non-browser Prepare
+  (LLM cover letter) remains available.
+- LinkedIn, HH, Habr and Uzum discovery active.
+- Target Companies Telegram chat authorization preserved for existing cards.
+- Production database, IMAP checkpoints, delivery and application history,
+  outcomes and Pacific/Auckland quotas preserved (identical logical content
+  after transfer; checkpoints continued incrementally).
+- Credential connectivity checks passed (Telegram `getMe`, Gmail IMAP login
+  and folder `STATUS`, OpenRouter key status).
+- Daily backups enabled and tested (initial and first scheduled archive,
+  restore with `integrity_check`).
+- Initial operational checks passed: 22 consecutive 5-minute cycles, no
+  missed cycles, errors, Telegram conflicts or restarts; about 152 MiB service
+  memory, 501 MiB available system RAM, no swap use.
+- MacBook sleep no longer interrupts production discovery.
+- Existing OpenVPN and Sing-box services operational with unchanged
+  configuration and no restarts.
 
-## Resource measurements (MacBook, 2026-12-02)
+Open acceptance checks (not yet evidenced):
+- First real LLM analysis and vacancy delivery on the VPS.
+- Live Telegram card actions, including existing Target Companies cards.
+- Get resume and Other profile.
+- Standalone Cover letter generation.
+- Outcome tracking.
+- Memory usage under a busy discovery batch.
+- 48-hour stability observation.
 
-Running instance after about 3 hours: 104 MiB RSS, 133 MB physical footprint,
-339 MB footprint peak (includes Target Companies cycles; loading the 9.5 MB
-Target Companies cache alone adds about 67 MiB). App import 77 MiB; IMAP helper
-subprocess about 26 MiB while a mailbox sync runs; about 3.5% of one core on
-average. Expected browser-free Linux steady state 100-120 MiB and peak about
-200-270 MiB with Target Companies disabled; confirm with Linux measurements
-during the first 48 hours.
+Resource limits and Target Companies reactivation are reviewed separately
+after real production workloads have been observed.
 
-## Resource protection
+## Server layout
 
-Initial unit settings, adjusted after Linux measurements:
-
-```ini
-[Unit]
-Description=Job Applier
-Wants=network-online.target
-After=network-online.target
-StartLimitIntervalSec=900
-StartLimitBurst=5
-
-[Service]
-User=jobapplier
-Group=jobapplier
-WorkingDirectory=/opt/job-applier/app
-Environment=TZ=Pacific/Auckland PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-ExecStart=/opt/job-applier/app/.venv/bin/python -m app run --verbose
-# SIGINT reaches the existing KeyboardInterrupt shutdown path, which cancels
-# IMAP helpers and joins the pipeline thread.
-KillSignal=SIGINT
-KillMode=mixed
-TimeoutStopSec=90
-Restart=on-failure
-RestartSec=30
-MemoryHigh=300M
-MemoryMax=400M
-MemorySwapMax=256M
-CPUQuota=60%
-CPUWeight=50
-IOWeight=50
-Nice=10
-OOMScoreAdjust=500
-TasksMax=64
-UMask=0077
-NoNewPrivileges=yes
-PrivateTmp=yes
-
-[Install]
-WantedBy=multi-user.target
-```
-
-- Proposed 1 GiB swap file (`/swapfile`, mode 0600, `vm.swappiness=10`) so a
-  memory spike is absorbed inside the Job Applier cgroup instead of triggering
-  the global OOM killer near the VPN services.
-- Automatic restart on failure with a start-rate limit.
-- The application uses relative paths (`data/`, `resumes/`, `.env`), so
-  `WorkingDirectory` must be the checkout.
-- Daily quotas use the explicit `Pacific/Auckland` zone and do not depend on
-  the host timezone; `TZ` only makes log timestamps readable.
-- **No system-wide journald configuration changes for now.** Monitor
-  `journalctl --disk-usage`; revisit only with approval.
-
-## Phase 1 functionality
-
-Enabled: LinkedIn, HH, Habr and Uzum discovery; general Telegram bot;
-standalone cover letters; resume retrieval; application and outcome tracking;
-existing statistics; non-browser actions on previously delivered Target
-Companies cards.
-
-Disabled: Target Companies discovery, ATS Prepare, interactive browser autofill.
-Their implementation is preserved for later activation.
-
-### Feature switches
-
-| Setting | Default | Effect when `false` |
+| Path | Owner / mode | Contents |
 |---|---|---|
-| `TARGET_COMPANIES_ENABLED` | `true` | No Target Companies discovery cycle: no config, cache or job-board access. `TELEGRAM__TARGET_COMPANIES_CHAT_ID` stays configured and authorized, so delivered cards keep Applied, Skip, Undo, Get resume, Other profile, Cover letter and outcome tracking. Logged once at startup. |
-| `APPLICATION_PREPARE_ENABLED` | `true` | No `Prepare application` button on new cards from any ATS; Prepare callbacks from older cards are answered with "Application preparation is disabled in this deployment." in the request handler before any browser, profile or cache access. Logged once at startup. |
-| `SMARTRECRUITERS_PREPARE_ENABLED` | `false` | Unchanged provider switch; effective only while `APPLICATION_PREPARE_ENABLED=true`. |
+| `/opt/job-applier` | `jobapplier`, 0750 | Service account home |
+| `/opt/job-applier/app` | `jobapplier` | Detached checkout of an approved `origin/main` commit |
+| `/opt/job-applier/app/.venv` | `jobapplier` | Locked production dependencies |
+| `/opt/job-applier/app/data` | `jobapplier`, 0700 | SQLite database, JSON state, prepared files, lock |
+| `/opt/job-applier/app/data/backups` | `jobapplier`, 0700 | Daily state archives (0600) |
+| `/opt/job-applier/app/data/deploy-history.log` | `jobapplier` | Deployment and rollback points (written by `deploy.sh`) |
+| `/opt/job-applier/app/.env`, `*.local.yaml` | `jobapplier`, 0600 | Private configuration |
+| `/opt/job-applier/app/resumes` | `jobapplier`, 0700 / PDFs 0600 | Resume PDFs |
+| `/opt/job-applier/bin/backup-state.sh` | `root`, 0755 | Installed copy of `deploy/bin/backup-state.sh` |
+| `/opt/job-applier/.local/bin/uv` | `jobapplier` | uv 0.12.12; Python 3.13 managed by uv |
+| `/etc/systemd/system/job-applier*.{service,timer}` | `root`, 0644 | Installed copies of `deploy/systemd/` |
+| `/swapfile`, `/etc/sysctl.d/99-job-applier-swap.conf` | `root` | 1 GiB swap, `vm.swappiness=10` |
 
-The switches are independent: Target Companies discovery can be re-enabled
-with Prepare still disabled (cards then carry every action except Prepare).
-LinkedIn `🛠 Prepare` is LLM cover-letter preparation, not ATS browser
-autofill, and is unaffected. Re-enabling Target Companies on the VPS raises the
-expected peak toward 340-400 MB; raise `MemoryMax` (for example to 500M) first.
+The repository copies in `deploy/` are identical to the installed files.
+`deploy.sh` never installs them; changing installed units, timers or the
+backup script is a separate, explicitly approved server change.
 
-Effective configuration:
+## Installation (fresh server)
 
-```dotenv
-# MacBook (unchanged behaviour; the keys can be omitted)
-TARGET_COMPANIES_ENABLED=true
-APPLICATION_PREPARE_ENABLED=true
+As root, with the existing private SSH authentication:
 
-# VPS phase 1
-TARGET_COMPANIES_ENABLED=false
-APPLICATION_PREPARE_ENABLED=false
-SMARTRECRUITERS_PREPARE_ENABLED=false
+```bash
+useradd --system --user-group --home-dir /opt/job-applier --create-home --shell /usr/sbin/nologin jobapplier
+install -d -o jobapplier -g jobapplier -m 0750 /opt/job-applier
+install -d -o root -g root -m 0755 /opt/job-applier/bin
+as() { runuser -u jobapplier -- env HOME=/opt/job-applier UV_PYTHON_PREFERENCE=only-managed "$@"; }
+as git clone https://github.com/XeniaSh/job_applier.git /opt/job-applier/app
+as git -C /opt/job-applier/app checkout --detach <approved-commit>
+install -d -o jobapplier -g jobapplier -m 0700 /opt/job-applier/app/data /opt/job-applier/app/data/backups
+as sh -c 'curl -LsSf https://astral.sh/uv/0.12.12/install.sh | env UV_NO_MODIFY_PATH=1 sh'
+as /opt/job-applier/.local/bin/uv python install 3.13
+cd /opt/job-applier/app && as /opt/job-applier/.local/bin/uv sync --frozen --no-dev --no-install-project --python 3.13
+install -m 0755 deploy/bin/backup-state.sh /opt/job-applier/bin/backup-state.sh
+install -m 0644 deploy/systemd/job-applier.service deploy/systemd/job-applier-backup.service \
+  deploy/systemd/job-applier-backup.timer /etc/systemd/system/
+systemctl daemon-reload
+systemd-analyze verify /etc/systemd/system/job-applier.service
 ```
 
-## State preservation and migration inventory
+Swap (only after confirming no existing swap configuration):
+`fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile`,
+an `/etc/fstab` entry `/swapfile none swap sw 0 0`, and `vm.swappiness=10` in
+`/etc/sysctl.d/99-job-applier-swap.conf`.
 
-Transfer (about 18 MB): `data/jobs.db` (all tables: pending backlog, LinkedIn
-and HH IMAP checkpoints, delivery and application history, attempts and
-outcomes, Telegram state and daily quotas, preparations, analysis and resume
-caches), `data/habr/*.json`, `data/uzum/*.json`,
-`data/target_company_analysis_cache.json` (needed by existing Target cards and
-future reactivation), `data/prepared/`, `.env`, `resume_profiles.local.yaml`,
-`candidate_profile.local.yaml` and `resumes/` (eight PDFs, directory layout
-preserved).
+**`uv sync --frozen --no-dev --no-install-project`** installs exactly the
+locked runtime dependencies. `--no-install-project` is currently necessary
+because `job_vacancy_analyzer.egg-info/` is tracked in Git: installing the
+project would rewrite those tracked files and leave the server checkout dirty,
+which blocks clean detached checkouts of later commits (`deploy.sh` refuses a
+dirty checkout). The service runs `python -m app` from the checkout directory,
+so the package does not need to be installed. If the tracked `egg-info` is
+removed from the repository later, this flag can be reconsidered.
 
-Do not transfer: `.venv/`, `.tools/`, `data/backups/`, older database copies,
-`data/debug/`, `data/job_applier.lock`, `.DS_Store`, `__pycache__`,
-`*.egg-info`, `PROGRESS.md`.
+**Never run `playwright install`** in phase 1: the Playwright Python package
+is part of the locked dependencies but is never imported while ATS Prepare is
+disabled, and no browser is needed.
 
-No macOS absolute paths were found in code, configuration, private YAML files
-or database rows. Private files are never copied into the development
-checkout or committed; `.env.*` (except `.env.example`) is git-ignored.
+Private configuration and state are then restored as described in
+[Disaster recovery](#disaster-recovery-after-total-vps-loss) before
+`systemctl enable --now job-applier.service job-applier-backup.timer`.
 
-- Consistent SQLite copies only: stop the instance, then
-  `sqlite3 data/jobs.db ".backup <snapshot>"` and `PRAGMA integrity_check`.
-- Transfer as one archive stream over SSH (`tar` preserves modification times,
-  which the Telegram resume cache uses), verify checksums, then restrict
-  permissions (`.env` and private YAML 0600, `data/` and `resumes/` 0700).
-- Daily local VPS backups (systemd timer, SQLite online backup API, integrity
-  check, JSON state included, 14-day retention), plus **periodic off-server
-  backups** (for example a pull to the MacBook).
+## systemd service and resource limits
 
-## Single active instance
+`deploy/systemd/job-applier.service` runs `python -m app run --verbose` as
+`jobapplier` from the checkout (relative paths `data/`, `resumes/`, `.env`).
 
-Never run two production instances against the same Telegram bot and mailbox
-state (`getUpdates` conflicts; both would mark mail read and advance
-checkpoints).
+| Setting | Value | Purpose |
+|---|---|---|
+| `MemoryHigh` / `MemoryMax` | 300M / 400M | Throttle, then cap the service's memory |
+| `MemorySwapMax` | 256M | Bound swap use by the service |
+| `CPUQuota` / `CPUWeight` / `IOWeight` | 60% / 50 / 50 | Keep CPU and I/O for the VPN services |
+| `Nice` / `OOMScoreAdjust` | 10 / 500 | Lower priority; killed first under global pressure |
+| `TasksMax` / `UMask` | 64 / 0077 | Bounded processes; private files by default |
+| `KillSignal=SIGINT`, `KillMode=mixed`, `TimeoutStopSec=90` | | Graceful shutdown through the application's KeyboardInterrupt path, which cancels IMAP helpers and joins the pipeline thread |
+| `Restart=on-failure`, `RestartSec=30`, start limit 5 per 15 min | | Automatic recovery |
+| `TZ=Pacific/Auckland` | | Readable log timestamps; quotas use the explicit `Pacific/Auckland` zone regardless |
 
-- Before the cutover, VPS checks use only Telegram `getMe`, never
-  `getUpdates`, and no text generation from the LLM provider.
-- During the cutover, the MacBook production `.env` is renamed to the
-  git-ignored `.env.migrated-to-vps` (mode 0600 preserved), so an accidental
-  start on the MacBook fails immediately. Reversible; performed only when the
-  cutover is explicitly approved.
+No inbound ports are opened. Outbound: Gmail IMAP (993), Telegram, OpenRouter,
+`career.habr.com`, `people.uzum.com`, plus GitHub and PyPI for updates.
+Never change journald, firewall, routing, SSH daemon, OpenVPN or Sing-box
+configuration as part of Job Applier work.
 
-## Staged migration
+## Standard deployment procedure
 
-0. Feature switches (this stage), installed and pushed after approval.
-1. Prepare the VPS while the MacBook keeps running: record a baseline (memory,
-   failed units, VPN service status, routes), create the account, swap and
-   checkout, install dependencies, verify outbound access, and install the unit
-   without starting it.
-2. Cutover: stop the MacBook instance, make the consistent copy, transfer,
-   rename the MacBook `.env`, apply the VPS switch values, verify resume paths.
-3. Start on the VPS and verify: lock acquired, the four collectors listed,
-   Target Companies reported disabled, IMAP checkpoints continuing from the
-   saved UIDs, no Telegram conflicts, card actions, quota continuity. Monitor
-   memory and VPN health for 48 hours.
+Used for every approved application update (see the authorization rules in
+[agent-workflow.md](agent-workflow.md)).
 
-## Updates and rollback
+On the Mac:
+1. Integrate the approved commits into local integration `main`.
+2. Run the publication checks on the outgoing commits.
+3. Push to `origin/main` (fast-forward only).
 
-- Update: fetch, confirm the approved `origin/main` commit, back up, stop,
-  record the previous commit, `git checkout --detach <sha>`,
-  `uv sync --frozen --no-dev`, start, verify logs. Code rollback: the same with
-  the recorded commit, restoring the pre-update backup if a schema change is
-  involved.
-- Migration rollback: stop and disable the VPS service, make a consistent
-  copy of the **latest VPS state**, transfer it back to the MacBook (keeping
-  the MacBook's pre-migration `data/` as a dated copy), restore the MacBook
-  `.env` name and start the MacBook instance. Never restart the MacBook on its
-  old database: checkpoints would move backwards and state recorded on the VPS
-  would be lost.
+On the VPS, from the local integration checkout at the pushed commit:
 
-After the migration, `docs/agent-workflow.md` must be updated so that
-installation means pushing to `origin/main` followed by a VPS deploy, and the
-"stop Job Applier first" rule applies to the VPS.
+```bash
+# 4-6: connect, verify the commit and health without changing anything
+ssh -i <ssh-key> root@<vps-host> 'bash -s -- --dry-run <commit>' < deploy/bin/deploy.sh
+# 7-13: deploy
+ssh -i <ssh-key> root@<vps-host> 'bash -s -- <commit>' < deploy/bin/deploy.sh
+```
+
+`deploy/bin/deploy.sh` performs steps 4-14:
+- fetches `origin`; requires a clean checkout and a target in `origin/main`
+  history;
+- reports direction (forward/rollback), changed files, whether runtime files
+  or dependencies changed, and any `deploy/` or `app/storage/` changes;
+- checks service state, available memory (default ≥ 250 MiB), free disk
+  (≥ 1 GiB) and the OpenVPN/Sing-box units;
+- **only non-runtime files changed** (docs, tests, `deploy/`, `*.md`):
+  advances the checkout without touching the service;
+- otherwise: graceful `systemctl stop`, confirms the lock was released, runs
+  the backup script (SQLite online backup + `integrity_check`), appends the
+  previous commit, target and backup name to `data/deploy-history.log`,
+  checks out the target, runs `uv sync --frozen --no-dev --no-install-project`
+  **only if `uv.lock` or `pyproject.toml` changed**, starts the service, waits
+  for `Job Applier started.`, and verifies service state, restart count,
+  resource limits, startup log lines, database `quick_check` and the VPN
+  units;
+- an unhealthy start stops with the previous commit, the backup name and the
+  rollback command.
+
+15. Report the deployed commit, previous commit, backup, health and the VPN
+    service status. Then watch the first cycle:
+    `journalctl -u job-applier -f`.
+
+Documentation-only changes are pushed without restarting production; running
+`deploy.sh` for them only advances the checkout.
+
+### Rollback
+
+```bash
+grep . /opt/job-applier/app/data/deploy-history.log | tail -5   # previous commit and backup
+ssh -i <ssh-key> root@<vps-host> 'bash -s -- --dry-run <previous-commit>' < deploy/bin/deploy.sh
+ssh -i <ssh-key> root@<vps-host> 'bash -s -- <previous-commit>' < deploy/bin/deploy.sh
+```
+
+- A rollback is an ordinary deployment of the previous commit: the current
+  state is backed up first and **kept**; state written by the newer version
+  stays in the database.
+- `deploy.sh` refuses to roll back across `app/storage/` changes. Check by
+  hand that the older code accepts the current schema (added tables/columns
+  are usually tolerated; renamed/removed columns or changed meanings are not)
+  before using `--allow-storage-rollback`. If compatibility cannot be
+  established, stop and report.
+- Never restore an old database over newer production state. Restoring a
+  backup is a separate, explicitly approved operation (below).
+
+## Backups
+
+`deploy/bin/backup-state.sh` (installed as `/opt/job-applier/bin/backup-state.sh`,
+run by `job-applier-backup.service` as `jobapplier`):
+
+| Included | Excluded |
+|---|---|
+| `data/jobs.db` (all tables: backlog, IMAP checkpoints, deliveries, application history, attempts and outcomes, Telegram state and quotas, preparations, analysis and resume caches), copied with the SQLite online backup API and verified with `PRAGMA integrity_check` | `.env`, `.env.*` |
+| `data/habr/`, `data/uzum/` JSON state | `resume_profiles.local.yaml`, `candidate_profile.local.yaml` |
+| `data/target_company_analysis_cache.json` | `resumes/` PDFs |
+| `data/prepared/` (prepared cover letters, PDF and TXT) | `data/deploy-history.log`, lock file, older backups |
+
+- Schedule: `job-applier-backup.timer`, daily at **04:00 server local time**
+  (the server's zone is `Europe/Vilnius`, so about 15:00-16:00 in
+  Pacific/Auckland depending on daylight saving), plus a random delay of up to
+  10 minutes; `Persistent=true` catches up after downtime.
+- Retention: archives older than 14 days are deleted after each successful
+  backup. Each archive is about 2 MB.
+- Archives are `job-applier-state-<UTC timestamp>.tgz`, mode 0600, in
+  `data/backups/` (0700). They are git-ignored by name anywhere in the
+  repository as well as by the ignored `data/` directory.
+- The backup runs safely while the service is running (online backup).
+  On-demand: `systemctl start job-applier-backup.service`, result in
+  `journalctl -u job-applier-backup.service`.
+
+### Download backups to the Mac (on demand)
+
+From the local integration checkout:
+
+```bash
+JOB_APPLIER_SSH_TARGET=root@<vps-host> JOB_APPLIER_SSH_KEY=<ssh-key> deploy/bin/pull-backups.sh
+```
+
+It downloads only archives not already present into `data/vps-backups/`
+(git-ignored, 0700), verifies each archive's database with
+`PRAGMA integrity_check` before keeping it (0600), never overwrites or deletes
+local archives, and refuses any destination inside the repository that Git
+would not ignore. Run it weekly and before risky operations; prune old local
+archives by hand. No paid storage or extra service is used.
+
+### Integrity verification
+
+```bash
+t=$(mktemp -d) && tar -xzf <archive> -C "$t" && \
+python3 -c 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("PRAGMA integrity_check").fetchone()[0])' "$t/jobs.db"; rm -rf "$t"
+```
+
+### Restore (explicit approval required)
+
+Only when the live database is lost or corrupted, accepting the loss of state
+written after the archive was taken:
+
+1. `systemctl stop job-applier.service`.
+2. Preserve the current state: copy `data/jobs.db` and the JSON state to a
+   dated directory under `data/backups/` (even if damaged).
+3. Extract the chosen archive into a temporary directory and verify it.
+4. As `jobapplier`, copy `jobs.db`, `habr/`, `uzum/`,
+   `target_company_analysis_cache.json` and `prepared/` into `data/`
+   (mode 0600, directories 0700).
+5. Start the service and check that the IMAP checkpoints continue
+   incrementally and nothing is re-delivered unexpectedly. Mail processed
+   after the archive was taken may be processed again; deliveries are
+   deduplicated against the restored history only.
+
+## Disaster recovery after total VPS loss
+
+1. Provision a server and repeat [Installation](#installation-fresh-server)
+   at the last deployed commit (the latest `origin/main` commit reported as
+   deployed).
+2. Restore runtime state from the newest archive in the Mac's
+   `data/vps-backups/` (see Restore). The loss window is the time since that
+   archive was downloaded; the daily VPS backups are lost with the server.
+3. Restore private configuration, which the daily backups deliberately do not
+   contain, from the local integration checkout on the Mac:
+   - `.env.migrated-to-vps` → `.env` on the server. It is the pre-migration
+     copy: re-apply the VPS settings (`TARGET_COMPANIES_ENABLED=false`,
+     `APPLICATION_PREPARE_ENABLED=false`,
+     `SMARTRECRUITERS_PREPARE_ENABLED=false`) and keep a single
+     `LINKEDIN_EMAIL_MARK_AS_READ` entry with the value production uses;
+   - `resume_profiles.local.yaml`, `candidate_profile.local.yaml` and the
+     eight `resumes/` PDFs (directory layout preserved).
+   Transfer as one `tar` stream over SSH, verify checksums, set ownership to
+   `jobapplier`, files 0600 and directories 0700.
+4. Run the credential checks (Telegram `getMe`, IMAP login and `STATUS`, LLM
+   key status; never `getUpdates`), then enable the service and backup timer.
+
+Keep the Mac copies current: whenever private configuration or a resume file
+is changed on the VPS, apply the same change to the Mac copy (or the
+reverse), otherwise disaster recovery restores outdated configuration.
+
+## Monitoring
+
+```bash
+systemctl status job-applier --no-pager
+systemctl show job-applier -p NRestarts,MemoryCurrent,CPUUsageNSec
+journalctl -u job-applier -f
+journalctl -u job-applier --since "-1h" | grep -E "Timing:|Telegram:|rror|onflict"
+cat /sys/fs/cgroup/system.slice/job-applier.service/memory.events
+grep VmHWM /proc/$(systemctl show -p MainPID --value job-applier)/status
+free -m; swapon --show
+systemctl list-timers job-applier-backup.timer; ls -lh /opt/job-applier/app/data/backups/
+systemctl show openvpn-server@server sing-box -p ActiveState,NRestarts
+```
+
+Ubuntu 22.04's kernel has no cgroup `memory.peak`; the main process high-water
+mark (`VmHWM`) and `memory.events` (`high`, `max`, `oom_kill`) are the
+available peak indicators.
+
+## Resume registry changes
+
+Get resume, Other profile and Cover letter reload `resume_profiles.local.yaml`
+and check the PDF on every action. The analyzer's resume selection and the
+prepared-card Resume PDF path map read the registry once at startup, so a
+change to the registry *contents* takes full effect only after a restart
+(which needs approval as a private configuration change). Replacing a PDF at
+an unchanged path needs no restart.

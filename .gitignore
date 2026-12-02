@@ -9,6 +9,8 @@ __pycache__/
 *.pyc
 data/
 data/debug/
+# Production runtime-state backup archives, wherever they are downloaded.
+job-applier-state-*.tgz
 *.eml
 resumes/*.pdf
 resumes/**/*.pdf

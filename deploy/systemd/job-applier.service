@@ -1,0 +1,38 @@
+[Unit]
+Description=Job Applier
+Documentation=https://github.com/XeniaSh/job_applier/blob/main/docs/vps-deployment.md
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=900
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=jobapplier
+Group=jobapplier
+WorkingDirectory=/opt/job-applier/app
+Environment=TZ=Pacific/Auckland PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/job-applier/app/.venv/bin/python -m app run --verbose
+# SIGINT reaches the application's KeyboardInterrupt shutdown path.
+KillSignal=SIGINT
+KillMode=mixed
+TimeoutStopSec=90
+Restart=on-failure
+RestartSec=30
+MemoryAccounting=yes
+MemoryHigh=300M
+MemoryMax=400M
+MemorySwapMax=256M
+CPUAccounting=yes
+CPUQuota=60%
+CPUWeight=50
+IOWeight=50
+Nice=10
+OOMScoreAdjust=500
+TasksMax=64
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
