@@ -48,6 +48,10 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$TARGET" ] || { echo "usage: deploy.sh [--dry-run] [--no-fetch] [--allow-storage-rollback] <commit>" >&2; exit 2; }
 [ "$(id -u)" -eq 0 ] || { echo "run as root (service control); git and uv run as $APP_USER" >&2; exit 2; }
+# Commands run as $APP_USER inherit the working directory; root's (for example
+# /root over SSH) is not accessible to it, which made the backup's retention
+# step fail after the service had been stopped (2026-12-02).
+cd /
 
 log() { printf '[deploy %s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 die() { log "STOP: $*"; exit 1; }
