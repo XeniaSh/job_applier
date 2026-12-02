@@ -174,8 +174,15 @@ ssh -i <ssh-key> root@<vps-host> 'bash -s -- <commit>' < deploy/bin/deploy.sh
   for `Job Applier started.`, and verifies service state, restart count,
   resource limits, startup log lines, database `quick_check` and the VPN
   units;
-- an unhealthy start stops with the previous commit, the backup name and the
-  rollback command.
+- if anything fails after the graceful stop but **before** the checkout or
+  dependencies change (for example the pre-deployment backup), the unchanged
+  version is started again and verified, the deployment is not continued, and
+  the run exits with code 3 (recovered) or 4 (recovery failed; manual
+  intervention required); the attempt is recorded in `deploy-history.log` as
+  `mode=aborted-before-change`;
+- an unhealthy start after the checkout is never recovered automatically: it
+  stops (exit 1) with the previous commit, the backup name and the rollback
+  command. Databases are never restored automatically.
 
 15. Report the deployed commit, previous commit, backup, health and the VPN
     service status. Then watch the first cycle:

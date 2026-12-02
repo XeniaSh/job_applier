@@ -17,6 +17,14 @@
 #   recorded, checkout, dependency sync only when uv.lock/pyproject.toml
 #   changed, start, health verification.
 # - deploy/ changes are reported but never installed automatically.
+# - If anything fails after the service was stopped but before the checkout or
+#   dependencies change (for example the pre-deployment backup), the unchanged
+#   version is started again and verified; the deployment is not continued.
+#   Nothing is restored or rolled back automatically after a checkout change.
+#
+# Exit codes: 0 deployed (or nothing to do), 1 refused/failed (service state
+# as reported), 2 usage, 3 failed before any change and the original service
+# was recovered healthy, 4 recovery of the original service failed.
 set -euo pipefail
 
 APP_USER="${JOB_APPLIER_USER:-jobapplier}"
@@ -29,6 +37,7 @@ WATCH_UNITS="${JOB_APPLIER_WATCH_UNITS:-openvpn-server@server sing-box}"
 MIN_AVAILABLE_MB="${JOB_APPLIER_MIN_AVAILABLE_MB:-250}"
 MIN_DISK_MB="${JOB_APPLIER_MIN_DISK_MB:-1024}"
 START_TIMEOUT="${JOB_APPLIER_START_TIMEOUT:-90}"
+SETTLE_SECONDS="${JOB_APPLIER_SETTLE_SECONDS:-5}"
 MEMINFO="${JOB_APPLIER_MEMINFO:-/proc/meminfo}"
 HISTORY="$APP/data/deploy-history.log"
 # Paths whose changes never affect the running process.
@@ -57,6 +66,53 @@ log() { printf '[deploy %s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 die() { log "STOP: $*"; exit 1; }
 as_app() { runuser -u "$APP_USER" -- env HOME="$BASE" UV_PYTHON_PREFERENCE=only-managed "$@"; }
 git_app() { as_app git -C "$APP" "$@"; }
+
+# Start the service and verify health: startup line, active state, database.
+start_and_verify() {
+  local since started=0
+  since="$(date '+%F %T')"
+  systemctl start "$SERVICE" || true
+  for _ in $(seq 1 "$START_TIMEOUT"); do
+    if journalctl -u "$SERVICE" --since "$since" -o cat --no-pager | grep -q "Job Applier started."; then started=1; break; fi
+    [ "$(systemctl is-active "$SERVICE" || true)" = failed ] && break
+    sleep 1
+  done
+  sleep "$SETTLE_SECONDS"
+  START_STATE="$(systemctl is-active "$SERVICE" || true)"
+  log "service=$START_STATE restarts=$(systemctl show -p NRestarts --value "$SERVICE") $(systemctl show -p MemoryCurrent,MemoryHigh,MemoryMax,MemorySwapMax,CPUQuotaPerSecUSec "$SERVICE" | tr '\n' ' ')"
+  journalctl -u "$SERVICE" --since "$since" -o cat --no-pager | grep -E "Lock file created|disabled|Job Applier started|Traceback|Error|rror:" | head -20 || true
+  START_QUICK="$(as_app "$APP/.venv/bin/python" -I -c "import sqlite3; print(sqlite3.connect('file:$APP/data/jobs.db?mode=ro', uri=True).execute('PRAGMA quick_check').fetchone()[0])" 2>&1 || true)"
+  log "database quick_check=$START_QUICK"
+  for unit in $WATCH_UNITS; do log "watch $unit: $(systemctl is-active "$unit" || true) restarts=$(systemctl show -p NRestarts --value "$unit")"; done
+  [ "$started" -eq 1 ] && [ "$START_STATE" = active ] && [ "$START_QUICK" = ok ]
+}
+
+# PHASE=stopped_unchanged only between our graceful stop and the checkout.
+PHASE=preflight
+record_abort() {
+  echo "$(date -u +%FT%TZ) from=$CURRENT_SHA to=$TARGET_SHA mode=aborted-before-change recovered=$1" \
+    | as_app tee -a "$HISTORY" >/dev/null 2>&1 || true
+}
+recover_unchanged() {
+  local rc=$?
+  [ "$rc" -ne 0 ] && [ "$PHASE" = stopped_unchanged ] || return 0
+  trap - EXIT
+  log "RECOVERY: deployment failed after the service was stopped and before any checkout or dependency change; restarting unchanged production $(short "$CURRENT_SHA")"
+  if [ "$(git_app rev-parse HEAD 2>/dev/null || true)" != "$CURRENT_SHA" ]; then
+    record_abort no
+    log "RECOVERY FAILED: checkout no longer at $(short "$CURRENT_SHA"); service left stopped; manual intervention required"
+    exit 4
+  fi
+  if start_and_verify; then
+    record_abort yes
+    log "RECOVERY OK: unchanged production $(short "$CURRENT_SHA") is running and healthy; deployment of $(short "$TARGET_SHA") was NOT performed"
+    exit 3
+  fi
+  record_abort no
+  log "RECOVERY FAILED: unchanged production $(short "$CURRENT_SHA") is not healthy (service=$START_STATE quick_check=$START_QUICK); manual intervention required"
+  exit 4
+}
+trap recover_unchanged EXIT
 
 # 1. Commit verification
 [ "$FETCH" -eq 1 ] && git_app fetch --quiet origin
@@ -108,12 +164,14 @@ if [ "$ACTIVE" = active ] || [ "$ACTIVE" = activating ]; then
   log "stopping $SERVICE (SIGINT, graceful)"; systemctl stop "$SERVICE"
 fi
 [ "$(systemctl is-active "$SERVICE" || true)" != active ] || die "service did not stop"
-[ ! -e "$APP/data/job_applier.lock" ] || die "lock file still present after stop; inspect before continuing (service left stopped)"
-BACKUP_LINE="$(as_app env JOB_APPLIER_APP="$APP" "$BACKUP_SCRIPT")" || die "pre-deployment backup failed; service left stopped at $(short "$CURRENT_SHA"): start it with systemctl start $SERVICE"
+if [ "$ACTIVE" = active ] || [ "$ACTIVE" = activating ]; then PHASE=stopped_unchanged; fi  # we stopped it
+[ ! -e "$APP/data/job_applier.lock" ] || die "lock file still present after stop"
+BACKUP_LINE="$(as_app env JOB_APPLIER_APP="$APP" "$BACKUP_SCRIPT")" || die "pre-deployment backup failed; not deploying $(short "$TARGET_SHA")"
 log "$BACKUP_LINE"
 ARCHIVE="$(printf '%s' "$BACKUP_LINE" | grep -oE 'job-applier-state-[0-9TZ]+\.tgz')"
 
-# 4. Rollback point, checkout, dependencies
+# 4. Rollback point, checkout, dependencies (no automatic recovery from here on)
+PHASE=changing
 echo "$(date -u +%FT%TZ) from=$CURRENT_SHA to=$TARGET_SHA mode=restart direction=$DIRECTION backup=$ARCHIVE" | as_app tee -a "$HISTORY" >/dev/null
 git_app -c advice.detachedHead=false checkout --quiet --detach "$TARGET_SHA"
 if [ "$NEEDS_SYNC" -eq 1 ]; then
@@ -122,22 +180,8 @@ if [ "$NEEDS_SYNC" -eq 1 ]; then
 fi
 
 # 5. Start and verify
-SINCE="$(date '+%F %T')"
-systemctl start "$SERVICE"
-STARTED=0
-for _ in $(seq 1 "$START_TIMEOUT"); do
-  if journalctl -u "$SERVICE" --since "$SINCE" -o cat --no-pager | grep -q "Job Applier started."; then STARTED=1; break; fi
-  [ "$(systemctl is-active "$SERVICE" || true)" = failed ] && break
-  sleep 1
-done
-sleep 5
-STATE="$(systemctl is-active "$SERVICE" || true)"
-log "service=$STATE restarts=$(systemctl show -p NRestarts --value "$SERVICE") $(systemctl show -p MemoryCurrent,MemoryHigh,MemoryMax,MemorySwapMax,CPUQuotaPerSecUSec "$SERVICE" | tr '\n' ' ')"
-journalctl -u "$SERVICE" --since "$SINCE" -o cat --no-pager | grep -E "Lock file created|disabled|Job Applier started|Traceback|Error|rror:" | head -20 || true
-QUICK="$(as_app "$APP/.venv/bin/python" -I -c "import sqlite3; print(sqlite3.connect('file:$APP/data/jobs.db?mode=ro', uri=True).execute('PRAGMA quick_check').fetchone()[0])" 2>&1 || true)"
-log "database quick_check=$QUICK"
-for unit in $WATCH_UNITS; do log "watch $unit: $(systemctl is-active "$unit" || true) restarts=$(systemctl show -p NRestarts --value "$unit")"; done
-if [ "$STARTED" -ne 1 ] || [ "$STATE" != active ] || [ "$QUICK" != ok ]; then
+if ! start_and_verify; then
   die "deployment of $(short "$TARGET_SHA") is unhealthy. Previous commit $(short "$CURRENT_SHA"), backup $ARCHIVE. Inspect logs; roll back with: deploy.sh $(short "$CURRENT_SHA") (state written since start is kept; do not restore the backup blindly)"
 fi
+PHASE=done
 log "deployed $(short "$TARGET_SHA") (previous $(short "$CURRENT_SHA"), backup $ARCHIVE)"
