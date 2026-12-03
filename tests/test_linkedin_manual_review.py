@@ -52,6 +52,7 @@ class _Env:
         self.db = tmp_path / "jobs.db"
         self.now = [DAY]
         self.limit = limit
+        self.carryover = None  # LINKEDIN_MANUAL_REVIEW_CARRYOVER_DAILY_LIMIT (unset: previous behaviour)
         self.sent: list[str] = []
         self.fail_sends = False
         monkeypatch.setattr(cli, "TelegramDeliveryStorage", lambda *a, **k: TelegramDeliveryStorage(db_path=self.db))
@@ -91,7 +92,8 @@ class _Env:
 
         settings = SimpleNamespace(linkedin_manual_review_daily_limit=self.limit,
                                    linkedin_manual_review_timezone="Pacific/Auckland",
-                                   linkedin_manual_review_lookback_days=7)
+                                   linkedin_manual_review_lookback_days=7,
+                                   linkedin_manual_review_carryover_daily_limit=self.carryover)
         # The lookback is computed from the injected clock against stored cached_at values.
         return cli._run_linkedin_manual_review(settings=settings, deliveries=TelegramDeliveryStorage(db_path=self.db),  # noqa: SLF001
                                                telegram_client=Client(), chat_id=CHAT, dry_run=dry_run,

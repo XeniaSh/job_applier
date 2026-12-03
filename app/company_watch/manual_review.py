@@ -104,6 +104,23 @@ def adjust_incomplete_evaluation(evaluation, *, title: str, content_completeness
     return evaluation
 
 
+# Recruitment agencies and job aggregators, recognised only by an explicit
+# company-name marker. Used for ordering (direct employers first), never to
+# exclude a vacancy; an unrecognised intermediary simply ranks as an employer.
+_INTERMEDIARY = re.compile(
+    r"\b(?:recruit\w*|staffing|headhunt\w*|talent (?:solutions|acquisition|partners)|careers|"
+    r"jobgether|free-work|sotalent|hays|randstad|robert half|michael page|page personnel|adecco|"
+    r"manpower|harvey nash|anson mccade|fynity|tenth revolution|jefferson frank|nigel frank|"
+    r"computer futures|experis|hirexa|jobot)\b",
+    re.IGNORECASE,
+)
+
+
+def is_known_intermediary(company: str | None) -> bool:
+    """True only when the company name explicitly marks a recruiter or aggregator."""
+    return bool(_INTERMEDIARY.search(company or ""))
+
+
 @dataclass(frozen=True)
 class ManualReviewAssessment:
     eligible: bool
@@ -149,6 +166,7 @@ def assess_manual_review(*, vacancy, evaluation, feasibility, selection, recomme
         0 if remote else 1,
         1 if _LOCAL_LANGUAGE_TITLE.search(vacancy.title or "") else 0,
         0 if evaluation.decision == Decision.STRONG_MATCH else 1,
+        1 if is_known_intermediary(vacancy.company) else 0,
     )
     decision = "STRONG" if evaluation.decision == Decision.STRONG_MATCH else "POTENTIAL"
     return ManualReviewAssessment(True, MANUAL_REVIEW, f"{evidence.reason} ({decision}); {remote_note}",
@@ -166,44 +184,77 @@ class ManualReviewQuota:
     A slot is reserved before the send and released if the send fails, so a
     crash can only under-use the quota, never exceed it. Identities are
     deduplicated, and the ledger resets when the configured local day changes.
+    Carry-over identities (first discovered before the current local day) are
+    tracked separately so a carry-over cap can be enforced. A ledger written
+    before carry-over tracking existed has no ``carryover`` key: all of its
+    identities then count as carry-over, so the cap can never be exceeded.
     """
 
     def __init__(self, store: StateStore, *, limit: int, timezone_name: str,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time, carryover_limit: int | None = None) -> None:
         self._store = store
         self.limit = max(0, int(limit))
+        self.carryover_limit = self.limit if carryover_limit is None else max(0, min(self.limit, int(carryover_limit)))
         self._zone = ZoneInfo(timezone_name)
         self._clock = clock
 
     def day(self) -> str:
         return datetime.fromtimestamp(self._clock(), tz=timezone.utc).astimezone(self._zone).date().isoformat()
 
-    def used(self) -> list[str]:
+    def local_day_of(self, iso_timestamp: str | None) -> str | None:
+        """Local quota day of a UTC ISO timestamp, or None when it is missing or unreadable."""
+        if not iso_timestamp:
+            return None
+        try:
+            moment = datetime.fromisoformat(iso_timestamp.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        return moment.astimezone(self._zone).date().isoformat()
+
+    def _ledger(self) -> tuple[list[str], list[str]]:
         raw = self._store.get_state(QUOTA_STATE_KEY)
         try:
             data = json.loads(raw) if raw else {}
         except ValueError:
             data = {}
         if not isinstance(data, dict) or data.get("day") != self.day():
-            return []
-        return [str(i) for i in data.get("identities", []) if isinstance(i, str)]
+            return [], []
+        identities = [str(i) for i in data.get("identities", []) if isinstance(i, str)]
+        if "carryover" not in data:
+            return identities, list(identities)
+        carryover = [str(i) for i in data.get("carryover", []) if isinstance(i, str) and i in identities]
+        return identities, carryover
+
+    def used(self) -> list[str]:
+        return self._ledger()[0]
+
+    def used_carryover(self) -> list[str]:
+        return self._ledger()[1]
 
     def remaining(self) -> int:
         return max(0, self.limit - len(self.used()))
 
-    def reserve(self, identity: str) -> bool:
-        used = self.used()
+    def remaining_carryover(self) -> int:
+        return max(0, min(self.remaining(), self.carryover_limit - len(self.used_carryover())))
+
+    def reserve(self, identity: str, *, carryover: bool = False) -> bool:
+        used, carried = self._ledger()
         if identity in used:
             return True
         if len(used) >= self.limit:
             return False
-        self._save(used + [identity])
+        if carryover and len(carried) >= self.carryover_limit:
+            return False
+        self._save(used + [identity], carried + [identity] if carryover else carried)
         return True
 
     def release(self, identity: str) -> None:
-        used = self.used()
+        used, carried = self._ledger()
         if identity in used:
-            self._save([i for i in used if i != identity])
+            self._save([i for i in used if i != identity], [i for i in carried if i != identity])
 
-    def _save(self, identities: list[str]) -> None:
-        self._store.set_state(QUOTA_STATE_KEY, json.dumps({"day": self.day(), "identities": identities}))
+    def _save(self, identities: list[str], carryover: list[str]) -> None:
+        self._store.set_state(QUOTA_STATE_KEY, json.dumps(
+            {"day": self.day(), "identities": identities, "carryover": carryover}))

@@ -704,6 +704,15 @@ class TelegramDeliveryStorage:
         _ = current_status
         return "ok", previous_status
 
+    def get_history_first_seen(self, source: str, external_id: str) -> str | None:
+        """First-discovery time (UTC ISO). application_history.first_seen_at is never overwritten."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "select first_seen_at from application_history where source = ? and external_id = ?",
+                (source, external_id),
+            ).fetchone()
+        return str(row[0]) if row is not None and row[0] else None
+
     def get_history_status(self, source: str, external_id: str) -> str | None:
         """Return application_history.current_status for this vacancy identity."""
         with self._connect() as conn:

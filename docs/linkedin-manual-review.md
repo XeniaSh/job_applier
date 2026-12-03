@@ -35,12 +35,21 @@ example "No Java/Kotlin/JVM requirement is explicitly present") is shown as
 POTENTIAL for an incomplete card whose title names Java. It never becomes STRONG,
 and technical blockers still win. A complete description keeps its verdict.
 
-Ranking, best first:
+Fresh cards (first discovered on the current quota day) are always considered
+before carry-overs (first discovered on an earlier day). Within each group,
+ranking, best first:
 1. explicit Java/Kotlin backend or Java-based AI roles, before full-stack/alternative titles;
 2. remote before office/hybrid with unknown relocation;
 3. English titles before local-language titles;
 4. STRONG before POTENTIAL;
-5. newest first.
+5. direct employers before companies whose name explicitly marks a recruiter
+   or aggregator (Jobgether, "... Recruitment", Randstad, ...; ordering only);
+6. most recently discovered first.
+
+First discovery is `application_history.first_seen_at`, which is written once
+and never overwritten. It is not the publication date: a LinkedIn email does not
+carry one, so publication stays unknown. A card without a history row counts
+as a carry-over.
 
 There is no minimum fill: generic titles without Java evidence stay RETAIN even
 when slots remain.
@@ -56,13 +65,22 @@ an evidenced restriction are excluded. Office roles say relocation is unknown.
 ## Quota
 
 - `LINKEDIN_MANUAL_REVIEW_DAILY_LIMIT` (default 5, 0 disables, max 50).
+- `LINKEDIN_MANUAL_REVIEW_CARRYOVER_DAILY_LIMIT` (default unset, 0–50): the most
+  daily slots carry-over cards may use. Unset keeps the previous behaviour
+  (carry-overs may use the whole daily limit). Fresh cards may use every
+  remaining slot. There is no time-of-day rule: eligible cards are sent in the
+  normal discovery cycle, so carry-overs may go out right after the midnight
+  reset, but never more than this cap. Recommended production values:
+  daily limit 20, carry-over limit 5.
 - `LINKEDIN_MANUAL_REVIEW_TIMEZONE` (default `Pacific/Auckland`, IANA name,
   validated at startup) defines the calendar day.
 - `LINKEDIN_MANUAL_REVIEW_LOOKBACK_DAYS` (default 7, 1–30): how far back RETAIN
   cards are reconsidered, by prepare-cache time.
 
 The ledger is one key (`linkedin_manual_review_quota`) in the existing
-`telegram_state` table. Each identity is reserved before sending and released
+`telegram_state` table: `{"day", "identities", "carryover"}`. A ledger written
+before carry-over tracking has no `carryover` list; all its identities then
+count as carry-over, so the cap cannot be exceeded on the upgrade day. Each identity is reserved before sending and released
 if the send fails, so restarts and crashes can never exceed the limit (a crash
 can at most leave one slot unused). Unselected cards stay in the prepare cache
 and are reconsidered on later days within the lookback.

@@ -95,6 +95,11 @@ class Settings(PrepareFeatureSettings):
     linkedin_email_collection_timeout_seconds: float = 75.0
     # Bounded CHECK_MANUALLY delivery of incomplete LinkedIn RETAIN cards; 0 disables it.
     linkedin_manual_review_daily_limit: int = Field(default=5, ge=0, le=50)
+    # At most this many of the daily slots may go to carry-over cards (first
+    # discovered before the current local day). Unset keeps the previous
+    # behaviour: carry-overs may use the whole daily limit. Fresh cards are
+    # always considered first and may use every remaining slot.
+    linkedin_manual_review_carryover_daily_limit: int | None = Field(default=None, ge=0, le=50)
     linkedin_manual_review_timezone: str = "Pacific/Auckland"
     linkedin_manual_review_lookback_days: int = Field(default=7, ge=1, le=30)
     # HH saved-search email discovery (same IMAP account as LinkedIn email,

@@ -4610,6 +4610,8 @@ class _ManualReviewOutcome:
     title: str
     outcome: str  # MANUAL_REVIEW sent, QUOTA_EXHAUSTED, SEND_FAILED, or the ineligibility class
     reason: str
+    fresh: bool | None = None  # first discovered on the current quota day (None: not an eligible candidate)
+    first_seen_at: str | None = None
 
 
 @dataclass
@@ -4618,8 +4620,12 @@ class _ManualReviewReport:
     day: str = ""
     limit: int = 0
     used_before: int = 0
+    carryover_limit: int = 0
+    carryover_used_before: int = 0
     outcomes: list[_ManualReviewOutcome] = field(default_factory=list)
     selected: list[str] = field(default_factory=list)
+    fresh_selected: list[str] = field(default_factory=list)
+    carryover_selected: list[str] = field(default_factory=list)
 
     def by_id(self) -> dict[str, _ManualReviewOutcome]:
         return {o.external_id: o for o in self.outcomes}
@@ -4673,8 +4679,11 @@ def _run_linkedin_manual_review(
     if limit <= 0:
         return _ManualReviewReport(enabled=False)
     quota = ManualReviewQuota(deliveries, limit=limit, timezone_name=settings.linkedin_manual_review_timezone,
-                              clock=clock)
-    report = _ManualReviewReport(enabled=True, day=quota.day(), limit=limit, used_before=len(quota.used()))
+                              clock=clock,
+                              carryover_limit=getattr(settings, "linkedin_manual_review_carryover_daily_limit", None))
+    report = _ManualReviewReport(enabled=True, day=quota.day(), limit=limit, used_before=len(quota.used()),
+                                 carryover_limit=quota.carryover_limit,
+                                 carryover_used_before=len(quota.used_carryover()))
     try:
         constraints = load_candidate_constraints()
     except CandidateConstraintsLoadError:
@@ -4725,8 +4734,14 @@ def _run_linkedin_manual_review(
         if not assessment.eligible:
             report.outcomes.append(_ManualReviewOutcome(external_id, title, assessment.outcome, assessment.reason))
             continue
+        # First discovery (application_history.first_seen_at, never overwritten)
+        # decides fresh versus carry-over. It is not the publication date, which
+        # a LinkedIn email does not carry. Without it the card is treated as a
+        # carry-over, the conservative choice.
+        first_seen_at = deliveries.get_history_first_seen(MANUAL_REVIEW_SOURCE, external_id)
+        fresh = first_seen_at is not None and quota.local_day_of(first_seen_at) == report.day
         try:
-            recency = datetime.fromisoformat(vacancy.published_at or row.get("cached_at") or "").timestamp()
+            recency = datetime.fromisoformat(first_seen_at or row.get("cached_at") or "").timestamp()
         except ValueError:
             recency = 0.0
         identity = f"{MANUAL_REVIEW_SOURCE}:{external_id}"
@@ -4738,34 +4753,54 @@ def _run_linkedin_manual_review(
                                                  "Limited manual review: " + assessment.reason),
             telegram_eligible=True, manual_review=True, manual_review_note=assessment.remote_note,
         )
-        candidates.append((assessment.rank, -recency, item, assessment.reason))
+        candidates.append((assessment.rank, -recency, item, assessment.reason, fresh, first_seen_at))
 
-    candidates.sort(key=lambda entry: (entry[0], entry[1]))
+    # Fresh cards first (they may use every remaining slot), then carry-overs
+    # up to the carry-over cap. Unused slots stay unused: only eligible cards
+    # are candidates, so nothing irrelevant is sent to fill the quota.
+    candidates.sort(key=lambda entry: (0 if entry[4] else 1, entry[0], entry[1]))
     remaining = quota.remaining()
-    for position, (_, _, item, reason) in enumerate(candidates):
+    carryover_remaining = quota.remaining_carryover()
+    for _, _, item, reason, fresh, first_seen_at in candidates:
         external_id = item.storage_external_id or ""
-        if position >= remaining:
-            report.outcomes.append(_ManualReviewOutcome(external_id, item.title, "QUOTA_EXHAUSTED",
+
+        def outcome(kind: str, text: str) -> _ManualReviewOutcome:
+            return _ManualReviewOutcome(external_id, item.title, kind, text, fresh=fresh, first_seen_at=first_seen_at)
+
+        if remaining <= 0:
+            report.outcomes.append(outcome("QUOTA_EXHAUSTED",
                 f"daily manual-review quota {limit} reached for {report.day}; kept for later: {reason}"))
             continue
+        if not fresh and carryover_remaining <= 0:
+            report.outcomes.append(outcome("QUOTA_EXHAUSTED",
+                f"carry-over limit {quota.carryover_limit} reached for {report.day} (daily quota not exhausted); "
+                f"kept for later: {reason}"))
+            continue
         if dry_run:
+            remaining -= 1
+            carryover_remaining -= 0 if fresh else 1
             report.selected.append(external_id)
-            report.outcomes.append(_ManualReviewOutcome(external_id, item.title, MANUAL_REVIEW, "would send: " + reason))
+            (report.fresh_selected if fresh else report.carryover_selected).append(external_id)
+            report.outcomes.append(outcome(MANUAL_REVIEW, "would send: " + reason))
             continue
         identity = item.identity or external_id
-        if not quota.reserve(identity):
-            report.outcomes.append(_ManualReviewOutcome(external_id, item.title, "QUOTA_EXHAUSTED",
-                                                        f"daily manual-review quota {limit} reached for {report.day}"))
+        if not quota.reserve(identity, carryover=not fresh):
+            remaining, carryover_remaining = quota.remaining(), quota.remaining_carryover()
+            report.outcomes.append(outcome("QUOTA_EXHAUSTED",
+                                           f"daily manual-review quota {limit} reached for {report.day}"))
             continue
         _deliver_pipeline_items(pipeline=PipelineResult(items=[item]), deliveries=deliveries,
                                 telegram_client=telegram_client, chat_id=chat_id)
         if item.telegram_delivered:
+            remaining -= 1
+            carryover_remaining -= 0 if fresh else 1
             report.selected.append(external_id)
-            report.outcomes.append(_ManualReviewOutcome(external_id, item.title, MANUAL_REVIEW, "sent: " + reason))
+            (report.fresh_selected if fresh else report.carryover_selected).append(external_id)
+            report.outcomes.append(outcome(MANUAL_REVIEW, "sent: " + reason))
         else:
             quota.release(identity)  # failed or raced with a delivery/user decision: slot returns
-            report.outcomes.append(_ManualReviewOutcome(external_id, item.title, "SEND_FAILED" if item.error else
-                                                        "NOT_SENT", item.error or "already delivered or decided"))
+            report.outcomes.append(outcome("SEND_FAILED" if item.error else "NOT_SENT",
+                                           item.error or "already delivered or decided"))
     return report
 
 
