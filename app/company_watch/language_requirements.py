@@ -118,21 +118,32 @@ def _clause_supported_alternative(clause: str, supported: frozenset[str]) -> boo
     return bool(set(_named_languages(clause)) & supported)
 
 
+# Within a clause that also contains optional wording, an optional phrase
+# ("French a plus") must not cancel a mandatory one ("Fluent German required").
+_SEGMENT_SPLIT = re.compile(r",|\bbut\b|\bwhile\b|\bwhereas\b|\bа также\b|\bно\b", re.IGNORECASE)
+
+
+def _segments(clause: str, *, optional_check: bool) -> list[str]:
+    """Clause parts to evaluate: the whole clause, or its non-optional parts when optional wording is present."""
+    if not optional_check or not _OPTIONAL.search(clause):
+        return [clause]
+    return [part.strip() for part in _SEGMENT_SPLIT.split(clause) if part.strip() and not _OPTIONAL.search(part)]
+
+
 def _scan(text: str, pattern: re.Pattern, source: str, supported: frozenset[str],
           *, optional_check: bool, requires: re.Pattern | None = None) -> LanguageRequirement | None:
     for clause in _CLAUSE_SPLIT.split(text or ""):
         clause = " ".join(clause.split())
         if not clause:
             continue
-        if optional_check and _OPTIONAL.search(clause):
-            continue
-        if requires is not None and not requires.search(clause):
-            continue
-        for match in pattern.finditer(clause):
-            unsupported = [lang for lang in _named_languages(match.group(0)) if lang not in supported]
-            if not unsupported or _clause_supported_alternative(clause, supported):
+        for segment in _segments(clause, optional_check=optional_check):
+            if requires is not None and not requires.search(segment):
                 continue
-            return LanguageRequirement(unsupported[0], source, clause[:160])
+            for match in pattern.finditer(segment):
+                unsupported = [lang for lang in _named_languages(match.group(0)) if lang not in supported]
+                if not unsupported or _clause_supported_alternative(segment, supported):
+                    continue
+                return LanguageRequirement(unsupported[0], source, clause[:160])
     return None
 
 

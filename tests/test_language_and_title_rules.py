@@ -157,3 +157,31 @@ def test_mixed_java_devops_card_reaches_manual_review(tmp_path, monkeypatch):
     env.seed(_vacancy("rocken", "Software Engineer Java & DevOps (m/w/d)", "Bern", company="Rocken"), _evaluation())
     outcome = env.run().by_id()["rocken"]
     assert outcome.outcome == "MANUAL_REVIEW" and "additional DevOps responsibilities" in outcome.reason
+
+
+@pytest.mark.parametrize("description,language", [
+    ("Fluent German required, French a plus.", "german"),
+    ("Fluent German required, but French is a plus.", "german"),
+    ("Fluent German required, English or French a plus.", "german"),
+    ("Свободный немецкий обязателен, французский будет плюсом.", "german"),
+])
+def test_optional_language_does_not_cancel_a_mandatory_one(description, language):
+    found = mandatory_language_requirement("Java Developer", description)
+    assert found is not None and found.language == language
+
+
+@pytest.mark.parametrize("title,description", [
+    ("Java Developer", "English or German required."),
+    ("Java Developer", "Fluent English or German required, French a plus."),
+    ("Java Developer", "Fluent Mandarin, Cantonese or English."),  # list of alternatives incl. English
+    ("Java Developer", "Mandarin is a plus, English required."),
+    ("Java Developer (Japanese)", ""),  # ambiguous parenthetical: never excluded on its own
+    ("Java Developer – Japanese Market", ""),
+])
+def test_alternatives_and_ambiguous_title_mentions_stay_deliverable(title, description):
+    assert mandatory_language_requirement(title, description) is None
+
+
+def test_explicit_parenthetical_requirement_in_title_is_still_excluded():
+    found = mandatory_language_requirement("Java Developer (Japanese speaking)", "")
+    assert found is not None and found.language == "japanese" and found.source == "title"

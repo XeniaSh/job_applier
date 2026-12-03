@@ -78,7 +78,11 @@ the language as part of the role ("Mandarin Speaking", "German-speaking",
 "свободный немецкий"). Optional wording ("a plus", "preferred", "optional",
 "желательно"), alternatives satisfied by English or Russian ("English or
 Mandarin"), company or location names and programming languages never exclude.
-The decision reason names the language and the evidence.
+The decision reason names the language and the evidence. In a clause with
+optional wording, only the optional part is ignored: "Fluent German required,
+French a plus" still excludes, while "English or German required" does not.
+A bare parenthetical such as "Java Developer (Japanese)" is ambiguous and never
+excludes on its own; "(Japanese speaking)" does.
 
 ## Quota
 
