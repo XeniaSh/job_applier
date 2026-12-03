@@ -50,3 +50,15 @@ python -m app deliver-stored-vacancy --source linkedin-email --id 4494482053 \
 - Never calls an LLM, the mailboxes or `getUpdates`; never changes checkpoints,
   discovery caches or quota ledgers. Exit codes: 0 eligible/sent, 1 not
   eligible/not sent, 2 invalid request, 3 ambiguous send.
+
+## Limitations
+
+- Not exactly-once. If the process crashes after Telegram accepted a normal
+  send but before the delivery row was written, the stale `SEND_PENDING` claim
+  is taken over after 10 minutes and the card can be sent again (accepted,
+  pre-existing behaviour).
+- A normal send makes one Telegram request with per-phase timeouts (connect 5 s,
+  write 10 s, pool 5 s, 15 s without received data) and no retries, so it ends
+  in about 35 s, well below the 10-minute takeover threshold. httpx has no
+  single total deadline: only a server trickling a reply for more than 10
+  minutes could outlive the claim.
