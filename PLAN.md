@@ -45,9 +45,14 @@ carry-overs, blocking 17 new STRONG cards). Production configuration:
 - Observability: total and manual-review sends, fresh/carry-over split,
   quota blocks, backlog size/age, no-card email messages, reconsidered
   counter; `seen_jobs.seen_at` keeps the first value.
-Pending: NZ POTENTIAL CHECK_MANUALLY lane (separate task), targeted recovery of
-two HH cards and one Habr card (method awaiting approval), language-guard
-follow-up for mixed optional/mandatory clauses. Technical debt: 322 full-suite
+Deployed 2026-12-03 23:08 NZ (first cycle: 15 fresh cards, 0 errors).
+NZ priority lane installed with `LINKEDIN_NZ_REVIEW_DAILY_LIMIT=5`: incomplete
+NZ POTENTIAL cards with credible software-engineering titles, separate quota,
+fresh first, "CHECK_MANUALLY — NZ priority; stack unknown."; NZ STRONG keeps
+the ordinary route. Language guard: an optional language no longer cancels a
+mandatory one in the same clause. Pending: targeted recovery command
+(`deliver-stored-vacancy`) for two HH cards, one Habr card and the Datacom
+Technical Lead role, awaiting review. Technical debt: 322 full-suite
 failures in the local development environment (browser autofill and missing
 local `resume_profiles.yaml`), identical before and after this change. See
 [policy and configuration](docs/linkedin-manual-review.md).
