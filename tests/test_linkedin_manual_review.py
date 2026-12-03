@@ -53,6 +53,7 @@ class _Env:
         self.now = [DAY]
         self.limit = limit
         self.carryover = None  # LINKEDIN_MANUAL_REVIEW_CARRYOVER_DAILY_LIMIT (unset: previous behaviour)
+        self.nz_limit = 0  # LINKEDIN_NZ_REVIEW_DAILY_LIMIT (0: NZ lane disabled)
         self.sent: list[str] = []
         self.fail_sends = False
         monkeypatch.setattr(cli, "TelegramDeliveryStorage", lambda *a, **k: TelegramDeliveryStorage(db_path=self.db))
@@ -78,7 +79,7 @@ class _Env:
             conn.execute("update vacancy_prepare_cache set cached_at = ? where external_id = ?",
                          (cached_at or "2026-11-30T21:00:00+00:00", vacancy.external_id))
 
-    def run(self, *, dry_run=False):
+    def run(self, *, dry_run=False, lane="general"):
         env = self
 
         class Client:
@@ -93,11 +94,12 @@ class _Env:
         settings = SimpleNamespace(linkedin_manual_review_daily_limit=self.limit,
                                    linkedin_manual_review_timezone="Pacific/Auckland",
                                    linkedin_manual_review_lookback_days=7,
-                                   linkedin_manual_review_carryover_daily_limit=self.carryover)
+                                   linkedin_manual_review_carryover_daily_limit=self.carryover,
+                                   linkedin_nz_review_daily_limit=self.nz_limit)
         # The lookback is computed from the injected clock against stored cached_at values.
         return cli._run_linkedin_manual_review(settings=settings, deliveries=TelegramDeliveryStorage(db_path=self.db),  # noqa: SLF001
                                                telegram_client=Client(), chat_id=CHAT, dry_run=dry_run,
-                                               clock=lambda: self.now[0])
+                                               clock=lambda: self.now[0], lane=lane)
 
 
 def _production_cases():

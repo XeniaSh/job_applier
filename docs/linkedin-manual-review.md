@@ -213,3 +213,32 @@ older code; cards already sent remain ordinary delivered identities.
   never seen before; `reconsidered` counts seen identities routed again from a
   stored evaluation (no LLM). `seen_jobs.seen_at` now keeps the first time an
   identity was seen instead of being overwritten.
+
+## NZ priority lane (2026-12-04; disabled by default)
+
+`LINKEDIN_NZ_REVIEW_DAILY_LIMIT` (default 0 = disabled, max 50; recommended 5)
+enables a separate CHECK_MANUALLY lane for incomplete LinkedIn cards in New
+Zealand that the ordinary NZ route holds back because they are POTENTIAL (the
+STRONG threshold is unchanged; NZ STRONG cards keep the ordinary route). It has
+its own ledger (`linkedin_nz_review_quota`), is independent of the general
+manual-review quota, sends fresh cards first and has no time-of-day rule.
+
+Eligible only when all hold: NZ location; PARTIAL/MINIMAL card; POTENTIAL;
+the title is a credible software role (software, backend, API, microservices,
+integration, platform or full-stack together with engineer/developer;
+generic "Software Engineer/Developer" accepted); no front-end-only, QA/test,
+mobile, DevOps/SRE/infrastructure/network/cloud, data, embedded, management or
+support title; no explicitly incompatible stack in the title (.NET, C#, C++,
+Python, PHP, Go, Ruby, Node, Rust, Scala, ...); no mandatory unsupported
+language; no excluded seniority (intern, junior, lead/manager/head); no
+domain exclusion, technical blocker, recommendation veto or verified
+employment restriction.
+
+Cards show `Employment route: CHECK_MANUALLY — NZ priority; stack unknown.`
+and state that the stack (including Java compatibility), requirements,
+sponsorship and work rights are unknown. When Java is named in the title the
+reason says "Java named in the title, compatibility unconfirmed"; otherwise
+"stack unknown". Ranking: backend/API/integration/platform titles first, then
+generic software and full-stack; direct employers before named recruiters;
+most recently discovered first. Log lines: `NZ review: ...` and
+`NZ review schedule: ...`; the Telegram summary adds `nz_review_sent`.

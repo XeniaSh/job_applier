@@ -100,6 +100,9 @@ class Settings(PrepareFeatureSettings):
     # behaviour: carry-overs may use the whole daily limit. Fresh cards are
     # always considered first and may use every remaining slot.
     linkedin_manual_review_carryover_daily_limit: int | None = Field(default=None, ge=0, le=50)
+    # Separate NZ priority CHECK_MANUALLY lane for incomplete NZ POTENTIAL cards
+    # with credible software-engineering titles (stack unknown). 0 disables it.
+    linkedin_nz_review_daily_limit: int = Field(default=0, ge=0, le=50)
     linkedin_manual_review_timezone: str = "Pacific/Auckland"
     linkedin_manual_review_lookback_days: int = Field(default=7, ge=1, le=30)
     # HH saved-search email discovery (same IMAP account as LinkedIn email,

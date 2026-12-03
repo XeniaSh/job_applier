@@ -76,10 +76,16 @@ from app.company_watch.manual_review import (
     MANUAL_REVIEW,
     MANUAL_REVIEW_INFO,
     MANUAL_REVIEW_ROUTE,
+    NZ_QUOTA_STATE_KEY,
+    NZ_REVIEW,
+    NZ_REVIEW_INFO,
+    NZ_REVIEW_ROUTE,
     MANUAL_REVIEW_SOURCE,
+    QUOTA_STATE_KEY,
     ManualReviewQuota,
     adjust_incomplete_evaluation,
     assess_manual_review,
+    assess_nz_review,
 )
 from app.company_watch.hh_route import (
     HH_CHECK_MANUALLY,
@@ -3345,7 +3351,15 @@ def run_pipeline(
                         )
                     except Exception as exc:  # noqa: BLE001 - never blocks the cycle or other sources
                         _run_log(f"Manual review failed: {type(exc).__name__}", component="main")
-                    _log_delivery_decisions(pipeline_result, manual_report)
+                    nz_report = None
+                    try:
+                        nz_report = _run_linkedin_manual_review(
+                            settings=settings, deliveries=deliveries, telegram_client=telegram_client,
+                            chat_id=_telegram_destination_chat_id(settings), lane="nz",
+                        )
+                    except Exception as exc:  # noqa: BLE001 - never blocks the cycle or other sources
+                        _run_log(f"NZ review failed: {type(exc).__name__}", component="main")
+                    _log_delivery_decisions(pipeline_result, manual_report, nz_report)
                     for pending_source in sorted(_PENDING_SOURCES):
                         pending_counts = pending_store.counts(pending_source)
                         if pending_counts.total:
@@ -3463,6 +3477,9 @@ def run_pipeline(
                     manual_sent = len(manual_report.selected) if manual_report is not None else 0
                     manual_errors = sum(1 for o in manual_report.outcomes if o.outcome == "SEND_FAILED") \
                         if manual_report is not None else 0
+                    nz_sent = len(nz_report.selected) if nz_report is not None else 0
+                    nz_errors = sum(1 for o in nz_report.outcomes if o.outcome == "SEND_FAILED") \
+                        if nz_report is not None else 0
                     _run_log(
                         "Telegram: "
                         f"eligible={pipeline_result.eligible()} "
@@ -3470,7 +3487,8 @@ def run_pipeline(
                         f"sent={pipeline_result.sent()} "
                         f"errors={pipeline_result.telegram_errors()} "
                         f"manual_review_sent={manual_sent} manual_review_errors={manual_errors} "
-                        f"total_sent={pipeline_result.sent() + manual_sent}",
+                        f"nz_review_sent={nz_sent} nz_review_errors={nz_errors} "
+                        f"total_sent={pipeline_result.sent() + manual_sent + nz_sent}",
                         component="main",
                     )
                     no_work_reason = pipeline_result.no_work_reason()
@@ -4678,19 +4696,29 @@ def _run_linkedin_manual_review(
     chat_id: str,
     dry_run: bool = False,
     clock: Callable[[], float] = time.time,
+    lane: str = "general",
 ) -> _ManualReviewReport:
-    """Send up to the daily quota of CHECK_MANUALLY cards from recent LinkedIn RETAIN.
+    """Send up to the daily quota of CHECK_MANUALLY cards from recent LinkedIn cards.
 
+    lane="general": non-priority RETAIN cards with explicit Java title evidence.
+    lane="nz": NZ POTENTIAL cards below the STRONG threshold with credible
+    software-engineering title evidence (separate quota and ledger; stack unknown).
     Uses only stored evaluations (no LLM), never re-sends a delivered identity,
     never overrides Applied/Skipped, and leaves every unselected identity in
     the prepare cache for a later bounded reconsideration.
     """
-    limit = int(getattr(settings, "linkedin_manual_review_daily_limit", 0) or 0)
+    nz_lane = lane == "nz"
+    if nz_lane:
+        limit = int(getattr(settings, "linkedin_nz_review_daily_limit", 0) or 0)
+        carryover_setting, state_key, sent_kind = None, NZ_QUOTA_STATE_KEY, NZ_REVIEW
+    else:
+        limit = int(getattr(settings, "linkedin_manual_review_daily_limit", 0) or 0)
+        carryover_setting = getattr(settings, "linkedin_manual_review_carryover_daily_limit", None)
+        state_key, sent_kind = QUOTA_STATE_KEY, MANUAL_REVIEW
     if limit <= 0:
         return _ManualReviewReport(enabled=False)
     quota = ManualReviewQuota(deliveries, limit=limit, timezone_name=settings.linkedin_manual_review_timezone,
-                              clock=clock,
-                              carryover_limit=getattr(settings, "linkedin_manual_review_carryover_daily_limit", None))
+                              clock=clock, carryover_limit=carryover_setting, state_key=state_key)
     report = _ManualReviewReport(enabled=True, day=quota.day(), limit=limit, used_before=len(quota.used()),
                                  carryover_limit=quota.carryover_limit,
                                  carryover_used_before=len(quota.used_carryover()))
@@ -4698,7 +4726,8 @@ def _run_linkedin_manual_review(
         constraints = load_candidate_constraints()
     except CandidateConstraintsLoadError:
         report.enabled = False  # fail closed: hard exclusions cannot be applied
-        _run_log("Manual review: skipped (candidate constraints unavailable)", component="main")
+        _run_log(f"{'NZ review' if nz_lane else 'Manual review'}: skipped (candidate constraints unavailable)",
+                 component="main")
         return report
     companies = _priority_companies()
     policy = load_domain_policy()
@@ -4736,7 +4765,7 @@ def _run_linkedin_manual_review(
         recommendation = recommend_application(decision=evaluation.decision, feasibility=feasibility,
             constraints=constraints, company=company, location=vacancy.location,
             seniority=classify_seniority(vacancy.title))
-        assessment = assess_manual_review(
+        assessment = (assess_nz_review if nz_lane else assess_manual_review)(
             vacancy=vacancy, evaluation=evaluation, feasibility=feasibility, selection=selection,
             recommendation=recommendation,
             domain_reason=excluded_domain_reason(company=vacancy.company or "", source=vacancy.source,
@@ -4759,10 +4788,13 @@ def _run_linkedin_manual_review(
             source=MANUAL_REVIEW_SOURCE, vacancy=vacancy, identity=identity,
             storage_source=MANUAL_REVIEW_SOURCE, storage_external_id=external_id,
             analysis_result=evaluation, feasibility=feasibility, recommendation=recommendation,
-            delivery_selection=DeliverySelection(MANUAL_REVIEW, "MATCH", "UNKNOWN",
-                                                 "Limited manual review: " + assessment.reason),
+            delivery_selection=DeliverySelection(sent_kind, "MATCH", "UNKNOWN",
+                                                 ("NZ priority lane: " if nz_lane else "Limited manual review: ")
+                                                 + assessment.reason),
             telegram_eligible=True, manual_review=True, manual_review_note=assessment.remote_note,
         )
+        if nz_lane:
+            item.manual_review_route, item.manual_review_info = NZ_REVIEW_ROUTE, NZ_REVIEW_INFO
         candidates.append((assessment.rank, -recency, item, assessment.reason, fresh, first_seen_at))
 
     # Fresh cards first (they may use every remaining slot), then carry-overs
@@ -4779,7 +4811,8 @@ def _run_linkedin_manual_review(
 
         if remaining <= 0:
             report.outcomes.append(outcome("QUOTA_EXHAUSTED",
-                f"daily manual-review quota {limit} reached for {report.day}; kept for later: {reason}"))
+                f"daily {'NZ-lane' if nz_lane else 'manual-review'} quota {limit} reached for {report.day}; "
+                f"kept for later: {reason}"))
             continue
         if not fresh and carryover_remaining <= 0:
             report.outcomes.append(outcome("QUOTA_EXHAUSTED",
@@ -4791,7 +4824,7 @@ def _run_linkedin_manual_review(
             carryover_remaining -= 0 if fresh else 1
             report.selected.append(external_id)
             (report.fresh_selected if fresh else report.carryover_selected).append(external_id)
-            report.outcomes.append(outcome(MANUAL_REVIEW, "would send: " + reason))
+            report.outcomes.append(outcome(sent_kind, "would send: " + reason))
             continue
         identity = item.identity or external_id
         if not quota.reserve(identity, carryover=not fresh):
@@ -4806,7 +4839,7 @@ def _run_linkedin_manual_review(
             carryover_remaining -= 0 if fresh else 1
             report.selected.append(external_id)
             (report.fresh_selected if fresh else report.carryover_selected).append(external_id)
-            report.outcomes.append(outcome(MANUAL_REVIEW, "sent: " + reason))
+            report.outcomes.append(outcome(sent_kind, "sent: " + reason))
         else:
             quota.release(identity)  # failed or raced with a delivery/user decision: slot returns
             report.outcomes.append(outcome("SEND_FAILED" if item.error else "NOT_SENT",
@@ -4829,7 +4862,7 @@ def _final_delivery_decision(item: PipelineItem, manual: _ManualReviewOutcome | 
         return "ROUTINE", f"sent: {selection.reason}"
     if item.telegram_already_delivered:
         return "ALREADY_DELIVERED", "identity was delivered earlier; not re-sent"
-    if manual is not None and manual.outcome in {MANUAL_REVIEW, "QUOTA_EXHAUSTED", "SEND_FAILED"}:
+    if manual is not None and manual.outcome in {MANUAL_REVIEW, NZ_REVIEW, "QUOTA_EXHAUSTED", "SEND_FAILED"}:
         return manual.outcome, manual.reason
     if selection.disposition == "ROUTINE":
         return "BELOW_MIN_MATCH", f"routine route but {item.analysis_result.decision.value} is below the delivery threshold"
@@ -4841,8 +4874,13 @@ def _final_delivery_decision(item: PipelineItem, manual: _ManualReviewOutcome | 
     return "RETAIN", selection.reason + detail
 
 
-def _log_delivery_decisions(pipeline: PipelineResult, manual: _ManualReviewReport | None) -> None:
+def _log_delivery_decisions(pipeline: PipelineResult, manual: _ManualReviewReport | None,
+                            nz: _ManualReviewReport | None = None) -> None:
     manual_by_id = manual.by_id() if manual is not None else {}
+    if nz is not None:
+        # An NZ-lane outcome explains NZ POTENTIAL cards the general lane only marks as ROUTINE.
+        manual_by_id.update({k: v for k, v in nz.by_id().items()
+                             if v.outcome in {NZ_REVIEW, "QUOTA_EXHAUSTED", "SEND_FAILED"}})
     for item in pipeline.items:
         if item.vacancy is None or item.duplicate or item.preanalysis_outcome in {None, "already_seen", "invalid_identity"}:
             continue
@@ -4852,17 +4890,19 @@ def _log_delivery_decisions(pipeline: PipelineResult, manual: _ManualReviewRepor
             identity = item.identity or f"{item.vacancy.source}:{item.vacancy.external_id}"
             _run_log(f'DELIVERY {identity} decision={decision} title="{_quote_log_text(item.vacancy.title)}" '
                      f'reason="{_quote_log_text(reason)}"', component="main")
-    if manual is not None and manual.enabled:
-        cycle_ids = {i.vacancy.external_id for i in pipeline.items if i.vacancy is not None}
-        for outcome in manual.outcomes:
-            if outcome.outcome == MANUAL_REVIEW and outcome.external_id not in cycle_ids:
-                _run_log(f'DELIVERY {MANUAL_REVIEW_SOURCE}:{outcome.external_id} decision={MANUAL_REVIEW} '
+    cycle_ids = {i.vacancy.external_id for i in pipeline.items if i.vacancy is not None}
+    for label, report, kind in (("Manual review", manual, MANUAL_REVIEW), ("NZ review", nz, NZ_REVIEW)):
+        if report is None or not report.enabled:
+            continue
+        for outcome in report.outcomes:
+            if outcome.outcome == kind and outcome.external_id not in cycle_ids:
+                _run_log(f'DELIVERY {MANUAL_REVIEW_SOURCE}:{outcome.external_id} decision={kind} '
                          f'title="{_quote_log_text(outcome.title)}" reason="{_quote_log_text(outcome.reason)}"',
                          component="main")
-        counts = " ".join(f"{key.lower()}={value}" for key, value in sorted(manual.counts().items()))
-        _run_log(f"Manual review: day={manual.day} quota_used={manual.used_before + len(manual.selected)}/{manual.limit} "
+        counts = " ".join(f"{key.lower()}={value}" for key, value in sorted(report.counts().items()))
+        _run_log(f"{label}: day={report.day} quota_used={report.used_before + len(report.selected)}/{report.limit} "
                  f"{counts}".rstrip(), component="main")
-        _run_log(_manual_review_schedule_line(manual), component="main")
+        _run_log(_manual_review_schedule_line(report, label=label), component="main")
 
 
 def _email_message_summary(source_name: str, diag) -> str | None:
@@ -4878,7 +4918,8 @@ def _email_message_summary(source_name: str, diag) -> str | None:
             f"checkpoint={diag.checkpoint_before or 0}->{diag.checkpoint_after or 0}")
 
 
-def _manual_review_schedule_line(manual: _ManualReviewReport, *, now: float | None = None) -> str:
+def _manual_review_schedule_line(manual: _ManualReviewReport, *, now: float | None = None,
+                                 label: str = "Manual review") -> str:
     """Fresh/carry-over split, carry-over cap use, quota blocks and retained backlog size/age."""
     blocked = [o for o in manual.outcomes if o.outcome == "QUOTA_EXHAUSTED"]
     oldest_days = "n/a"
@@ -4892,7 +4933,7 @@ def _manual_review_schedule_line(manual: _ManualReviewReport, *, now: float | No
     if seen:
         current = datetime.fromtimestamp(time.time() if now is None else now, tz=timezone.utc)
         oldest_days = f"{max(0.0, (current - min(seen)).total_seconds() / 86400):.1f}"
-    return (f"Manual review schedule: fresh_sent={len(manual.fresh_selected)} "
+    return (f"{label} schedule: fresh_sent={len(manual.fresh_selected)} "
             f"carryover_sent={len(manual.carryover_selected)} "
             f"carryover_used={manual.carryover_used_before + len(manual.carryover_selected)}/{manual.carryover_limit} "
             f"blocked_fresh={sum(1 for o in blocked if o.fresh)} "

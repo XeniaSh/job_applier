@@ -933,7 +933,7 @@ def test_run_polling_failure_does_not_change_vacancy_counters(monkeypatch, tmp_p
     assert "Telegram poll failed:" in result.output
     assert "linkedin-email: extracted=1 unique=1 new=0 already_seen=1 invalid_identity=0 prefiltered=0 errors=0" in result.output
     assert "Telegram: eligible=0 already_delivered=0 sent=0 errors=0 manual_review_sent=0 manual_review_errors=0 " \
-        "total_sent=0" in result.output
+        "nz_review_sent=0 nz_review_errors=0 total_sent=0" in result.output
 
 
 def test_run_poll_failure_logs_method_status_and_description(monkeypatch, tmp_path: Path) -> None:

@@ -39,6 +39,14 @@ MANUAL_REVIEW_INFO = (
     "relocation and work rights are unknown. Open the posting before applying."
 )
 QUOTA_STATE_KEY = "linkedin_manual_review_quota"
+# NZ priority lane for POTENTIAL incomplete cards (separate quota and ledger).
+NZ_REVIEW = "NZ_REVIEW"
+NZ_QUOTA_STATE_KEY = "linkedin_nz_review_quota"
+NZ_REVIEW_ROUTE = "CHECK_MANUALLY — NZ priority; stack unknown."
+NZ_REVIEW_INFO = (
+    "NZ priority lane: the LinkedIn email has no job description, so the technology stack (including Java "
+    "compatibility), requirements, sponsorship and work rights are unknown. Open the posting before applying."
+)
 INCOMPLETE = frozenset({"PARTIAL", "MINIMAL"})
 
 # Decision reasons that only describe information missing from the email card.
@@ -193,6 +201,91 @@ def assess_manual_review(*, vacancy, evaluation, feasibility, selection, recomme
                                   rank=rank, remote_note=remote_note)
 
 
+# NZ lane title evidence: a credible software role; the stack stays unknown.
+_NZ_SOFTWARE = re.compile(
+    r"\b(?:software|backend|back[- ]end|apis?|microservices?|integrations?|platform|full[ -]?stack|application)\b",
+    re.IGNORECASE)
+_NZ_CORE_BACKEND = re.compile(r"\b(?:backend|back[- ]end|apis?|microservices?|integrations?|platform)\b", re.IGNORECASE)
+_NZ_ROLE = re.compile(r"\b(?:engineer|developer|programmer|sde)\b", re.IGNORECASE)
+_FULL_STACK = re.compile(r"\bfull[ -]?stack\b", re.IGNORECASE)
+_NZ_FRONTEND = re.compile(r"\b(?:front[ -]?end|ui|ux|react|angular|vue)\b", re.IGNORECASE)
+_NZ_EXCLUDED_ROLE = re.compile(
+    r"\b(?:qa|test|tester|testing|sdet|quality|mobile|ios|android|devops|sre|site reliability|infrastructure|"
+    r"network|cloud engineer|security|data engineer|data scientist|analyst|embedded|firmware|hardware|"
+    r"salesforce|sap|dynamics|manager|management|head of|support|game|graduate|intern)\b", re.IGNORECASE)
+_NZ_INCOMPATIBLE_STACK = re.compile(
+    r"(?:\.net\b|\bc#|\bc\+\+|\bpython\b|\bphp\b|\bgolang\b|\bgo developer\b|\bruby\b|\bnode(?:\.?js)?\b|"
+    r"\brust\b|\bscala\b|\belixir\b|\bdelphi\b)", re.IGNORECASE)
+
+
+def nz_title_evidence(title: str) -> TitleEvidence | None:
+    """Credible software-engineering evidence for the NZ priority lane, or None.
+
+    Tier 0: backend/API/microservices/integration/platform roles; tier 1: generic
+    software engineer/developer and full-stack. Front-end-only, QA, mobile,
+    infrastructure, data, management and explicitly incompatible stacks are
+    excluded. Java is never inferred: the stack is unknown unless named.
+    """
+    normalized = normalize_title(title or "")
+    if not (_NZ_SOFTWARE.search(normalized) and _NZ_ROLE.search(normalized)):
+        return None
+    if _NZ_EXCLUDED_ROLE.search(normalized) or _NZ_INCOMPATIBLE_STACK.search(normalized):
+        return None
+    if _NZ_FRONTEND.search(normalized) and not _FULL_STACK.search(normalized):
+        return None
+    java = bool(jvm_title_hits(normalized))
+    stack = "Java named in the title, compatibility unconfirmed" if java else "stack unknown"
+    if _NZ_CORE_BACKEND.search(normalized):
+        return TitleEvidence(0, f"NZ backend/API/integration engineering title; {stack}")
+    kind = "full-stack" if _FULL_STACK.search(normalized) else "software engineering"
+    return TitleEvidence(1, f"NZ {kind} title; {stack}")
+
+
+def assess_nz_review(*, vacancy, evaluation, feasibility, selection, recommendation,
+                     domain_reason: str | None = None) -> ManualReviewAssessment:
+    """Whether an incomplete NZ POTENTIAL card may use the separate NZ priority lane.
+
+    STRONG cards keep the ordinary NZ route. Domain, language, technical,
+    seniority and confirmed employment exclusions all apply; no sponsorship or
+    eligibility is ever claimed.
+    """
+    from app.company_watch.seniority import classify_seniority
+    from app.resume_policy import ResumePolicyInput, decide_resume_variant
+
+    completeness = (vacancy.content_completeness or "FULL").upper().strip()
+    if vacancy.source != MANUAL_REVIEW_SOURCE or completeness not in INCOMPLETE:
+        return ManualReviewAssessment(False, "NOT_APPLICABLE", "full description available; ordinary policy applies")
+    if not decide_resume_variant(ResumePolicyInput(location=vacancy.location)).is_nz:
+        return ManualReviewAssessment(False, "NOT_APPLICABLE", "not an NZ location")
+    if domain_reason:
+        return ManualReviewAssessment(False, "SKIP", f"domain exclusion: {domain_reason}")
+    language = mandatory_language_requirement(vacancy.title, vacancy.description)
+    if language is not None:
+        return ManualReviewAssessment(False, "SKIP", f"language exclusion: {language.reason}")
+    if evaluation.decision == Decision.IGNORE or evaluation.technical_blockers:
+        blocker = (evaluation.technical_blockers or [evaluation.decision_reason or "technical decision is IGNORE"])[0]
+        return ManualReviewAssessment(False, "SKIP", f"technical/core-role exclusion: {blocker}")
+    if evaluation.decision != Decision.POTENTIAL_MATCH:
+        return ManualReviewAssessment(False, "NOT_APPLICABLE", "STRONG keeps the ordinary NZ route")
+    seniority = classify_seniority(vacancy.title)
+    if seniority.label in {"INTERN", "JUNIOR", "LEAD_MANAGER"}:
+        return ManualReviewAssessment(False, "SKIP", f"seniority exclusion: {seniority.label}")
+    if recommendation is not None and recommendation.label == "SKIP":
+        return ManualReviewAssessment(False, "SKIP", "recommendation exclusion: "
+                                      + ("; ".join(recommendation.reasons) or "recommendation policy"))
+    if selection.disposition != "ROUTINE":
+        return ManualReviewAssessment(False, "RETAIN", f"not on the NZ priority route: {selection.reason}")
+    if evaluation.technical_review_points:
+        return ManualReviewAssessment(False, "RETAIN", f"technical review point: {evaluation.technical_review_points[0]}")
+    evidence = nz_title_evidence(vacancy.title)
+    if evidence is None:
+        return ManualReviewAssessment(False, "RETAIN", "no credible software-engineering title evidence for the NZ lane")
+    note = f"NZ location ({vacancy.location}); sponsorship and work rights are unconfirmed."
+    return ManualReviewAssessment(True, NZ_REVIEW, f"{evidence.reason} (POTENTIAL)",
+                                  rank=(evidence.tier, 1 if is_known_intermediary(vacancy.company) else 0),
+                                  remote_note=note)
+
+
 class StateStore(Protocol):
     def get_state(self, key: str) -> str | None: ...
     def set_state(self, key: str, value: str) -> None: ...
@@ -211,8 +304,10 @@ class ManualReviewQuota:
     """
 
     def __init__(self, store: StateStore, *, limit: int, timezone_name: str,
-                 clock: Callable[[], float] = time.time, carryover_limit: int | None = None) -> None:
+                 clock: Callable[[], float] = time.time, carryover_limit: int | None = None,
+                 state_key: str = QUOTA_STATE_KEY) -> None:
         self._store = store
+        self._state_key = state_key
         self.limit = max(0, int(limit))
         self.carryover_limit = self.limit if carryover_limit is None else max(0, min(self.limit, int(carryover_limit)))
         self._zone = ZoneInfo(timezone_name)
@@ -234,7 +329,7 @@ class ManualReviewQuota:
         return moment.astimezone(self._zone).date().isoformat()
 
     def _ledger(self) -> tuple[list[str], list[str]]:
-        raw = self._store.get_state(QUOTA_STATE_KEY)
+        raw = self._store.get_state(self._state_key)
         try:
             data = json.loads(raw) if raw else {}
         except ValueError:
@@ -276,5 +371,5 @@ class ManualReviewQuota:
             self._save([i for i in used if i != identity], [i for i in carried if i != identity])
 
     def _save(self, identities: list[str], carryover: list[str]) -> None:
-        self._store.set_state(QUOTA_STATE_KEY, json.dumps(
+        self._store.set_state(self._state_key, json.dumps(
             {"day": self.day(), "identities": identities, "carryover": carryover}))
