@@ -62,10 +62,11 @@ exactly-once: a crash right after a successful send can still duplicate).
 Recovered: HH ru-140014326 "Java Spring (Финтех)" (message 1107), Habr
 1000163829 Yandex 360 B2B Java with the POTENTIAL override (1108), LinkedIn
 4494482053 Datacom "Technical Lead – Java / Spring Boot" with the POTENTIAL and
-Lead overrides (1109). Held: HH ru-139263957 "AI - разработчик", because HH
-recovery cards did not yet state unconfirmed availability; fix `63d61ad`
-(agent-work) awaits review, and ru-140014326 was sent before the gap was
-noticed. Technical debt: 322 full-suite
+Lead overrides (1109), and HH ru-139263957 "AI - разработчик" (1110), sent
+after HH recovery cards gained the "current availability is unconfirmed"
+notice (ru-140014326 was sent before that fix and lacks the explicit line).
+All four approved recoveries are complete: no duplicates, no pending
+reservations, checkpoints and daily quota ledgers unaffected. Technical debt: 322 full-suite
 failures in the local development environment (browser autofill and missing
 local `resume_profiles.yaml`), identical before and after this change. See
 [policy and configuration](docs/linkedin-manual-review.md).
