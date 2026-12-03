@@ -5,6 +5,7 @@ RETAIN is a source-triage decision, never a claim that the candidate lacks right
 from dataclasses import asdict, dataclass
 import re
 
+from app.company_watch.language_requirements import mandatory_language_requirement
 from app.models import Decision
 from app.requirement_evidence import cached_scope, language_clauses, ordinary_benefit
 from app.resume_policy import ResumePolicyInput, decide_resume_variant
@@ -97,6 +98,12 @@ def select_delivery(vacancy, evaluation, feasibility, *, company=None, recommend
     evidence = "SUPPORTED" if worldwide or visa_route or relocation_route else "RESTRICTED" if restricted else "UNKNOWN"
     if evaluation.decision == Decision.IGNORE or evaluation.technical_blockers:
         return DeliverySelection("SKIP", "MISMATCH", evidence, "Technical/core-role mismatch")
+    # Shared guard: no route (priority market, routine, manual review) may
+    # deliver a vacancy that explicitly requires a spoken language the
+    # candidate does not speak.
+    language = mandatory_language_requirement(vacancy.title, text)
+    if language is not None:
+        return DeliverySelection("SKIP", "MATCH", evidence, language.reason)
     if recommendation is not None and recommendation.label == "SKIP":
         return DeliverySelection("SKIP", "REVIEW" if evaluation.technical_review_points else "MATCH",
             evidence, "; ".join(recommendation.reasons) or "Existing recommendation policy exclusion")

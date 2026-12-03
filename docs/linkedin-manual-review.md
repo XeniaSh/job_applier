@@ -23,10 +23,14 @@ A card is eligible only if all of these hold:
 - The title has explicit Java/Kotlin/JVM engineering evidence: a backend
   role, a Java-based AI role, or Java named as an accepted alternative in a
   full-stack title. QA/Android/front-end/mobile/DevOps/data titles and
-  specialized domain titles are excluded.
+  specialized domain titles are excluded. A Java software-engineering title
+  that also names DevOps duties ("Software Engineer Java & DevOps") keeps its
+  Java evidence (ranked with full-stack titles); a DevOps/SRE role title
+  ("DevOps Engineer (Java)") stays excluded.
 - No existing exclusion applies: domain policy, technical blockers or review
   points, technical IGNORE, excluded seniority (Junior/Intern/Lead/Head),
-  missing required language, explicitly unavailable sponsorship, or a
+  missing required language, an explicitly mandatory unsupported spoken
+  language (shared guard, below), explicitly unavailable sponsorship, or a
   source-verified geographic/work-authorization restriction.
 - Not already delivered; not marked Applied or Skipped by the user.
 
@@ -61,6 +65,20 @@ are unknown. An advertised remote location such as "Germany (Remote)" is shown a
 remote eligibility are unconfirmed". The card names no permitted country and
 claims no worldwide remote unless a restriction or route is evidenced; cards with
 an evidenced restriction are excluded. Office roles say relocation is unknown.
+
+## Mandatory spoken languages (all routes)
+
+`app/company_watch/language_requirements.py` is applied by `select_delivery`
+(ordinary, NZ/CIS priority, Habr, Target Companies), by the manual-review
+assessment and by the HH route. It excludes a vacancy only for an explicit
+requirement of a spoken language other than English or Russian: a title naming
+the language as part of the role ("Mandarin Speaking", "German-speaking",
+"Japanese Bilingual") or a description clause tying it to a requirement
+("Fluent Japanese required", "German C1 mandatory", "Native Korean speaker",
+"свободный немецкий"). Optional wording ("a plus", "preferred", "optional",
+"желательно"), alternatives satisfied by English or Russian ("English or
+Mandarin"), company or location names and programming languages never exclude.
+The decision reason names the language and the evidence.
 
 ## Quota
 

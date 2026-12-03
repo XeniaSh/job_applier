@@ -69,12 +69,24 @@ _FULLSTACK = re.compile(r"full[ -]?stack|фулстек|фуллстек", re.IG
 _ARCHITECT = re.compile(r"\barchitect\b|архитектор\w*", re.IGNORECASE)
 _DESKTOP = re.compile(r"des[kк]top|десктоп\w*|\bswing\b|javafx", re.IGNORECASE)
 # Explicitly named AI engineering roles (secondary direction), even without Java in the title.
+# A hyphen may be spaced or typographic ("AI - разработчик", "AI–engineer").
+_SEP = r"(?:\s*[-‐‑‒–—]\s*|\s+)"
 _AI_ENGINEERING = re.compile(
-    r"(?:\b(?:applied\s+)?(?:ai|llm|genai)[- ](?:engineer|developer)\b|\bllm engineer\b|"
-    r"\b(?:ai|ии|llm)[- ](?:инженер\w*|разработчик\w*)|разработчик\w* ии[- ]решений|"
+    rf"(?:\b(?:applied\s+)?(?:ai|llm|genai){_SEP}(?:engineer|developer)\b|\bllm engineer\b|"
+    rf"\b(?:ai|ии|llm){_SEP}(?:инженер\w*|разработчик\w*)|разработчик\w* ии{_SEP}решений|"
     r"\bmachine learning engineer\b)",
     re.IGNORECASE,
 )
+# A title made only of JVM stack terms ("Java Spring (Финтех)", "Kotlin / Spring
+# Boot"): two or more stack terms are explicit technical role evidence even
+# without an engineer/developer word. Parenthesised domain and seniority words
+# are ignored; any other word (teacher, mentor, support, ...) disqualifies it.
+_STACK_ONLY_TERMS = re.compile(
+    r"\b(?:java|kotlin|jvm|spring(?:\s+boot)?|hibernate|kafka|microservices?|микросервис\w*|"
+    r"senior|middle\+?|ведущ\w*|старш\w*|сеньор\w*|мидл\w*)\b|\+",
+    re.IGNORECASE,
+)
+_STACK_ONLY_FILLER = re.compile(r"\([^)]*\)|[\s,/&|+\-–—]+")
 _BACKEND_WORD = re.compile(r"\bbackend\b|\bback-end\b|бэкенд\w*|бекенд\w*", re.IGNORECASE)
 
 # Russian seniority words. "Ведущий" (leading) and "Старший" (senior) are IC
@@ -144,6 +156,11 @@ def hh_title_decision(title: str) -> HHTitleDecision:
             return HHTitleDecision("CANDIDATE", "jvm_architect",
                                    f"Architecture title naming {stack}; confirm hands-on scope", 1)
         return HHTitleDecision("CANDIDATE", "jvm_backend", f"Explicit {stack} engineering title", 0)
+    if len(jvm) >= 2 and not _STACK_ONLY_FILLER.sub("", _STACK_ONLY_TERMS.sub(" ", normalized)):
+        labels = {"java": "Java", "kotlin": "Kotlin", "jvm": "JVM", "spring": "Spring", "spring boot": "Spring Boot"}
+        stack = "/".join(dict.fromkeys(labels.get(hit, hit) for hit in jvm))
+        return HHTitleDecision("CANDIDATE", "jvm_stack_title",
+                               f"Title names the JVM stack ({stack}) without a role word; role scope unconfirmed", 1)
     incompatible = _INCOMPATIBLE_STACK.search(normalized)
     if incompatible:
         return HHTitleDecision("REJECT", "incompatible_stack",
@@ -229,6 +246,11 @@ def route_hh_vacancy(vacancy, *, constraints, company=None, domain_reason: str |
         return HHRouteResult(gate, "SKIP", f"domain exclusion: {domain_reason}")
     if gate.outcome == "REJECT":
         return HHRouteResult(gate, "SKIP", f"title exclusion: {gate.reason}")
+    from app.company_watch.language_requirements import mandatory_language_requirement
+
+    language = mandatory_language_requirement(vacancy.title)  # the analysis text holds the query, not requirements
+    if language is not None:
+        return HHRouteResult(gate, "SKIP", f"language exclusion: {language.reason}")
     evaluation = hh_evaluation(vacancy, gate, profiles=profiles)
     # Location only: the analysis text holds the query, which must not be read as requirements.
     feasibility = assess_application_feasibility(vacancy_text="", location=vacancy.location)

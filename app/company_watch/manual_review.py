@@ -18,6 +18,7 @@ from typing import Callable, Protocol
 from zoneinfo import ZoneInfo
 
 from app.company_watch.feasibility import is_advertised_remote_location
+from app.company_watch.language_requirements import mandatory_language_requirement
 from app.models import Decision
 from app.title_rules import (
     RULE_JAVA_ANDROID_DOWNGRADE,
@@ -55,6 +56,11 @@ _ALTERNATIVE_STACK = re.compile(r"\bor java\b|\bjava or\b|full[ -]?stack|fullsta
 _NON_BACKEND = re.compile(
     r"\b(?:front[ -]?end|mobile|ios|android|qa|tester|test automation|sdet|devops|sre|"
     r"data engineer|data scientist)\b", re.IGNORECASE)
+_DEVOPS_ROLE = re.compile(
+    r"\b(?:devops|sre|site reliability)(?:\s*/\s*(?:devops|sre|cloud|platform))?\s+"
+    r"(?:engineer|developer|ingenieur\w*|entwickler\w*|инженер\w*|specialist)\b",
+    re.IGNORECASE,
+)
 _LOCAL_LANGUAGE_TITLE = re.compile(r"entwickler|utvikler|utvecklare|ontwikkelaar|programista|\(m/w/d\)", re.IGNORECASE)
 
 
@@ -75,12 +81,23 @@ def title_jvm_evidence(title: str) -> TitleEvidence | None:
         return None
     if domain_mismatch_title_hits(normalized) and not genuine_backend_title_hits(normalized):
         return None
+    mixed_devops = False
     if _NON_BACKEND.search(normalized):
-        return None
+        # "Software Engineer Java & DevOps" is a Java software-engineering role
+        # with extra DevOps duties; "DevOps Engineer (Java)" is a DevOps role.
+        # Only DevOps/SRE may be mixed in, and a software role word must remain
+        # once every DevOps/SRE role phrase is removed.
+        others = {m.group(0).casefold() for m in _NON_BACKEND.finditer(normalized)} - {"devops", "sre"}
+        remainder = _DEVOPS_ROLE.sub(" ", normalized)
+        if others or not (_ENGINEERING_WORD.search(remainder) or backend_role_hits(remainder)):
+            return None
+        mixed_devops = True
     if not (backend_role_hits(normalized) or _ENGINEERING_WORD.search(title) or _ALTERNATIVE_STACK.search(title)):
         return None
     if _ALTERNATIVE_STACK.search(title):
         return TitleEvidence(1, "Java is named in the title as an accepted stack (full-stack/alternative)")
+    if mixed_devops:
+        return TitleEvidence(1, "Java software engineering title with additional DevOps responsibilities")
     if _AI_ROLE.search(normalized):
         return TitleEvidence(0, "Java-based AI engineering role in the title")
     return TitleEvidence(0, "Explicit Java/Kotlin backend engineering title")
@@ -138,6 +155,9 @@ def assess_manual_review(*, vacancy, evaluation, feasibility, selection, recomme
         return ManualReviewAssessment(False, "NOT_APPLICABLE", "full description available; ordinary policy applies")
     if domain_reason:
         return ManualReviewAssessment(False, "SKIP", f"domain exclusion: {domain_reason}")
+    language = mandatory_language_requirement(vacancy.title, vacancy.description)
+    if language is not None:
+        return ManualReviewAssessment(False, "SKIP", f"language exclusion: {language.reason}")
     if selection.disposition == "ROUTINE":
         return ManualReviewAssessment(False, "ROUTINE", "ordinary delivery route; does not use manual-review quota")
     if evaluation.decision == Decision.IGNORE or evaluation.technical_blockers:

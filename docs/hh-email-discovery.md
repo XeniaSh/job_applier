@@ -43,12 +43,18 @@ vacancy-page fetching and no browser automation.
      - explicit leadership (руководитель, тимлид, team/tech lead, head of);
      - incompatible core stack without JVM (PHP, Python, .NET, 1С/Битрикс,
        data science, …);
-     - candidate hard blockers.
+     - candidate hard blockers;
+     - an explicitly mandatory unsupported spoken language in the title
+       ("Japanese speaking"), via the shared language guard.
    - **CHECK_MANUALLY**, ranked:
      - Java/Kotlin/JVM backend;
      - Java full-stack and Java architect;
+     - titles made only of two or more JVM stack terms without a role word
+       ("Java Spring (Финтех)", "Kotlin / Spring Boot"); a single "Java" or any
+       other role word (teacher, analyst, ...) does not qualify;
      - named AI/LLM engineering roles (AI Engineer, LLM Engineer, Applied AI
-       Engineer, AI Developer, AI-инженер). This is the secondary direction.
+       Engineer, AI Developer, AI-инженер, also with a spaced or typographic
+       hyphen: "AI - разработчик"). This is the secondary direction.
    - **RETAIN:** engineering titles without JVM or AI evidence, for example
      "Backend Developer (gamedev)", and Java desktop roles (secondary, not
      delivered through the HH lane). Gamedev is not treated as gambling.
