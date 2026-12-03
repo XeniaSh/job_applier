@@ -182,6 +182,7 @@ def test_successful_send_is_recorded_through_the_normal_path(tmp_path, monkeypat
     assert world.delivery("hh-email", "ru-140014326") == [(77, "SENT")]
     assert world.storage.get_history_status("hh-email", "ru-140014326") == "SENT"
     assert world.sent[0].employment_route == cli.HH_ROUTE and world.untouched()
+    assert any("current availability is unconfirmed" in i for i in world.sent[0].info_items)
     again = world.run("--source", "hh-email", "--id", "ru-140014326", "--send")
     assert again.exit_code == 1 and world.calls == 1  # never re-sent
 
@@ -221,7 +222,7 @@ def test_habr_potential_needs_a_vacancy_specific_override(tmp_path, monkeypatch)
     assert result.exit_code == 0, result.output
     card = world.sent[0]
     assert "user-approved recovery (POTENTIAL below the STRONG threshold)" in card.employment_route
-    assert any("publication date (Habr RSS): 2026-11-23" in i and "availability is unknown" in i
+    assert any("publication date (Habr RSS): 2026-11-23" in i and "availability is unconfirmed" in i
                for i in card.info_items)
 
 

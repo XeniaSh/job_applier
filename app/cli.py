@@ -2874,7 +2874,8 @@ def deliver_stored_vacancy(
         route = assessment.hh_route
         item.feasibility, item.recommendation, item.delivery_selection = route.feasibility, route.recommendation, \
             route.selection
-        item.manual_review_route, item.manual_review_info, item.manual_review_note = HH_ROUTE, HH_INFO, HH_LOCATION_NOTE
+        item.manual_review_route, item.manual_review_info = HH_ROUTE, HH_INFO
+        item.manual_review_note = f"{assessment.info[0]} {HH_LOCATION_NOTE}"
     else:
         item.delivery_selection = DeliverySelection("RECOVERY", "MATCH", "UNKNOWN",
                                                     "User-approved recovery: " + "; ".join(assessment.reasons))

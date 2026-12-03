@@ -196,6 +196,8 @@ def assess_stored_vacancy(stored: StoredVacancy, *, chat_id: str, overrides: set
         return result
 
     company = (companies or {}).get((vacancy.company or "").casefold())
+    availability_note = (f"Recovered from stored data: {publication_note(stored)}; current availability is "
+                         "unconfirmed. Open the posting before applying.")
     if vacancy.source == "hh-email":
         route = route_hh_vacancy(vacancy, constraints=constraints, company=company, domain_reason=None)
         if route.disposition != HH_CHECK_MANUALLY:
@@ -203,6 +205,7 @@ def assess_stored_vacancy(stored: StoredVacancy, *, chat_id: str, overrides: set
             return result
         result.eligible, result.evaluation, result.hh_route = True, route.evaluation, route
         result.reasons.append(route.reason)
+        result.info = [availability_note]
         return result
 
     evaluation = apply_cached_technical_evidence(vacancy, stored.evaluation)
@@ -247,11 +250,7 @@ def assess_stored_vacancy(stored: StoredVacancy, *, chat_id: str, overrides: set
     result.reasons.append(selection.reason)
     if result.overrides_used:
         result.route = f"{RECOVERY_ROUTE} ({'; '.join(result.overrides_used)})"
-    result.info = [
-        f"Recovered from stored data: {publication_note(stored)}; current availability is unknown. "
-        "Open the posting before applying.",
-        "Sponsorship, relocation and work rights are unconfirmed.",
-    ]
+    result.info = [availability_note, "Sponsorship, relocation and work rights are unconfirmed."]
     return result
 
 
