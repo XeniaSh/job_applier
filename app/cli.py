@@ -2795,6 +2795,140 @@ def linkedin_manual_review_preview() -> None:
     typer.echo("Totals: " + " ".join(f"{k}={v}" for k, v in sorted(report.counts().items())))
 
 
+@app.command("deliver-stored-vacancy")
+def deliver_stored_vacancy(
+    source: str = typer.Option(..., "--source", help="hh-email, habr or linkedin-email"),
+    external_id: str = typer.Option(..., "--id", help="Stored vacancy id"),
+    dry_run: bool = typer.Option(True, "--dry-run/--send", help="Default: strictly read-only preview"),
+    allow_potential_for: str | None = typer.Option(None, "--allow-potential-for",
+                                                   help="Vacancy id allowed below the STRONG threshold"),
+    allow_lead_for: str | None = typer.Option(None, "--allow-lead-for",
+                                              help="Vacancy id allowed despite a Lead/Tech Lead title"),
+    db_path: Path = typer.Option(Path("data/jobs.db"), "--db", hidden=True),
+    chat_id_override: str | None = typer.Option(None, "--chat-id", hidden=True),
+) -> None:
+    """Deliver ONE stored vacancy through the normal path after re-checking current safeguards.
+
+    No LLM, mailbox, getUpdates, checkpoint, discovery-cache or quota access.
+    Exit codes: 0 eligible/sent, 1 not eligible/not sent, 2 invalid request,
+    3 ambiguous send outcome (claim kept; verify in Telegram, never auto-retried).
+    """
+    import app.stored_delivery as stored_delivery
+
+    overrides: set[str] = set()
+    for flag, value, kind in (("--allow-potential-for", allow_potential_for, stored_delivery.OVERRIDE_POTENTIAL),
+                              ("--allow-lead-for", allow_lead_for, stored_delivery.OVERRIDE_LEAD)):
+        if value is None:
+            continue
+        if value != external_id:
+            typer.secho(f"{flag} must name the same vacancy id as --id ({external_id}); refusing", err=True,
+                        fg=typer.colors.RED)
+            raise typer.Exit(code=2)
+        overrides.add(kind)
+    if chat_id_override is not None:
+        chat_id = chat_id_override
+        settings = None
+    else:
+        try:
+            settings = Settings()
+        except ValidationError as exc:
+            typer.secho(f"Ошибка конфигурации: {exc}", err=True, fg=typer.colors.RED)
+            raise typer.Exit(code=2) from exc
+        chat_id = _telegram_destination_chat_id(settings)
+    try:
+        stored = stored_delivery.load_stored_vacancy(db_path, source, external_id)
+        constraints = load_candidate_constraints()
+    except (stored_delivery.StoredVacancyError, CandidateConstraintsLoadError) as exc:
+        typer.secho(f"Refused: {exc}", err=True, fg=typer.colors.RED)
+        raise typer.Exit(code=2) from exc
+    closed = stored_delivery.habr_expired(db_path.parent / "habr", external_id) if source == "habr" else None
+    assessment = stored_delivery.assess_stored_vacancy(
+        stored, chat_id=chat_id, overrides=overrides, constraints=constraints, policy=load_domain_policy(),
+        closed=closed, companies=_priority_companies())
+    availability = ("closed/expired (stored source state)" if closed else
+                    "unknown (Habr detail page last seen open in stored state; recheck before applying)"
+                    if closed is False else "unknown")
+    vacancy = stored.vacancy
+    typer.echo(f"Vacancy: {source}:{external_id} — {vacancy.title} | {vacancy.company or '?'} | "
+               f"{vacancy.location or '?'}")
+    typer.echo(f"URL: {vacancy.url}")
+    typer.echo(f"Snapshot: {stored.verification}")
+    typer.echo(f"First discovery: {stored.first_seen_at or 'unknown'}; {stored_delivery.publication_note(stored)}; "
+               f"availability: {availability}")
+    typer.echo(f"Stored evaluation: {stored.evaluation.decision.value} — {stored.evaluation.decision_reason}")
+    typer.echo(f"History: {stored.history_status or 'none'}; delivered to this chat: "
+               f"{'yes' if str(chat_id) in stored.delivered_chats else 'no'}")
+    typer.echo(f"Overrides used: {'; '.join(assessment.overrides_used) or 'none'}")
+    typer.echo(f"Route if sent: {HH_ROUTE if source == 'hh-email' else assessment.route}")
+    typer.echo(("ELIGIBLE: " if assessment.eligible else "NOT ELIGIBLE: ") + "; ".join(assessment.reasons))
+    if dry_run:
+        typer.echo("Dry run: nothing was written or sent.")
+        raise typer.Exit(code=0 if assessment.eligible else 1)
+    if not assessment.eligible:
+        raise typer.Exit(code=1)
+
+    item = PipelineItem(source=source, vacancy=vacancy, identity=f"{source}:{external_id}", storage_source=source,
+                        storage_external_id=external_id, analysis_result=assessment.evaluation,
+                        telegram_eligible=True, manual_review=True)
+    if assessment.hh_route is not None:
+        route = assessment.hh_route
+        item.feasibility, item.recommendation, item.delivery_selection = route.feasibility, route.recommendation, \
+            route.selection
+        item.manual_review_route, item.manual_review_info, item.manual_review_note = HH_ROUTE, HH_INFO, HH_LOCATION_NOTE
+    else:
+        item.delivery_selection = DeliverySelection("RECOVERY", "MATCH", "UNKNOWN",
+                                                    "User-approved recovery: " + "; ".join(assessment.reasons))
+        item.manual_review_route = assessment.route
+        item.manual_review_info, item.manual_review_note = assessment.info[0], assessment.info[1]
+
+    if not stored_delivery.claim_delivery(db_path, source, external_id, chat_id):
+        typer.echo("Not sent: already delivered, claimed by another sender, or decided by the user.")
+        raise typer.Exit(code=1)
+    storage = TelegramDeliveryStorage(db_path=db_path)
+
+    class _ClaimAwareStorage:
+        """The normal storage, except that our own pending claim does not count as a delivery."""
+
+        def __getattr__(self, name):
+            return getattr(storage, name)
+
+        def get_message_ref(self, *, source: str, external_id: str, chat_id: str):  # noqa: A002
+            if (source, external_id, str(chat_id)) == (item.source, item.storage_external_id, str(chat_id_value)):
+                return None
+            return storage.get_message_ref(source=source, external_id=external_id, chat_id=chat_id)
+
+    chat_id_value = chat_id
+    base_client = _telegram_client_for(settings) if settings is not None else None
+    if base_client is None:
+        stored_delivery.release_claim(db_path, source, external_id, chat_id)
+        typer.secho("Refused: sending requires the production Telegram configuration", err=True, fg=typer.colors.RED)
+        raise typer.Exit(code=2)
+
+    class _RecordingClient:
+        error: BaseException | None = None
+
+        def send_vacancy_card(self, card):
+            try:
+                return base_client.send_vacancy_card(card)
+            except Exception as exc:  # noqa: BLE001 - classified below, re-raised for the normal path
+                _RecordingClient.error = exc
+                raise
+
+    _deliver_pipeline_items(pipeline=PipelineResult(items=[item]), deliveries=_ClaimAwareStorage(),
+                            telegram_client=_RecordingClient(), chat_id=chat_id)
+    if item.telegram_delivered:
+        typer.echo("Sent through the normal delivery path; history status SENT recorded.")
+        return
+    if _RecordingClient.error is not None and stored_delivery.is_ambiguous_send_error(_RecordingClient.error):
+        stored_delivery.mark_claim_uncertain(db_path, source, external_id, chat_id)
+        typer.secho("AMBIGUOUS: Telegram may have delivered the card. The claim is kept as RECOVERY_UNCERTAIN "
+                    "and nothing will be retried; check the chat before any further action.", fg=typer.colors.YELLOW)
+        raise typer.Exit(code=3)
+    stored_delivery.release_claim(db_path, source, external_id, chat_id)
+    typer.echo(f"Not sent: {item.error or 'already delivered or decided'}; claim released.")
+    raise typer.Exit(code=1)
+
+
 def _readonly_exists(sql: str, params: tuple) -> bool:
     """Read-only lookup in the runtime database; never creates tables or rows."""
     db_path = Path("data/jobs.db")
