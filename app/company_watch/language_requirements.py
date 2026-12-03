@@ -68,12 +68,20 @@ _TITLE_REQUIREMENT = re.compile(
 _DESCRIPTION_REQUIREMENT = re.compile(
     rf"(?:\b(?:fluent|fluency|native|proficient|proficiency|business[- ](?:level|fluent|fluency)|"
     rf"working proficiency|bilingual|excellent|strong command of|command of)\s+(?:\w+\s+){{0,2}}?(?:in\s+)?(?:{_LANG})"
-    rf"|(?:{_LANG})\s*[- ]?\s*(?:speaking|speaker)\b"
     rf"|(?:{_LANG})\s+(?:language\s+)?(?:skills?\s+)?(?:\(?(?:{_LEVEL})\)?|is\s+(?:required|mandatory|essential|a must)|"
     rf"required|mandatory|essential|fluency|proficiency)"
     rf"|\b(?:must|need to|required to)\s+(?:be\s+able\s+to\s+)?(?:speak|be fluent in|communicate in)\s+(?:\w+\s+)?(?:{_LANG})"
     rf"|(?:fließend\w*|verhandlungssicher\w*|sehr gute)\s+(?:{_LANG})"
     rf"|(?:{_LANG})\w*\s+(?:erforderlich|vorausgesetzt))",
+    re.IGNORECASE,
+)
+# "<Language>-speaking" in a description describes a requirement only when the
+# clause addresses the candidate or states a requirement ("We are looking for a
+# German-speaking engineer"), not "our German-speaking customers".
+_DESCRIPTION_SPEAKING = re.compile(rf"(?:{_LANG})\s*[- ]?\s*(?:speaking|speaker)\b", re.IGNORECASE)
+_CANDIDATE_REQUIREMENT = re.compile(
+    r"\b(?:required|requirement|must|mandatory|essential|fluent|native|you are|you're|you will be|"
+    r"candidates?|applicants?|looking for|seeking|we need)\b",
     re.IGNORECASE,
 )
 _RU_REQUIREMENT = re.compile(
@@ -111,12 +119,14 @@ def _clause_supported_alternative(clause: str, supported: frozenset[str]) -> boo
 
 
 def _scan(text: str, pattern: re.Pattern, source: str, supported: frozenset[str],
-          *, optional_check: bool) -> LanguageRequirement | None:
+          *, optional_check: bool, requires: re.Pattern | None = None) -> LanguageRequirement | None:
     for clause in _CLAUSE_SPLIT.split(text or ""):
         clause = " ".join(clause.split())
         if not clause:
             continue
         if optional_check and _OPTIONAL.search(clause):
+            continue
+        if requires is not None and not requires.search(clause):
             continue
         for match in pattern.finditer(clause):
             unsupported = [lang for lang in _named_languages(match.group(0)) if lang not in supported]
@@ -137,4 +147,5 @@ def mandatory_language_requirement(title: str | None, description: str | None = 
         found = _scan(description or "", pattern, "description", languages, optional_check=True)
         if found:
             return found
-    return None
+    return _scan(description or "", _DESCRIPTION_SPEAKING, "description", languages, optional_check=True,
+                 requires=_CANDIDATE_REQUIREMENT)

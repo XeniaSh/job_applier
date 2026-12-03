@@ -29,6 +29,7 @@ from tests.test_linkedin_manual_review import SOURCE, _Env, _evaluation, _vacanc
     ("Java Developer", "Business-level Mandarin required.", "mandarin"),
     ("Java Developer", "Fluent English and Mandarin required.", "mandarin"),
     ("Java-разработчик", "Требования: свободный немецкий язык.", "german"),
+    ("Java Developer", "We are looking for a German-speaking engineer.", "german"),
     ("Java Entwickler (m/w/d)", "Fließend Deutsch und gute Englischkenntnisse.", "german"),
 ])
 def test_mandatory_unsupported_language_is_detected(title, description, language):
@@ -49,6 +50,7 @@ def test_mandatory_unsupported_language_is_detected(title, description, language
     ("Senior Java Developer", "Java, Python, Go and Kotlin. Fluent English required."),  # programming languages
     ("Java Developer", "Polish your skills; you must polish the code."),
     ("Java Developer", "Fluent Russian required."),  # supported language
+    ("Java Developer", "You will build services for our German-speaking customers."),  # not a candidate requirement
 ])
 def test_optional_alternative_and_non_language_mentions_are_not_requirements(title, description):
     assert mandatory_language_requirement(title, description) is None
