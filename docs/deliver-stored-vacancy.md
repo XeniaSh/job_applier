@@ -32,9 +32,16 @@ python -m app deliver-stored-vacancy --source linkedin-email --id 4494482053 \
   stored evidence exists; cards say so.
 - Dry run opens the database read-only and sends nothing. A send claims the
   identity first (placeholder delivery row `RECOVERY_PENDING`, message id 0, in
-  one IMMEDIATE transaction) so the running service cannot send it
-  concurrently, then uses the normal delivery and history path, which replaces
-  the claim with the real message id and records history status SENT.
+  one IMMEDIATE transaction), then uses the normal delivery and history path,
+  which replaces the claim with the real message id and records history status
+  SENT.
+- The normal delivery path uses the same ownership: every send first claims
+  `SEND_PENDING` atomically and releases it on failure, so whichever sender
+  claims first sends and the other sees a delivery row and skips, in both
+  directions. A `SEND_PENDING` claim older than 10 minutes (sender died
+  mid-send) may be taken over by the normal path, matching the previous retry
+  behaviour; recovery claims are never taken over. Placeholder rows never set
+  history `sent_at`/SENT, so application statistics do not count them.
 - A definite Telegram failure (explicit Telegram error, or no connection) removes
   the claim (exit 1). An ambiguous outcome (timeout, network failure,
   unreadable response) keeps the claim as `RECOVERY_UNCERTAIN` (exit 3) and is

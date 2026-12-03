@@ -286,3 +286,102 @@ def test_legacy_snapshot_without_hash_needs_agreeing_fields(tmp_path, monkeypatc
     _strip_hash(world, "4494482053", location="Wellington")  # disagreeing legacy snapshot
     refused = world.run(*args)
     assert refused.exit_code == 2 and "does not match its stored fields" in refused.output
+
+
+# --- Shared send ownership between the normal delivery path and recovery ------------
+
+def _pipeline_item(world, external_id="ru-140014326"):
+    from app.company_watch.hh_route import route_hh_vacancy
+    from tests.test_hh_email_discovery import CONSTRAINTS
+
+    vacancy = _seed_hh(world, external_id=external_id)
+    route = route_hh_vacancy(vacancy, constraints=CONSTRAINTS)
+    item = cli.PipelineItem(source="hh-email", vacancy=vacancy, identity=f"hh-email:{external_id}",
+                            storage_source="hh-email", storage_external_id=external_id,
+                            analysis_result=route.evaluation, feasibility=route.feasibility,
+                            recommendation=route.recommendation, delivery_selection=route.selection,
+                            telegram_eligible=True, manual_review=True)
+    return item
+
+
+class _ServiceClient:
+    def __init__(self, on_send=None, error=None):
+        self.cards, self.on_send, self.error = [], on_send, error
+
+    def send_vacancy_card(self, card):
+        if self.on_send:
+            self.on_send()
+        if self.error:
+            raise self.error
+        self.cards.append(card)
+        return SimpleNamespace(message_id=88)
+
+
+def test_normal_path_claims_before_sending_so_recovery_cannot_duplicate(tmp_path, monkeypatch):
+    world = _World(tmp_path, monkeypatch)
+    item = _pipeline_item(world)
+    seen = {}
+    # While the service is inside its Telegram call, recovery tries to reserve the same identity.
+    client = _ServiceClient(on_send=lambda: seen.setdefault(
+        "recovery_claim", sd.claim_delivery(world.db, "hh-email", "ru-140014326", CHAT)))
+    cli._deliver_pipeline_items(pipeline=cli.PipelineResult(items=[item]), deliveries=world.storage,  # noqa: SLF001
+                                telegram_client=client, chat_id=CHAT)
+    assert seen["recovery_claim"] is False and item.telegram_delivered and len(client.cards) == 1
+    assert world.delivery("hh-email", "ru-140014326") == [(88, "SENT")]
+    result = world.run("--source", "hh-email", "--id", "ru-140014326", "--send")
+    assert result.exit_code == 1 and world.calls == 0  # a stale eligibility check cannot send again
+
+
+def test_recovery_claim_makes_the_normal_path_skip(tmp_path, monkeypatch):
+    world = _World(tmp_path, monkeypatch)
+    item = _pipeline_item(world)
+    assert sd.claim_delivery(world.db, "hh-email", "ru-140014326", CHAT)
+    client = _ServiceClient()
+    cli._deliver_pipeline_items(pipeline=cli.PipelineResult(items=[item]), deliveries=world.storage,  # noqa: SLF001
+                                telegram_client=client, chat_id=CHAT)
+    assert client.cards == [] and item.telegram_already_delivered and not item.telegram_delivered
+    assert world.delivery("hh-email", "ru-140014326") == [(0, sd.STATUS_PENDING)]
+
+
+def test_normal_path_failure_releases_its_claim_for_a_later_cycle(tmp_path, monkeypatch):
+    world = _World(tmp_path, monkeypatch)
+    item = _pipeline_item(world)
+    failing = _ServiceClient(error=TelegramRequestError("x", method="sendMessage", http_status=502, error_code=502))
+    cli._deliver_pipeline_items(pipeline=cli.PipelineResult(items=[item]), deliveries=world.storage,  # noqa: SLF001
+                                telegram_client=failing, chat_id=CHAT)
+    assert world.delivery("hh-email", "ru-140014326") == []
+    retry = _pipeline_item(world)
+    cli._deliver_pipeline_items(pipeline=cli.PipelineResult(items=[retry]), deliveries=world.storage,  # noqa: SLF001
+                                telegram_client=_ServiceClient(), chat_id=CHAT)
+    assert retry.telegram_delivered and world.delivery("hh-email", "ru-140014326") == [(88, "SENT")]
+
+
+def test_only_stale_normal_claims_are_taken_over(tmp_path, monkeypatch):
+    world = _World(tmp_path, monkeypatch)
+    _seed_hh(world)
+    old = "2026-01-01T00:00:00+00:00"
+    for status, expected in (("SEND_PENDING", True), (sd.STATUS_PENDING, False), (sd.STATUS_UNCERTAIN, False)):
+        with sqlite3.connect(world.db) as conn:
+            conn.execute("delete from telegram_deliveries")
+            conn.execute("insert into telegram_deliveries (source, external_id, chat_id, message_id, sent_at, status) "
+                         "values ('hh-email', 'ru-140014326', ?, 0, ?, ?)", (CHAT, old, status))
+        assert world.storage.claim_send(source="hh-email", external_id="ru-140014326", chat_id=CHAT) is expected
+    fresh = world.storage
+    fresh.release_send_claim(source="hh-email", external_id="ru-140014326", chat_id=CHAT)
+    assert world.delivery("hh-email", "ru-140014326") == [(0, sd.STATUS_UNCERTAIN)]  # never released by the service
+    with sqlite3.connect(world.db) as conn:
+        conn.execute("delete from telegram_deliveries")
+    assert fresh.claim_send(source="hh-email", external_id="ru-140014326", chat_id=CHAT)
+    assert not fresh.claim_send(source="hh-email", external_id="ru-140014326", chat_id=CHAT)  # recent: kept
+
+
+def test_claims_are_not_counted_as_sent_in_history(tmp_path, monkeypatch):
+    world = _World(tmp_path, monkeypatch)
+    _seed_hh(world)
+    world.error = TelegramRequestError("x", method="sendMessage", description="timeout")
+    assert world.run("--source", "hh-email", "--id", "ru-140014326", "--send").exit_code == 3
+    with sqlite3.connect(world.db) as conn:
+        history = conn.execute("select current_status, sent_at from application_history "
+                               "where external_id = 'ru-140014326'").fetchone()
+    assert history == ("FOUND", None)  # application statistics read history: not a delivery
+    assert world.delivery("hh-email", "ru-140014326") == [(0, sd.STATUS_UNCERTAIN)]

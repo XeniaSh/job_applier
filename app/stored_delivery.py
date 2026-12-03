@@ -256,40 +256,31 @@ def assess_stored_vacancy(stored: StoredVacancy, *, chat_id: str, overrides: set
 
 
 def claim_delivery(db_path: Path, source: str, external_id: str, chat_id: str) -> bool:
-    """Atomically reserve the identity for this chat; False if delivered, claimed or decided by the user."""
-    conn = sqlite3.connect(db_path, timeout=10, isolation_level=None)
-    try:
-        conn.execute("begin immediate")
-        taken = conn.execute("select 1 from telegram_deliveries where source = ? and external_id = ? and chat_id = ?",
-                             (source, external_id, str(chat_id))).fetchone()
+    """Atomically reserve the identity (same ownership as the normal path); False if delivered, claimed or decided."""
+    from app.storage.telegram_delivery import TelegramDeliveryStorage
+
+    with sqlite3.connect(db_path, timeout=10) as conn:
         status = conn.execute("select current_status from application_history where source = ? and external_id = ?",
                               (source, external_id)).fetchone()
-        if taken or (status and status[0] in {"APPLIED", "SKIPPED"}):
-            conn.execute("rollback")
-            return False
-        from datetime import datetime, timezone
-        conn.execute("insert into telegram_deliveries (source, external_id, chat_id, message_id, sent_at, status) "
-                     "values (?, ?, ?, 0, ?, ?)",
-                     (source, external_id, str(chat_id), datetime.now(timezone.utc).isoformat(), STATUS_PENDING))
-        conn.execute("commit")
-        return True
-    finally:
-        conn.close()
-
-
-def _claim_rows(db_path: Path, source: str, external_id: str, chat_id: str, sql: str, params: tuple) -> None:
-    with sqlite3.connect(db_path, timeout=10) as conn:
-        conn.execute(sql + " where source = ? and external_id = ? and chat_id = ? and message_id = 0 and status = ?",
-                     (*params, source, external_id, str(chat_id), STATUS_PENDING))
-        conn.commit()
+    if status and status[0] in {"APPLIED", "SKIPPED"}:
+        return False
+    return TelegramDeliveryStorage(db_path=db_path).claim_send(source=source, external_id=external_id,
+                                                               chat_id=chat_id, status=STATUS_PENDING)
 
 
 def release_claim(db_path: Path, source: str, external_id: str, chat_id: str) -> None:
-    _claim_rows(db_path, source, external_id, chat_id, "delete from telegram_deliveries", ())
+    from app.storage.telegram_delivery import TelegramDeliveryStorage
+
+    TelegramDeliveryStorage(db_path=db_path).release_send_claim(source=source, external_id=external_id,
+                                                                chat_id=chat_id, status=STATUS_PENDING)
 
 
 def mark_claim_uncertain(db_path: Path, source: str, external_id: str, chat_id: str) -> None:
-    _claim_rows(db_path, source, external_id, chat_id, "update telegram_deliveries set status = ?", (STATUS_UNCERTAIN,))
+    with sqlite3.connect(db_path, timeout=10) as conn:
+        conn.execute("update telegram_deliveries set status = ? where source = ? and external_id = ? and chat_id = ? "
+                     "and message_id = 0 and status = ?", (STATUS_UNCERTAIN, source, external_id, str(chat_id),
+                                                           STATUS_PENDING))
+        conn.commit()
 
 
 def is_ambiguous_send_error(exc: BaseException | None) -> bool:

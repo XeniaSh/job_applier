@@ -2915,7 +2915,8 @@ def deliver_stored_vacancy(
                 raise
 
     _deliver_pipeline_items(pipeline=PipelineResult(items=[item]), deliveries=_ClaimAwareStorage(),
-                            telegram_client=_RecordingClient(), chat_id=chat_id)
+                            telegram_client=_RecordingClient(), chat_id=chat_id,
+                            owned_claims=frozenset({(source, external_id, str(chat_id))}))
     if item.telegram_delivered:
         typer.echo("Sent through the normal delivery path; history status SENT recorded.")
         return
@@ -5166,6 +5167,7 @@ def _deliver_pipeline_items(
     chat_id: str,
     poll_callbacks: Callable[[], None] | None = None,
     poll_every_n_sent: int = _TELEGRAM_POLL_EVERY_N_SENT_CARDS,
+    owned_claims: frozenset[tuple[str, str, str]] = frozenset(),
 ) -> None:
     sent_since_poll = 0
     companies = _priority_companies()
@@ -5252,6 +5254,16 @@ def _deliver_pipeline_items(
         if already_delivered:
             item.telegram_already_delivered = True
             continue
+        # Atomic send ownership shared with deliver-stored-vacancy: whoever claims
+        # first sends; the other sees a delivery row and skips. A caller that
+        # already holds the claim passes it in owned_claims.
+        claim = getattr(deliveries, "claim_send", None)
+        claimed_here = False
+        if callable(claim) and (delivery_source, delivery_external_id, str(chat_id)) not in owned_claims:
+            if not claim(source=delivery_source, external_id=delivery_external_id, chat_id=chat_id):
+                item.telegram_already_delivered = True
+                continue
+            claimed_here = True
         warnings, info_items = card_display_sections(item.analysis_result, feasibility=item.feasibility)
         if item.manual_review:
             info_items = [item.manual_review_info, item.manual_review_note, *info_items]
@@ -5280,6 +5292,10 @@ def _deliver_pipeline_items(
         try:
             message_ref = telegram_client.send_vacancy_card(card)
         except (TelegramRequestError, ValueError) as exc:
+            if claimed_here:
+                # Unchanged retry semantics: a failed send is retried by a later cycle.
+                deliveries.release_send_claim(source=delivery_source, external_id=delivery_external_id,
+                                              chat_id=chat_id)
             item.error = str(exc)
             item.error_stage = "telegram"
             logger.error(

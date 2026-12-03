@@ -21,6 +21,9 @@ STATUS_FAILED = "FAILED"
 STATUS_PREPARED = "PREPARED"
 STATUS_PREPARATION_FAILED = "PREPARATION_FAILED"
 STATUS_APPLIED = "APPLIED"
+# Unconfirmed send ownership (message_id 0); never counted as a delivery in history.
+STATUS_SEND_PENDING = "SEND_PENDING"
+SEND_CLAIM_STALE_SECONDS = 600
 ALLOWED_STATUSES = {
     STATUS_SENT,
     STATUS_SKIPPED,
@@ -162,6 +165,45 @@ class TelegramDeliveryStorage:
             conn.commit()
         if cursor.rowcount == 0:
             raise KeyError(f"Delivery not found: {source}:{external_id}")
+
+    def claim_send(self, *, source: str, external_id: str, chat_id: str, status: str = STATUS_SEND_PENDING,
+                   stale_after_seconds: int = SEND_CLAIM_STALE_SECONDS) -> bool:
+        """Atomically take ownership of one (identity, chat) send; False if another owner or a delivery exists.
+
+        A placeholder row (message_id 0) makes every other sender see the
+        identity as delivered. Only a SEND_PENDING claim older than
+        stale_after_seconds (its sender died mid-send) may be taken over;
+        recovery claims and uncertain outcomes never are.
+        """
+        now = datetime.now(timezone.utc)
+        conn = sqlite3.connect(self._db_path, timeout=10, isolation_level=None)
+        try:
+            conn.execute("begin immediate")
+            row = conn.execute(
+                "select message_id, status, sent_at from telegram_deliveries "
+                "where source = ? and external_id = ? and chat_id = ?",
+                (source, external_id, str(chat_id))).fetchone()
+            if row is not None:
+                started = _parse_iso_datetime(row[2])
+                stale = (row[0] == 0 and row[1] == STATUS_SEND_PENDING and started is not None
+                         and (now - started).total_seconds() >= stale_after_seconds)
+                if not stale:
+                    conn.execute("rollback")
+                    return False
+            conn.execute(
+                "insert or replace into telegram_deliveries (source, external_id, chat_id, message_id, sent_at, status) "
+                "values (?, ?, ?, 0, ?, ?)", (source, external_id, str(chat_id), now.isoformat(), status))
+            conn.execute("commit")
+            return True
+        finally:
+            conn.close()
+
+    def release_send_claim(self, *, source: str, external_id: str, chat_id: str, status: str = STATUS_SEND_PENDING) -> None:
+        """Remove our own unconfirmed claim (never a confirmed delivery)."""
+        with self._connect() as conn:
+            conn.execute("delete from telegram_deliveries where source = ? and external_id = ? and chat_id = ? "
+                         "and message_id = 0 and status = ?", (source, external_id, str(chat_id), status))
+            conn.commit()
 
     def delete_delivery(self, source: str, external_id: str) -> bool:
         with self._connect() as conn:
