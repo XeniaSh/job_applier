@@ -3364,6 +3364,10 @@ def run_pipeline(
                         collector.name: collector.diagnostics()
                         for collector in runtime_collectors
                     }
+                    for source_name, source_diag in diagnostics_by_source.items():
+                        line = _email_message_summary(source_name, source_diag)
+                        if line and not pipeline_result.has_collect_error(source_name):
+                            _run_log(line, component="main")
                     source_names = _ordered_sources(pipeline_result.sources())
                     for source_name in source_names:
                         if pipeline_result.has_collect_error(source_name):
@@ -3373,11 +3377,12 @@ def run_pipeline(
                         _run_log(
                             f"{source_name}: extracted={pipeline_result.extracted(source_name)} "
                             f"unique={pipeline_result.unique(source_name)} "
-                            f"new={pipeline_result.new(source_name)} "
+                            f"new={pipeline_result.new(source_name) - pipeline_result.reconsidered(source_name)} "
                             f"already_seen={pipeline_result.already_seen(source_name)} "
                             f"invalid_identity={pipeline_result.invalid_identity(source_name)} "
                             f"prefiltered={pipeline_result.title_filtered(source_name)} "
-                            f"errors={pipeline_result.errors_before_analysis(source_name)}",
+                            f"errors={pipeline_result.errors_before_analysis(source_name)} "
+                            f"reconsidered={pipeline_result.reconsidered(source_name)}",
                             component="main",
                         )
                         source_diag = diagnostics_by_source.get(source_name)
@@ -3455,12 +3460,17 @@ def run_pipeline(
                         f"errors={pipeline_result.processing_errors_total()}",
                         component="main",
                     )
+                    manual_sent = len(manual_report.selected) if manual_report is not None else 0
+                    manual_errors = sum(1 for o in manual_report.outcomes if o.outcome == "SEND_FAILED") \
+                        if manual_report is not None else 0
                     _run_log(
                         "Telegram: "
                         f"eligible={pipeline_result.eligible()} "
                         f"already_delivered={pipeline_result.already_delivered()} "
                         f"sent={pipeline_result.sent()} "
-                        f"errors={pipeline_result.telegram_errors()}",
+                        f"errors={pipeline_result.telegram_errors()} "
+                        f"manual_review_sent={manual_sent} manual_review_errors={manual_errors} "
+                        f"total_sent={pipeline_result.sent() + manual_sent}",
                         component="main",
                     )
                     no_work_reason = pipeline_result.no_work_reason()
@@ -4852,6 +4862,42 @@ def _log_delivery_decisions(pipeline: PipelineResult, manual: _ManualReviewRepor
         counts = " ".join(f"{key.lower()}={value}" for key, value in sorted(manual.counts().items()))
         _run_log(f"Manual review: day={manual.day} quota_used={manual.used_before + len(manual.selected)}/{manual.limit} "
                  f"{counts}".rstrip(), component="main")
+        _run_log(_manual_review_schedule_line(manual), component="main")
+
+
+def _email_message_summary(source_name: str, diag) -> str | None:
+    """One line per cycle that fetched email messages, including messages with no job cards."""
+    if diag is None or not getattr(diag, "messages_fetched", 0):
+        return None
+    no_cards = tuple(getattr(diag, "no_card_uids", ()) or ())
+    return (f"{source_name}: messages fetched={diag.messages_fetched} parsed={diag.messages_parsed} "
+            f"with_cards={max(0, diag.messages_parsed - len(no_cards))} no_cards={len(no_cards)} "
+            f"no_card_uids={','.join(no_cards) or '-'} rejected_sender={diag.rejected_sender} "
+            f"rejected_subject={diag.rejected_subject} parse_errors={diag.parse_errors} "
+            f"extracted={diag.vacancies_extracted} "
+            f"checkpoint={diag.checkpoint_before or 0}->{diag.checkpoint_after or 0}")
+
+
+def _manual_review_schedule_line(manual: _ManualReviewReport, *, now: float | None = None) -> str:
+    """Fresh/carry-over split, carry-over cap use, quota blocks and retained backlog size/age."""
+    blocked = [o for o in manual.outcomes if o.outcome == "QUOTA_EXHAUSTED"]
+    oldest_days = "n/a"
+    seen = []
+    for outcome in blocked:
+        try:
+            moment = datetime.fromisoformat((outcome.first_seen_at or "").replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        seen.append(moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc))
+    if seen:
+        current = datetime.fromtimestamp(time.time() if now is None else now, tz=timezone.utc)
+        oldest_days = f"{max(0.0, (current - min(seen)).total_seconds() / 86400):.1f}"
+    return (f"Manual review schedule: fresh_sent={len(manual.fresh_selected)} "
+            f"carryover_sent={len(manual.carryover_selected)} "
+            f"carryover_used={manual.carryover_used_before + len(manual.carryover_selected)}/{manual.carryover_limit} "
+            f"blocked_fresh={sum(1 for o in blocked if o.fresh)} "
+            f"blocked_carryover={sum(1 for o in blocked if not o.fresh)} "
+            f"backlog={len(blocked)} backlog_oldest_days={oldest_days}")
 
 
 def _hh_cycle_counts(pipeline: PipelineResult) -> dict[str, int]:
@@ -7708,6 +7754,11 @@ class PipelineResult:
 
     def already_seen(self, source: str) -> int:
         return sum(1 for item in self._source_items(source) if item.preanalysis_outcome == "already_seen")
+
+    def reconsidered(self, source: str) -> int:
+        """Seen before but routed again from a stored evaluation (no LLM); counted in new() for accounting."""
+        return sum(1 for item in self._source_items(source)
+                   if item.preanalysis_outcome == "new" and item.already_seen)
 
     def invalid_identity(self, source: str) -> int:
         return sum(1 for item in self._source_items(source) if item.preanalysis_outcome == "invalid_identity")

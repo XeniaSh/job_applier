@@ -197,3 +197,19 @@ older code; cards already sent remain ordinary delivered identities.
   may still reveal a mismatch. That is why cards are CHECK_MANUALLY.
 - Reconsideration time is the prepare-cache refresh time, so a re-sent alert
   extends a vacancy's window.
+
+## Cycle log lines (2026-12-04)
+
+- `Telegram: ... sent=N errors=N manual_review_sent=N manual_review_errors=N total_sent=N`:
+  `sent` counts ordinary deliveries only; `total_sent` includes manual review.
+- `Manual review schedule: fresh_sent carryover_sent carryover_used=x/cap
+  blocked_fresh blocked_carryover backlog backlog_oldest_days` (backlog = eligible
+  cards held by the quota this cycle; age from first discovery).
+- `linkedin-email: messages fetched parsed with_cards no_cards no_card_uids
+  rejected_sender rejected_subject parse_errors extracted checkpoint=a->b`, once
+  for every cycle that fetched email, so messages without job cards (alert
+  renewal prompts, network emails) are visible.
+- `<source>: extracted ... new=N ... reconsidered=N`: `new` counts identities
+  never seen before; `reconsidered` counts seen identities routed again from a
+  stored evaluation (no LLM). `seen_jobs.seen_at` now keeps the first time an
+  identity was seen instead of being overwritten.

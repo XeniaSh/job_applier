@@ -99,6 +99,7 @@ class LinkedInSyncDiagnostics:
     checkpoint_advanced: bool
     uidvalidity_changed: bool
     timings_ms: dict[str, int]
+    no_card_uids: tuple[str, ...] = ()  # parsed messages that contained no job cards
 
 
 class LinkedInEmailCollector(VacancyCollector):
@@ -408,6 +409,7 @@ class LinkedInEmailCollector(VacancyCollector):
         extracted = 0
         parsed_messages = 0
         parser_events: list[str] = []
+        no_card_uids: list[str] = []
         stats_agg = {
             "cards_found": 0,
             "cards_with_description": 0,
@@ -438,6 +440,8 @@ class LinkedInEmailCollector(VacancyCollector):
             parser_events.extend(_render_parser_events(diagnostics))
             parsed_messages += 1
             extracted += len(vacancies)
+            if not vacancies:
+                no_card_uids.append(str(raw_message.uid))
             for vacancy in vacancies:
                 if vacancy.external_id not in self._last_visible_preview_by_external_id:
                     self._last_visible_preview_by_external_id[vacancy.external_id] = _preview_for_external_id(
@@ -505,6 +509,7 @@ class LinkedInEmailCollector(VacancyCollector):
             checkpoint_advanced=checkpoint_advanced,
             uidvalidity_changed=sync_result.uidvalidity_changed,
             timings_ms=timings,
+            no_card_uids=tuple(no_card_uids),
         )
         return list(unique_vacancies.values()), len(raw_messages), parse_errors, extracted
 

@@ -23,12 +23,14 @@ class SeenJobsStorage:
         return row is not None
 
     def mark_seen(self, source: str, external_id: str) -> None:
+        """Record the first time an identity was seen; later calls keep the original seen_at."""
         seen_at = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
             conn.execute(
                 """
-                insert or replace into seen_jobs (source, external_id, seen_at)
+                insert into seen_jobs (source, external_id, seen_at)
                 values (?, ?, ?)
+                on conflict(source, external_id) do nothing
                 """,
                 (source, external_id, seen_at),
             )
