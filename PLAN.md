@@ -27,6 +27,31 @@ resume and Other profile; Cover letter regeneration; outcome updates beyond
 reactivation will be reviewed after real workloads. See
 [VPS production deployment](docs/vps-deployment.md).
 
+## P1 — Vacancy delivery throughput (2026-12-03)
+
+Installed after the zero-delivery diagnosis (infrastructure and collectors
+healthy; the midnight reset spent the whole LinkedIn manual-review quota on
+carry-overs, blocking 17 new STRONG cards). Production configuration:
+`LINKEDIN_MANUAL_REVIEW_DAILY_LIMIT=20`,
+`LINKEDIN_MANUAL_REVIEW_CARRYOVER_DAILY_LIMIT=5`.
+- Fresh-first scheduling: vacancies first discovered on the current
+  Pacific/Auckland day go first and may use every slot; carry-overs at most 5
+  per day; no time-of-day rule; first discovery from
+  `application_history.first_seen_at`; direct employers rank before named
+  recruiters/aggregators.
+- Shared mandatory spoken-language guard on every route (fixes the Mandarin
+  Speaking NZ false positive); HH stack-only and spaced-hyphen AI titles;
+  mixed Java/DevOps titles keep Java evidence.
+- Observability: total and manual-review sends, fresh/carry-over split,
+  quota blocks, backlog size/age, no-card email messages, reconsidered
+  counter; `seen_jobs.seen_at` keeps the first value.
+Pending: NZ POTENTIAL CHECK_MANUALLY lane (separate task), targeted recovery of
+two HH cards and one Habr card (method awaiting approval), language-guard
+follow-up for mixed optional/mandatory clauses. Technical debt: 322 full-suite
+failures in the local development environment (browser autofill and missing
+local `resume_profiles.yaml`), identical before and after this change. See
+[policy and configuration](docs/linkedin-manual-review.md).
+
 ## P1 backlog — Cover letter quality (recorded 2026-12-02)
 
 Not implemented. Generation works in Russian and English; the content is
