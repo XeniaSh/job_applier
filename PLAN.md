@@ -50,9 +50,22 @@ NZ priority lane installed with `LINKEDIN_NZ_REVIEW_DAILY_LIMIT=5`: incomplete
 NZ POTENTIAL cards with credible software-engineering titles, separate quota,
 fresh first, "CHECK_MANUALLY — NZ priority; stack unknown."; NZ STRONG keeps
 the ordinary route. Language guard: an optional language no longer cancels a
-mandatory one in the same clause. Pending: targeted recovery command
-(`deliver-stored-vacancy`) for two HH cards, one Habr card and the Datacom
-Technical Lead role, awaiting review. Technical debt: 322 full-suite
+mandatory one in the same clause. First NZ lane cycle sent 5 cards (Halter,
+Air New Zealand, Randstad, Xe.com, Workday; 0 errors).
+
+Targeted recovery (2026-12-03): `deliver-stored-vacancy` installed (one stored
+vacancy, current safeguards, vacancy-specific POTENTIAL/Lead overrides, normal
+delivery path; see [docs](docs/deliver-stored-vacancy.md)), together with
+symmetric send ownership: every normal send now claims `SEND_PENDING`
+atomically before Telegram, so recovery and discovery cannot both send (not
+exactly-once: a crash right after a successful send can still duplicate).
+Recovered: HH ru-140014326 "Java Spring (Финтех)" (message 1107), Habr
+1000163829 Yandex 360 B2B Java with the POTENTIAL override (1108), LinkedIn
+4494482053 Datacom "Technical Lead – Java / Spring Boot" with the POTENTIAL and
+Lead overrides (1109). Held: HH ru-139263957 "AI - разработчик", because HH
+recovery cards did not yet state unconfirmed availability; fix `63d61ad`
+(agent-work) awaits review, and ru-140014326 was sent before the gap was
+noticed. Technical debt: 322 full-suite
 failures in the local development environment (browser autofill and missing
 local `resume_profiles.yaml`), identical before and after this change. See
 [policy and configuration](docs/linkedin-manual-review.md).
