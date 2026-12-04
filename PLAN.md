@@ -71,6 +71,40 @@ failures in the local development environment (browser autofill and missing
 local `resume_profiles.yaml`), identical before and after this change. See
 [policy and configuration](docs/linkedin-manual-review.md).
 
+## P1 — Application convenience: cover letter files and salary estimates (2026-12-04)
+
+Installed: standalone cover letters export as PDF/DOCX from the stored letter
+version (`standalone_cover_letters` in `jobs.db`, rendered on demand, no LLM;
+PDF Cyrillic via `fonts-dejavu-core` on the VPS), and an advisory on-demand
+💰 Salary action on every card (employer salary first, then a sourced,
+versioned benchmark registry; no filtering, routing or quota effect). See
+[cover letter export](docs/standalone-cover-letter.md) and
+[salary estimates](docs/salary-estimates.md). Manual acceptance with real
+vacancies is user-run.
+
+## P1 backlog — Salary benchmark expansion (recorded 2026-12-04)
+
+Not implemented. Initial coverage (Poland, United Kingdom, Russia, New
+Zealand) is accepted but incomplete. Expand only with verified recent salary
+guides, reliable market reports or explicit advertised compensation, in this
+order:
+1. New Zealand: Middle and Senior backend, permanent annual base salary and
+   hourly contractor rates.
+2. Australia: permanent and contract compensation.
+3. Germany and the Netherlands.
+4. Kazakhstan and Uzbekistan.
+5. Canada, United States, Singapore and UAE.
+6. AI engineering, LLM integration and AI automation roles.
+7. Fintech backend where reliable differentiated data exists.
+Never invent values or present broad software-engineering benchmarks as
+Java-specific figures. Also:
+- unknown seniority stays explicitly unknown; Middle+ only as a labelled
+  estimation assumption;
+- a convenient way to request estimates for previously delivered vacancies
+  without mass-editing or redelivering Telegram cards;
+- keep base salary, total compensation, employment gross salary and
+  contractor invoice rates explicitly distinct.
+
 ## P1 backlog — Cover letter quality (recorded 2026-12-02)
 
 Not implemented. Generation works in Russian and English; the content is
