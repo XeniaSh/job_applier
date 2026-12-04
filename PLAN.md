@@ -98,6 +98,17 @@ The tracked `candidate_profile.md` was not changed: the standalone prompt
 overrides its short-letter preference. Live acceptance (real letters and
 Telegram cleanup) is user-run.
 
+## Follow-up — deploy.sh and ignored private files (recorded 2026-12-04)
+
+Not implemented. During the 2026-12-04 deployment the private
+`candidate_facts.local.yaml` had to be moved out of the VPS checkout
+temporarily because `deploy.sh` refuses any `git status --porcelain` output.
+Likely cause, to confirm: the file was installed while the deployed commit's
+`.gitignore` did not yet ignore it (it showed as untracked); once the ignore
+rule was deployed the checkout was clean with the file in place. Investigate
+and document the procedure for introducing new private files (ignore rule
+deployed first, or an explicit allowlist) without weakening the safety check.
+
 ## P1 backlog — Salary benchmark expansion (recorded 2026-12-04)
 
 Not implemented. Initial coverage (Poland, United Kingdom, Russia, New
