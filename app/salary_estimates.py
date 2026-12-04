@@ -497,3 +497,107 @@ def format_salary_estimate(result: SalaryEstimate) -> str:
                  "the suggestion is a negotiable expectation, not your minimum.")
     lines.extend(f"⚠️ {e(note)}" for note in result.notes)
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Single recommended expectation for application forms (Telegram Salary button)
+
+COUNTRY_CURRENCY = {"NZ": "NZD", "AU": "AUD", "PL": "PLN", "GB": "GBP", "RU": "RUB", "KZ": "KZT", "UZ": "UZS",
+                    "DE": "EUR", "NL": "EUR", "CA": "CAD", "US": "USD", "SG": "SGD", "AE": "AED"}
+_GROSS_TEXT = re.compile(r"до вычета|gross|before tax|brutto|брутто", re.IGNORECASE)
+_NET_TEXT = re.compile(r"на руки|после вычета|\bnet\b|after tax|netto|нетто", re.IGNORECASE)
+_BASIS_LABEL = {"gross": "gross", "net": "net", "net_invoice_excl_vat": "net B2B invoice", "b2b_net": "net B2B invoice"}
+CACHE_PREFIX = "salary_estimate:"
+CACHE_DAYS = 30
+
+
+@dataclass(frozen=True)
+class SalaryRecommendation:
+    amount: float
+    currency: str
+    period: str | None  # month | year | hour; None when not stated (never invented)
+    basis: str | None  # gross | net | net B2B invoice; None when unknown
+    source: str  # employer | benchmark | approximate
+    note: str  # one short context line
+
+    def line(self) -> str:
+        """For example "75,000 EUR gross/year"."""
+        amount = f"{int(round(self.amount)):,} {self.currency}"
+        if self.period is None:
+            return f"{amount}{' ' + self.basis if self.basis else ''} (period not stated)"
+        return f"{amount} {self.basis + '/' if self.basis else '/'}{self.period}".replace(" /", "/")
+
+    def to_json(self) -> str:
+        return json.dumps(self.__dict__, ensure_ascii=False)
+
+    @classmethod
+    def from_json(cls, raw: str) -> "SalaryRecommendation":
+        return cls(**json.loads(raw))
+
+
+def _level_label(seniority: str) -> str:
+    return {"middle_plus": "Middle+", "lead": "Lead"}.get(seniority, seniority.capitalize())
+
+
+def recommend_salary(estimate: SalaryEstimate) -> SalaryRecommendation | None:
+    """Employer figure first, then the verified benchmark; None when neither yields a usable figure."""
+    if estimate.suggestion is None or estimate.suggestion_unit is None:
+        return None
+    currency, period, basis, contract = estimate.suggestion_unit
+    figure = estimate.suggestion[2]
+    if estimate.stated is not None:
+        if not currency:
+            return None  # no currency stated: never invented
+        text = estimate.stated.text
+        stated_basis = "gross" if _GROSS_TEXT.search(text) else "net" if _NET_TEXT.search(text) else None
+        return SalaryRecommendation(figure, currency, period or None, stated_basis, "employer",
+                                    f"Based on the employer's stated salary ({text}).")
+    if any("not directly comparable" in n for n in estimate.notes):
+        return None  # hourly / part-time / project terms: a full-time figure would mislead
+    item = estimate.primary or (estimate.blended[1] if estimate.blended else None)
+    if item is None:
+        return None
+    contract_text = {"employment": "employment contract", "b2b": "B2B contract"}.get(contract)
+    approximate = estimate.confidence == "low"
+    details = ", ".join(p for p in (estimate.market, _FAMILY_LABEL[estimate.role_family],
+                                    _level_label(estimate.seniority), contract_text) if p)
+    when = item.source_date.isoformat() if item.source_date else "undated"
+    note = f"{'Approximate. ' if approximate else ''}{details}; {item.source_title.split(' — ')[0]} ({when})."
+    return SalaryRecommendation(figure, currency, period, _BASIS_LABEL.get(basis), "benchmark", note)
+
+
+def approximate_request(estimate: SalaryEstimate, *, title: str, company: str | None, location: str | None,
+                        description: str) -> dict | None:
+    """Model input for a rough estimate, or None when the market (and so the currency) is unknown."""
+    currency = COUNTRY_CURRENCY.get(estimate.country or "")
+    if currency is None or any("not directly comparable" in n for n in estimate.notes):
+        return None
+    contract = "b2b" if _B2B.search(f"{title}\n{description}") else "unknown"
+    return {"title": title, "company": company, "location": location, "country": estimate.market,
+            "currency": currency, "seniority": _level_label(estimate.seniority),
+            "specialization": _FAMILY_LABEL[estimate.role_family], "contract_type": contract,
+            "vacancy_excerpt": (description or "")[:1500]}
+
+
+def parse_approximate(raw: str, *, request: dict) -> SalaryRecommendation:
+    """Validate the model's JSON; the currency must be the market currency we asked for."""
+    data = json.loads(raw)
+    amount, period, basis = data.get("amount"), data.get("period"), data.get("basis")
+    if data.get("currency") != request["currency"]:
+        raise ValueError("currency differs from the vacancy market")
+    if not isinstance(amount, (int, float)) or amount <= 0 or period not in _PERIOD_EN:
+        raise ValueError("invalid amount or period")
+    basis_label = {"gross": "gross", "net": "net", "b2b_net": "net B2B invoice"}.get(basis)
+    contract = "B2B contract" if request["contract_type"] == "b2b" else None
+    details = ", ".join(p for p in (request["country"], request["specialization"], request["seniority"], contract) if p)
+    return SalaryRecommendation(_round(float(amount)), request["currency"], period, basis_label, "approximate",
+                                f"Approximate AI estimate (no verified benchmark): {details}.")
+
+
+def format_recommendation(rec: SalaryRecommendation | None, *, title: str, reason: str | None = None) -> str:
+    """Compact Telegram HTML: the copyable figure and one context line."""
+    def e(text: str) -> str:
+        return html.escape(text, quote=False)
+    if rec is None:
+        return f"💰 {e(title)}\n{e(reason or 'Not enough information for a salary expectation.')}"
+    return f"💰 {e(title)}\n<code>{e(rec.line())}</code>\n{e(rec.note)}"

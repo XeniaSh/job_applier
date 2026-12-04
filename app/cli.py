@@ -7565,20 +7565,39 @@ def _load_cover_letter_vacancy(storage, source: str, external_id: str, *, analys
         recommended_profile=recommended, profile_warning=warning)
 
 
+def _approximate_salary_with_llm(request: dict) -> str:
+    """Exactly one LLM request for a rough salary figure (no retry)."""
+    settings = Settings()
+    prompt = Path("prompts/estimate_salary.md").read_text(encoding="utf-8")
+    return LLMClient(api_url=settings.llm_api_url, api_key=settings.llm_api_key,
+                     model=settings.llm_model).estimate_salary(prompt=prompt, payload=request)
+
+
 def _send_salary_estimate(*, client, storage, source: str, external_id: str, chat_id: str, message_id: int,
                           callback_id: str, analysis_cache=None, today: date | None = None) -> None:
-    """Advisory salary estimate for one delivered card: stored data and the versioned registry only."""
+    """One salary expectation for a delivered card: employer figure, then verified benchmark, then at most one
+    cached approximate LLM estimate. Advisory only: never affects filtering or delivery."""
+    from app.llm_client import LLMRequestError, LLMResponseError
     from app.salary_estimates import (
+        CACHE_DAYS,
+        CACHE_PREFIX,
         BenchmarkRegistryError,
+        SalaryRecommendation,
+        approximate_request,
         estimate_salary,
-        format_salary_estimate,
+        format_recommendation,
         hh_salary_text,
         load_benchmarks,
+        parse_approximate,
+        recommend_salary,
     )
 
     def answer(text: str) -> None:
         if callback_id:
             client.answer_callback_query(callback_id, text=text)
+
+    def reply(text: str) -> None:
+        client.send_text_message(text, chat_id=chat_id, reply_to_message_id=message_id or None, parse_mode="HTML")
 
     try:
         if storage.get_message_ref(source=source, external_id=external_id, chat_id=chat_id) is None:
@@ -7588,14 +7607,38 @@ def _send_salary_estimate(*, client, storage, source: str, external_id: str, cha
         if vacancy is None:
             answer("Данные вакансии недоступны.")
             return
+        now = today or datetime.now(timezone.utc).date()
         record = storage.get_prepare_cache(source, external_id) or {}
-        registry = load_benchmarks()
         estimate = estimate_salary(
             title=vacancy.title, company=vacancy.company, location=vacancy.location, description=vacancy.description,
             source=source, stated_texts=(hh_salary_text(record.get("visible_text")), record.get("snippet")),
-            registry=registry, today=today or datetime.now(timezone.utc).date())
-        client.send_text_message(format_salary_estimate(estimate), chat_id=chat_id,
-                                 reply_to_message_id=message_id or None, parse_mode="HTML")
+            registry=load_benchmarks(), today=now)
+        recommendation = recommend_salary(estimate)
+        if recommendation is None:
+            cache_key = f"{CACHE_PREFIX}{source}:{external_id}"
+            cached = storage.get_state(cache_key)
+            if cached:
+                data = json.loads(cached)
+                if (now - date.fromisoformat(data["created"])).days <= CACHE_DAYS:
+                    recommendation = SalaryRecommendation.from_json(data["recommendation"])
+        if recommendation is None:
+            request = approximate_request(estimate, title=vacancy.title, company=vacancy.company,
+                                          location=vacancy.location, description=vacancy.description)
+            if request is None:
+                reason = ("Not enough information: the vacancy location does not determine a salary market."
+                          if estimate.country is None else
+                          "Hourly, part-time or project terms: a full-time figure would not be comparable.")
+                reply(format_recommendation(None, title=vacancy.title, reason=reason))
+                answer("Недостаточно данных")
+                return
+            try:
+                recommendation = parse_approximate(_approximate_salary_with_llm(request), request=request)
+            except (LLMRequestError, LLMResponseError, ValueError, TypeError, KeyError):
+                answer("Не удалось получить приблизительную оценку. Попробуйте позже.")
+                return
+            storage.set_state(cache_key, json.dumps({"created": now.isoformat(),
+                                                     "recommendation": recommendation.to_json()}))
+        reply(format_recommendation(recommendation, title=vacancy.title))
         answer("Оценка зарплаты отправлена")
     except (OSError, BenchmarkRegistryError, ValueError, TypeError, KeyError, TelegramRequestError):
         logger.warning("Salary estimate failed for %s:%s", source, external_id, exc_info=True)

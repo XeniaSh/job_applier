@@ -1,18 +1,26 @@
 # Salary estimate action (advisory)
 
 Every vacancy card (LinkedIn, HH, Habr, Uzum, Target Companies) has a
-**💰 Salary** button next to Cover letter. Pressing it sends a reply with:
+**💰 Salary** button. It replies with one realistic, negotiable expectation to
+enter into an application form, as a copyable line, for example
+`75,000 EUR gross/year`, and one short line saying where it comes from.
 
-- the employer's stated salary from the stored vacancy data (HH notification
-  salary, salary text in the description), when present;
-- the relevant market range from `config/salary_benchmarks.yaml`, with
-  currency, period, contract type and gross/net semantics;
-- a suggested negotiation range and a copyable expectation line;
-- the benchmark source and date, confidence and limitations.
+Order:
+1. **Employer's stated salary** (HH notification or salary text in the
+   description): the figure stays within the stated range; gross/net is shown
+   only when the employer states it.
+2. **Verified market benchmark** from `config/salary_benchmarks.yaml` for the
+   vacancy's country, specialization, seniority and contract type.
+3. **Approximate AI estimate** only when neither exists and the vacancy's
+   country is known: exactly one LLM request (no retry, ~120 output tokens),
+   currency fixed by the country and validated, labelled "Approximate",
+   cached per vacancy for 30 days in `telegram_state`
+   (`salary_estimate:<source>:<id>`); later presses reuse it.
 
-It is computed on demand from stored data and the versioned registry: no LLM,
-no network, no paid salary service. It never affects filtering, routing,
-quotas, discovery or delivery state.
+If the market cannot be determined (worldwide or unknown location) or the
+terms are hourly/part-time/project-based, the reply says so briefly: no
+currency or compensation type is invented. Estimates never affect filtering,
+routing, quotas or delivery.
 
 ## Selection
 
