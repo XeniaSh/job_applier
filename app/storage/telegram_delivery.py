@@ -166,6 +166,45 @@ class TelegramDeliveryStorage:
         if cursor.rowcount == 0:
             raise KeyError(f"Delivery not found: {source}:{external_id}")
 
+    # ---- standalone cover letters: the exact validated text, one row per generated version
+
+    def _ensure_cover_letters_table(self, conn: sqlite3.Connection) -> None:
+        conn.execute(
+            """
+            create table if not exists standalone_cover_letters (
+                id integer primary key autoincrement,
+                source text not null,
+                external_id text not null,
+                title text,
+                company text,
+                profile_id text,
+                language text not null,
+                cover_letter text not null,
+                created_at text not null
+            )
+            """
+        )
+
+    def save_standalone_cover_letter(self, *, source: str, external_id: str, title: str | None, company: str | None,
+                                     profile_id: str | None, language: str, cover_letter: str) -> int:
+        """Persist one generated letter version (text only; documents are rendered on demand)."""
+        with self._connect() as conn:
+            self._ensure_cover_letters_table(conn)
+            cursor = conn.execute(
+                "insert into standalone_cover_letters (source, external_id, title, company, profile_id, language, "
+                "cover_letter, created_at) values (?, ?, ?, ?, ?, ?, ?, ?)",
+                (source, external_id, title, company, profile_id, language, cover_letter,
+                 datetime.now(timezone.utc).isoformat()))
+            conn.commit()
+            return int(cursor.lastrowid)
+
+    def get_standalone_cover_letter(self, letter_id: int) -> dict | None:
+        with self._connect() as conn:
+            self._ensure_cover_letters_table(conn)
+            conn.row_factory = sqlite3.Row
+            row = conn.execute("select * from standalone_cover_letters where id = ?", (int(letter_id),)).fetchone()
+        return dict(row) if row is not None else None
+
     def claim_send(self, *, source: str, external_id: str, chat_id: str, status: str = STATUS_SEND_PENDING,
                    stale_after_seconds: int = SEND_CLAIM_STALE_SECONDS) -> bool:
         """Atomically take ownership of one (identity, chat) send; False if another owner or a delivery exists.

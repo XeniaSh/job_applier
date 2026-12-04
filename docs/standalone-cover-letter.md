@@ -115,3 +115,28 @@ Failures are logged by kind (`validation` with the failed rule, `parse`,
 `provider`, `internal`; never the letter text). A validation failure after the
 two model attempts tells the user why and that repeating with the same data is
 unlikely to help; provider and format errors invite a retry.
+
+## PDF and DOCX export (2026-12-04)
+
+Every successfully generated letter is stored verbatim in the
+`standalone_cover_letters` table of `jobs.db` (source, vacancy, title,
+company, profile, language, text, time) and its message gets **📄 PDF** and
+**📝 DOCX** buttons for that exact version (`f<id>`/`d<id>`). Pressing a button
+under an older message exports that older letter, not a later regeneration, and
+works after a restart. Documents are rendered on demand and never kept on disk;
+no LLM call is made. The table is covered by the existing daily backup (the
+whole database is copied).
+
+Document content: candidate name (only if known), the letter date, a
+"Вакансия:"/"Position:" line with title and company, the stored letter text
+unchanged, and the name as signature. No contact details or other information
+is added. The name comes from `CANDIDATE_NAME`, else `identity.first_name` /
+`last_name` in the private `candidate_profile.local.yaml`; otherwise it is
+omitted. Filenames are ASCII-safe, for example
+`Firstname_Lastname_Company_Cover_Letter.pdf` (Cyrillic transliterated).
+
+PDF uses fpdf2 and needs a Unicode TrueType font for Cyrillic:
+`COVER_LETTER_PDF_FONT_PATH`, or an installed DejaVu/Liberation/Noto font
+(`apt install fonts-dejavu-core` on the VPS). Without one, the PDF button
+answers that PDF is unavailable and DOCX still works. DOCX is a minimal
+standards-compliant document (no extra dependency) and needs no fonts.

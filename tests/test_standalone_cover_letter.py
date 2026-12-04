@@ -108,7 +108,7 @@ def test_complete_russian_vacancy_generates_immediately_in_russian(tmp_path, mon
     text, kw = env.last()
     assert kw["parse_mode"] == "HTML" and "<pre>Здравствуйте!" in text and MISSING_DESCRIPTION_NOTICE not in text
     ops = [parse_callback_data(b.callback_data)[3] for row in kw["buttons"] for b in row]
-    assert ops == ["go", "en", "m0"]  # regenerate, switch to English, another profile
+    assert ops == ["go", "en", "f1", "d1", "m0"]  # regenerate, English, PDF/DOCX of this letter, another profile
 
 
 def test_incomplete_english_vacancy_offers_paste_or_generate_without_description(tmp_path, monkeypatch):

@@ -7,7 +7,10 @@ requirements: when the description is missing the user can paste it as a reply,
 or generate from title/employer/location with an explicit notice.
 
 State (pasted description, chosen profile/language) lives in the existing
-``telegram_state`` key/value table; no new tables.
+``telegram_state`` key/value table. Each generated letter is stored verbatim in
+``standalone_cover_letters`` so the PDF/DOCX buttons under a message export that
+exact version, also after a restart; documents are rendered on demand and never
+kept on disk.
 """
 from __future__ import annotations
 
@@ -106,7 +109,8 @@ class CoverLetterHandler:
     def __init__(self, *, client, storage, profiles_path: Path,
                  load_vacancy: Callable[[str, str], CoverLetterVacancy | None],
                  generate: Callable[..., object], run: Callable[[Callable[[], None]], None] = _thread_runner,
-                 clock: Callable[[], float] | None = None):
+                 clock: Callable[[], float] | None = None,
+                 candidate_name: Callable[[], str | None] = lambda: None, pdf_font_path: Path | None = None):
         self._clock = clock or (lambda: time.time())
         self._client = client
         self._storage = storage
@@ -114,6 +118,8 @@ class CoverLetterHandler:
         self._load_vacancy = load_vacancy
         self._generate = generate
         self._run = run
+        self._candidate_name = candidate_name
+        self._pdf_font_path = pdf_font_path
 
     # ------------------------------------------------------------- state
 
@@ -154,6 +160,10 @@ class CoverLetterHandler:
             vacancy = self._load_vacancy(source, external_id)
             if vacancy is None:
                 answer("Данные вакансии недоступны.")
+                return
+            if op and op[0] in "fd" and op[1:].isdigit():
+                answer(self._export(source, external_id, int(op[1:]), "pdf" if op[0] == "f" else "docx",
+                                    chat_id, message_id))
                 return
             state = self._state(source, external_id)
             collect = self._collect(chat_id)
@@ -258,7 +268,8 @@ class CoverLetterHandler:
     # ------------------------------------------------------------- views
 
     def _buttons(self, vacancy: CoverLetterVacancy, *, regenerate: bool, language: str | None = None,
-                 incomplete: bool = False, replace: bool = False) -> list[list[TelegramInlineButton]]:
+                 incomplete: bool = False, replace: bool = False,
+                 letter_id: int | None = None) -> list[list[TelegramInlineButton]]:
         code = map_source_to_code(vacancy.source)
 
         def button(text: str, op: str) -> TelegramInlineButton:
@@ -269,6 +280,8 @@ class CoverLetterHandler:
         if regenerate:
             other = "en" if language == "ru" else "ru"
             rows.append([button("🔁 Ещё вариант", "go"), button("English" if other == "en" else "Русский", other)])
+        if letter_id is not None:
+            rows.append([button("📄 PDF", f"f{letter_id}"), button("📝 DOCX", f"d{letter_id}")])
         rows.append([button("Другой профиль", "m0")])
         if incomplete:
             rows.append([button("📝 Вставить описание", "ask")])
@@ -376,10 +389,60 @@ class CoverLetterHandler:
         elif supplied:
             header.append("Использовано вставленное описание вакансии.")
         text = "\n".join(header) + f"\n\n<pre>{html.escape(result.cover_letter)}</pre>"
+        letter_id = None
+        save = getattr(self._storage, "save_standalone_cover_letter", None)
+        if callable(save):
+            try:
+                letter_id = save(source=vacancy.source, external_id=vacancy.external_id, title=vacancy.title,
+                                 company=vacancy.company, profile_id=profile_id, language=result.language,
+                                 cover_letter=result.cover_letter)
+            except Exception:  # noqa: BLE001 - the copyable letter is still delivered, without file buttons
+                logger.warning("Cover letter for %s:%s not stored; file export unavailable", vacancy.source,
+                               vacancy.external_id)
         self._client.send_text_message(
             text, chat_id=chat_id, reply_to_message_id=message_id or None, parse_mode="HTML",
             buttons=self._buttons(vacancy, regenerate=True, language=result.language, incomplete=incomplete,
-                                  replace=bool(supplied)))
+                                  replace=bool(supplied), letter_id=letter_id))
+
+    def _export(self, source: str, external_id: str, letter_id: int, kind: str, chat_id: str,
+                message_id: int) -> str:
+        """Send the stored letter version as a PDF/DOCX document; returns the callback answer text."""
+        import tempfile
+        from datetime import datetime, timezone
+
+        from app.cover_letter_documents import (
+            CoverLetterExportError,
+            StoredCoverLetter,
+            cover_letter_filename,
+            render_cover_letter_docx_bytes,
+            render_cover_letter_pdf_bytes,
+        )
+
+        row = self._storage.get_standalone_cover_letter(letter_id)
+        if row is None or (row["source"], row["external_id"]) != (source, external_id):
+            return "Это письмо больше недоступно. Сгенерируйте письмо заново."
+        try:
+            created = datetime.fromisoformat(row["created_at"])
+        except (TypeError, ValueError):
+            created = datetime.now(timezone.utc)
+        name = (self._candidate_name() or "").strip() or None
+        letter = StoredCoverLetter(text=row["cover_letter"], language=row["language"], title=row["title"] or "",
+                                   company=row["company"], created_at=created, candidate_name=name)
+        try:
+            data = (render_cover_letter_pdf_bytes(letter, font_path=self._pdf_font_path) if kind == "pdf"
+                    else render_cover_letter_docx_bytes(letter))
+        except CoverLetterExportError:
+            return "PDF сейчас недоступен (не настроен шрифт). Используйте DOCX."
+        filename = cover_letter_filename(name, row["company"], kind)
+        content_type = ("application/pdf" if kind == "pdf" else
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        with tempfile.TemporaryDirectory(prefix="cover-letter-") as directory:
+            path = Path(directory) / filename
+            path.write_bytes(data)
+            self._client.send_document(file_path=str(path), caption=f"{kind.upper()}: {row['title'] or ''}"[:1000],
+                                       content_type=content_type, chat_id=chat_id,
+                                       reply_to_message_id=message_id or None)
+        return f"{kind.upper()} отправлен"
 
 
 _VALIDATION_REASONS_RU = (

@@ -7454,13 +7454,35 @@ def _cleanup_aux_messages(
     return pending == 0
 
 
+def _cover_letter_candidate_name() -> str | None:
+    """CANDIDATE_NAME, else first and last name from the private local candidate profile; never invented."""
+    configured = str(getattr(Settings(), "candidate_name", "") or "").strip()
+    if configured:
+        return configured
+    import yaml
+
+    try:
+        from app.application.candidate_profile_loader import DEFAULT_LOCAL_PROFILE_PATH
+
+        data = yaml.safe_load(Path(DEFAULT_LOCAL_PROFILE_PATH).read_text(encoding="utf-8")) or {}
+        identity = data.get("identity") if isinstance(data, dict) else None
+        if not isinstance(identity, dict):
+            return None
+        parts = [str(identity.get(key) or "").strip() for key in ("first_name", "last_name")]
+        return " ".join(part for part in parts if part) or None
+    except (OSError, ValueError, yaml.YAMLError):  # name is optional in exported letters
+        return None
+
+
 def _cover_letter_handler(*, client, storage, analysis_cache=None, run=None) -> CoverLetterHandler:
     kwargs = {"run": run} if run is not None else {}
+    settings = Settings()
     return CoverLetterHandler(
-        client=client, storage=storage, profiles_path=Settings().resume_profiles_path,
+        client=client, storage=storage, profiles_path=settings.resume_profiles_path,
         load_vacancy=lambda source, external_id: _load_cover_letter_vacancy(
             storage, source, external_id, analysis_cache=analysis_cache),
-        generate=_generate_standalone_cover_letter, **kwargs)
+        generate=_generate_standalone_cover_letter, candidate_name=_cover_letter_candidate_name,
+        pdf_font_path=getattr(settings, "cover_letter_pdf_font_path", None), **kwargs)
 
 
 def _process_text_reply(message: dict, *, client, storage, allowed_chat_ids: frozenset[str],
