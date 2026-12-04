@@ -1,0 +1,89 @@
+# Verified career facts for standalone cover letters (SYNTHETIC EXAMPLE).
+#
+# Copy to the ignored candidate_facts.local.yaml and replace with facts the
+# candidate has confirmed. Only what is listed here (and in the candidate
+# profile) may be claimed in a generated letter: concrete work, domains,
+# durations, titles held, leadership responsibilities, education and
+# technologies. Never add figures, achievements or technologies that are not
+# verified. Dates: YYYY-MM (start = first day, end = last day of the month) or
+# YYYY-MM-DD. Total experience is the union of the employment periods.
+schema_version: 1
+employment:
+  - id: example-fintech
+    domain: insurance
+    start: "2018-03"
+    end: "2023-08"
+    titles: [Инженер-программист, Java Developer]   # official and functional titles held
+    keywords: [insurance, insurer, страхов]
+    en: Backend developer at a synthetic insurer
+    ru: Backend-разработчик в синтетической страховой компании
+  - id: example-ecommerce
+    domain: e-commerce
+    start: "2023-09"
+    end: "2024-12"
+    title: Senior Java Developer
+    keywords: [e-commerce, ecommerce, retail, ритейл]
+    en: Senior Java Developer at a synthetic online retailer
+    ru: Senior Java Developer в синтетическом онлайн-ритейле
+domain_experience:
+  - domain: insurance
+    years: 5
+    en: insurance
+    ru: страховой сфере
+    keywords: [insurance, insurer, страхов]
+# Verified acting Technical Lead responsibilities (never a formal title claim).
+acting_technical_lead:
+  verified: true
+  min_years: 1
+education:
+  - en: Diploma in Synthetic Studies
+    ru: диплом по синтетическим исследованиям
+    keywords: [synthetic studies, синтетическ]
+# Professional (commercial) technologies.
+technologies: [java, kotlin, spring boot, spring, hibernate, postgresql, oracle, kafka, docker, kubernetes,
+               microservices, rest api]
+# Technologies used only in personal projects.
+personal_technologies: [python, sqlite]
+# Restricted experience levels: limited commercial usage, familiarity only,
+# academic, proof of concept. Only "commercial" is unrestricted expertise.
+technology_experience:
+  - {name: rabbitmq, level: limited, en: published messages to existing queues, ru: публикация сообщений в существующие очереди}
+  - {name: redis, level: familiarity, en: familiar with its purpose, ru: знакома с назначением}
+  - {name: fortran, level: academic, en: scientific modelling, ru: научное моделирование}
+  - {name: restate, level: proof_of_concept, en: exploring durable orchestration, ru: исследование оркестрации}
+english_level: B2
+links: [https://github.com/example/synthetic-project]
+# Statements that must not be presented as implemented (patterns reject them).
+do_not_claim:
+  - statement: Automated code review is planned, not implemented.
+    patterns: ["automated code review", "автоматическ\\w* код-ревью"]
+facts:
+  - id: example-migration
+    kind: professional
+    tags: [migration, monolith, microservices, insurance]
+    technologies: [java, spring boot, postgresql]
+    en: Took part in migrating a synthetic claims service from an application server to Spring Boot and PostgreSQL.
+    ru: Участвовала в миграции синтетического сервиса урегулирования убытков с сервера приложений на Spring Boot и PostgreSQL.
+  - id: example-integrations
+    kind: professional
+    tags: [integrations, backend]
+    technologies: [java, kafka]
+    en: Built integrations between internal services and external partners using REST and Kafka.
+    ru: Разрабатывала интеграции внутренних сервисов с внешними партнёрами через REST и Kafka.
+  - id: example-leadership
+    kind: professional
+    tags: [leadership, code review, onboarding, design]
+    en: "Performed acting Technical Lead responsibilities for over a year: technical design and code reviews."
+    ru: "Более года исполняла обязанности технического лидера: технический дизайн и код-ревью."
+  - id: example-research
+    kind: academic
+    tags: [science, modelling, research]
+    technologies: [fortran, python]
+    en: Research assistant at a synthetic oceanography institute, modelling ocean currents.
+    ru: Научный сотрудник синтетического океанологического института, моделирование океанских течений.
+  - id: example-personal-project
+    kind: personal_project
+    tags: [ai, automation, personal project]
+    technologies: [python, sqlite]
+    en: "Personal project: a synthetic Python tool with LLM-based text analysis and SQLite persistence."
+    ru: Личный проект — синтетический инструмент на Python с анализом текста через LLM и хранением в SQLite.

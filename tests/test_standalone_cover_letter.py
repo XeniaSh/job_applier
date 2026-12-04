@@ -19,7 +19,19 @@ CHAT = "123"
 class Client:
     def __init__(self):
         self.messages, self.answers = [], []
+        self.edits, self.deleted = [], []
+        self.fail_delete = False
         self._next = 500
+
+    def edit_message_text(self, *, chat_id, message_id, text, buttons=None, parse_mode="HTML"):
+        self.edits.append((message_id, text))
+
+    def delete_message(self, *, chat_id, message_id):
+        if self.fail_delete:
+            from app.telegram.client import TelegramRequestError
+            raise TelegramRequestError("message can't be deleted", method="deleteMessage", http_status=400,
+                                       error_code=400)
+        self.deleted.append(message_id)
 
     def answer_callback_query(self, callback_id, text=None):
         self.answers.append(text)
@@ -56,7 +68,9 @@ class Env:
                 job()
             else:
                 self.deferred.append(job)
-        monkeypatch.setattr(cli, "_cover_letter_handler", lambda **kw: real(**kw, run=run))
+        self.timers = []  # debounce timers are fired explicitly with fire()
+        monkeypatch.setattr(cli, "_cover_letter_handler",
+                            lambda **kw: real(**kw, run=run, schedule=lambda delay, job: self.timers.append(job)))
         import app.telegram.cover_letter_actions as actions
         monkeypatch.setattr(actions.time, "time", lambda: self.now[0])
 
@@ -81,8 +95,13 @@ class Env:
             application_prepare_cache=prepare_cache,
             application_prepare_service=SimpleNamespace(prepare=lambda **kw: pytest.fail("No Prepare")))
 
-    def reply(self, reply_to, text, *, sender=CHAT):
-        message = {"message_id": 900, "chat": {"id": CHAT}, "from": {"id": sender}, "text": text}
+    def fire(self):
+        timers, self.timers = self.timers, []
+        for job in timers:
+            job()
+
+    def reply(self, reply_to, text, *, sender=CHAT, message_id=900):
+        message = {"message_id": message_id, "chat": {"id": CHAT}, "from": {"id": sender}, "text": text}
         if reply_to is not None:
             message["reply_to_message"] = {"message_id": reply_to}
         cli._process_text_reply(message, client=self.client, storage=self.storage, allowed_chat_ids=frozenset({CHAT}))
@@ -152,16 +171,16 @@ def test_pasted_description_is_associated_with_the_right_vacancy(tmp_path, monke
     prompt_2 = env.client._next
     english = "We are hiring a Kotlin developer to build payment services with Kotlin, Spring Boot and PostgreSQL."
     env.reply(prompt_2, english)
-    assert env.calls == []  # nothing is generated before the user confirms
+    assert env.calls == []  # nothing is generated per fragment
     assert [parse_callback_data(b.callback_data)[2:] for row in env.last()[1]["buttons"] for b in row] == [
-        ("ru-2", "go"), ("ru-2", "x")]
-    env.click("hh-email", "ru-2", "go")
+        ("ru-2", "x")]  # only Cancel: no Generate confirmation
+    env.fire()  # debounce elapsed: generation starts automatically
     (call,) = env.calls
     assert english in call["vacancy_text"] and "Title: Kotlin Developer" in call["vacancy_text"]
     assert call["language"] == "en" and "Content completeness: FULL" in call["vacancy_text"]
     assert "Использовано вставленное описание" in env.last()[0]
     env.reply(prompt_1, RU_DESCRIPTION)
-    env.click("hh-email", "ru-1", "go")
+    env.fire()
     assert "Title: Senior Java Developer" in env.calls[-1]["vacancy_text"] and env.calls[-1]["language"] == "ru"
 
 
@@ -266,22 +285,24 @@ def _hh_title_only(env, external_id="ru-1", title="Senior Java Developer"):
                 analysis_text=f"Title: {title}\nDescription:\n<not available in LinkedIn email>\n")
 
 
-def test_split_long_paste_is_collected_until_generate(tmp_path, monkeypatch):
+def test_split_long_paste_is_collected_and_generated_once(tmp_path, monkeypatch):
     env = Env(tmp_path, monkeypatch)
     _hh_title_only(env)
     env.click("hh-email", "ru-1", "ask")
     prompt = env.client._next
     parts = ["Часть первая. " + "А" * 4000, "Часть вторая. " + "Б" * 4000, "Часть третья: требования Java, Kafka."]
-    env.reply(prompt, parts[0])  # only the first part is a reply in Telegram
-    env.reply(None, parts[1])
-    env.reply(None, parts[2])
-    assert "Добавлена часть 3" in env.last()[0] and env.calls == []
-    env.click("hh-email", "ru-1", "go")
+    env.reply(prompt, parts[0], message_id=901)  # only the first part is a reply in Telegram
+    env.reply(None, parts[1], message_id=902)
+    env.reply(None, parts[2], message_id=903)
+    assert "Получено частей: 3" in env.client.edits[-1][1] and env.calls == []
+    env.fire()  # three timers; only the last (latest fragment) acts
     (call,) = env.calls
     for part in parts:
         assert part in call["vacancy_text"]
-    env.reply(None, "unrelated text after generation")  # input closed: ignored
-    assert "Добавлена" not in env.last()[0]
+    env.now[0] += 1000  # long after generation: plain text is ignored
+    count = len(env.client.messages)
+    env.reply(None, "unrelated text after generation", message_id=904)
+    assert len(env.client.messages) == count and 904 not in env.client.deleted
 
 
 def test_collection_window_expires_and_oversized_input_is_truncated(tmp_path, monkeypatch):
@@ -293,12 +314,12 @@ def test_collection_window_expires_and_oversized_input_is_truncated(tmp_path, mo
     env.reply(None, "y" * 4000)
     for _ in range(4):
         env.reply(None, "z" * 4090)
-    assert f"первые {MAX_DESCRIPTION_CHARS}" in env.last()[0]
+    assert f"первые {MAX_DESCRIPTION_CHARS}" in env.client.edits[-1][1]
     env.now[0] += COLLECT_WINDOW_SECONDS + 1
     count = len(env.client.messages)
     env.reply(None, "late part")
-    assert len(env.client.messages) == count  # outside the window: not appended
-    env.click("hh-email", "ru-1", "go")
+    assert len(env.client.messages) == count  # stale collection: not appended
+    env.click("hh-email", "ru-1", "go")  # an older Generate button finalizes it
     text = env.calls[-1]["vacancy_text"]
     assert "late part" not in text and len(text) < MAX_DESCRIPTION_CHARS + 400
 

@@ -43,13 +43,16 @@ REPLY_PREFIX = "cover_letter_reply:"
 COLLECT_PREFIX = "cover_letter_collect:"
 MAX_DESCRIPTION_CHARS = 20000  # several Telegram messages (4096 chars each)
 MIN_DESCRIPTION_CHARS = 40
-COLLECT_WINDOW_SECONDS = 600  # follow-up parts of a split paste are appended within this window
+COLLECT_WINDOW_SECONDS = 600  # a collection whose timer was lost (restart) is finalized on the next action
+DEBOUNCE_SECONDS = 4.0  # generation starts this long after the last accepted fragment
+LATE_FRAGMENT_SECONDS = 120  # text arriving this soon after generation started gets a notice, never a new request
 MISSING_DESCRIPTION_NOTICE = (
     "⚠️ Полное описание вакансии недоступно: письмо составлено только по названию, компании и городу. "
     "Требования работодателя не учтены."
 )
 _IN_FLIGHT: set[tuple[str, str]] = set()
 _IN_FLIGHT_LOCK = threading.Lock()
+_COLLECT_LOCK = threading.Lock()  # one finalization per collection, across timers and callbacks
 
 
 @dataclass(frozen=True)
@@ -103,6 +106,21 @@ def _thread_runner(job: Callable[[], None]) -> None:
     threading.Thread(target=job, name="cover-letter", daemon=True).start()
 
 
+def _timer_scheduler(delay: float, job: Callable[[], None]) -> None:
+    timer = threading.Timer(delay, job)
+    timer.daemon = True
+    timer.name = "cover-letter-debounce"
+    timer.start()
+
+
+def _part_text(part) -> str:
+    return part.get("text", "") if isinstance(part, dict) else str(part)
+
+
+def _part_id(part) -> int:
+    return int(part.get("id") or 0) if isinstance(part, dict) else 0
+
+
 class CoverLetterHandler:
     """Caller authorizes the chat and sender before invoking this handler."""
 
@@ -110,7 +128,8 @@ class CoverLetterHandler:
                  load_vacancy: Callable[[str, str], CoverLetterVacancy | None],
                  generate: Callable[..., object], run: Callable[[Callable[[], None]], None] = _thread_runner,
                  clock: Callable[[], float] | None = None,
-                 candidate_name: Callable[[], str | None] = lambda: None, pdf_font_path: Path | None = None):
+                 candidate_name: Callable[[], str | None] = lambda: None, pdf_font_path: Path | None = None,
+                 schedule: Callable[[float, Callable[[], None]], None] = _timer_scheduler):
         self._clock = clock or (lambda: time.time())
         self._client = client
         self._storage = storage
@@ -120,6 +139,7 @@ class CoverLetterHandler:
         self._run = run
         self._candidate_name = candidate_name
         self._pdf_font_path = pdf_font_path
+        self._schedule = schedule
 
     # ------------------------------------------------------------- state
 
@@ -140,7 +160,7 @@ class CoverLetterHandler:
             data = json.loads(raw) if raw else None
         except ValueError:
             return None
-        return data if isinstance(data, dict) and data.get("parts") else None
+        return data if isinstance(data, dict) and data.get("parts") is not None else None
 
     def _save_collect(self, chat_id: str, data: dict | None) -> None:
         self._storage.set_state(f"{COLLECT_PREFIX}{chat_id}", json.dumps(data, ensure_ascii=False) if data else "")
@@ -167,22 +187,35 @@ class CoverLetterHandler:
                 return
             state = self._state(source, external_id)
             collect = self._collect(chat_id)
-            pending = collect if collect and (collect.get("source"), collect.get("external_id")) == (
-                source, external_id) else None
+            pending = collect if collect and collect.get("status", "collecting") == "collecting" and (
+                collect.get("source"), collect.get("external_id")) == (source, external_id) else None
             if op == "x":
+                cancelled = False
                 if pending:
-                    self._save_collect(chat_id, None)
-                answer("Ввод описания отменён" if pending else "Нет незавершённого ввода")
+                    with _COLLECT_LOCK:
+                        current = self._collect(chat_id)
+                        if current and current.get("status", "collecting") == "collecting" and (
+                                current.get("source"), current.get("external_id")) == (source, external_id):
+                            self._save_collect(chat_id, None)  # pasted messages are kept: nothing was saved
+                            cancelled = True
+                    if cancelled and pending.get("status_id"):
+                        self._edit_status(chat_id, int(pending["status_id"]), "Ввод описания отменён.")
+                answer("Ввод описания отменён" if cancelled else "Нет незавершённого ввода")
+                return
+            if op is None and pending and self._clock() - float(pending.get("updated") or 0) >= DEBOUNCE_SECONDS:
+                # The debounce timer was lost (for example a restart): pressing Cover letter resumes it.
+                answer(self._finish_collection(chat_id, int(pending.get("seq") or 0), force=True)
+                       or "Генерирую сопроводительное письмо…")
                 return
             if op == "go" and pending:
-                text = "\n".join(pending["parts"]).strip()
-                if len(text) < MIN_DESCRIPTION_CHARS:
-                    answer("Описание слишком короткое")
-                    return
-                # A new description replaces the previous one only when the user confirms.
-                state["description"] = text[:MAX_DESCRIPTION_CHARS]
-                self._save_state(source, external_id, state)
-                self._save_collect(chat_id, None)
+                # Older messages still carry a Generate button: it finalizes the collection immediately.
+                answer(self._finish_collection(chat_id, int(pending.get("seq") or 0), force=True)
+                       or "Генерирую сопроводительное письмо…")
+                return
+            if collect and collect.get("status") == "generating" and (
+                    collect.get("source"), collect.get("external_id")) == (source, external_id) and op == "go":
+                answer("Письмо уже генерируется")
+                return
             if op == "ask":
                 self._ask_for_description(vacancy, chat_id, message_id)
                 answer("Вставьте описание ответом на сообщение")
@@ -216,54 +249,163 @@ class CoverLetterHandler:
         except (ValueError, TypeError, KeyError, OSError, TelegramRequestError):
             answer("Не удалось подготовить сопроводительное письмо. Повторите действие.")
 
-    def handle_reply(self, *, chat_id: str, reply_to_message_id: int, message_id: int, text: str) -> bool:
-        """Start collecting a description for the vacancy whose prompt this replies to.
+    def handle_reply(self, *, chat_id: str, reply_to_message_id: int, message_id: int, text: str,
+                     user_id: str | None = None) -> bool:
+        """A reply to our description prompt opens a collection; generation starts automatically.
 
         Telegram splits pastes over 4096 characters into several messages and only
-        the first is a reply; the rest are appended by ``handle_text`` within the
-        collection window. Nothing is generated until the user presses Generate.
+        the first is a reply; the rest are appended by ``handle_text``. Generation
+        starts DEBOUNCE_SECONDS after the last fragment; nothing is generated per
+        fragment and no confirmation is needed.
         """
         target = self._storage.get_state(f"{REPLY_PREFIX}{chat_id}:{reply_to_message_id}")
         if not target or "\t" not in target:
             return False
-        source, external_id = target.split("\t", 1)
+        fields = target.split("\t")
+        source, external_id = fields[0], fields[1]
+        card_message_id = int(fields[2]) if len(fields) > 2 and fields[2].isdigit() else 0
         vacancy = self._load_vacancy(source, external_id)
         if vacancy is None:
             self._client.send_text_message("Данные вакансии недоступны.", chat_id=chat_id,
                                            reply_to_message_id=message_id)
             return True
+        current = self._collect(chat_id)
+        if current and current.get("status") == "generating" and \
+                self._clock() - float(current.get("started") or 0) <= LATE_FRAGMENT_SECONDS:
+            self._client.send_text_message("Предыдущее описание уже обрабатывается. Дождитесь письма.",
+                                           chat_id=chat_id, reply_to_message_id=message_id)
+            return True
         part = (text or "").strip()
-        self._save_collect(chat_id, {"source": source, "external_id": external_id, "parts": [part],
-                                     "updated": self._clock()})
-        code = map_source_to_code(source)
-
-        def button(label: str, op: str) -> TelegramInlineButton:
-            return TelegramInlineButton(text=label, callback_data=_callback_data(
-                COVER_LETTER_ACTION, code, external_id, action_id=op))
-
-        self._client.send_text_message(
-            f"Описание для «{vacancy.title}» получено ({len(part)} символов). Если Telegram разбил текст на "
-            "несколько сообщений, остальные части будут добавлены автоматически. Затем нажмите «Сгенерировать».",
-            chat_id=chat_id, reply_to_message_id=message_id,
-            buttons=[[button("✉️ Сгенерировать", "go"), button("✖️ Отмена", "x")]])
+        session = {"source": source, "external_id": external_id, "user_id": user_id,
+                   "parts": [{"id": message_id, "text": part}], "updated": self._clock(), "seq": 1,
+                   "status": "collecting", "prompt_id": reply_to_message_id, "card_id": card_message_id}
+        self._save_collect(chat_id, session)
+        status = self._client.send_text_message(
+            "Описание получено. Письмо будет сгенерировано через несколько секунд; если текст разбит на "
+            "несколько сообщений, отправьте остальные части сразу.",
+            chat_id=chat_id, buttons=[[self._cancel_button(vacancy)]])
+        status_id = int(getattr(status, "message_id", 0) or 0)
+        with _COLLECT_LOCK:
+            latest = self._collect(chat_id)
+            if latest and latest.get("seq") is not None and latest.get("status") == "collecting":
+                latest["status_id"] = status_id
+                self._save_collect(chat_id, latest)
+        self._schedule(DEBOUNCE_SECONDS, lambda: self._finish_collection(chat_id, 1))
         return True
 
-    def handle_text(self, *, chat_id: str, message_id: int, text: str) -> bool:
-        """Append a follow-up part of a split paste to the open collection, if any."""
-        collect = self._collect(chat_id)
-        if collect is None or self._clock() - float(collect.get("updated") or 0) > COLLECT_WINDOW_SECONDS:
-            return False
+    def handle_text(self, *, chat_id: str, message_id: int, text: str, user_id: str | None = None) -> bool:
+        """Append a follow-up fragment of a split paste to the open collection and restart the debounce."""
         part = (text or "").strip()
         if not part:
             return False
-        collect["parts"].append(part)
-        collect["updated"] = self._clock()
-        self._save_collect(chat_id, collect)
-        total = len("\n".join(collect["parts"]))
-        note = "" if total <= MAX_DESCRIPTION_CHARS else f" Будут использованы первые {MAX_DESCRIPTION_CHARS} символов."
-        self._client.send_text_message(f"Добавлена часть {len(collect['parts'])}: всего {total} символов.{note}",
-                                       chat_id=chat_id, reply_to_message_id=message_id)
+        with _COLLECT_LOCK:
+            collect = self._collect(chat_id)
+            if collect is None or (user_id and collect.get("user_id") and str(collect["user_id"]) != str(user_id)):
+                return False
+            status = collect.get("status", "collecting")
+            if status != "collecting":
+                late = (status in {"generating", "done"}
+                        and self._clock() - float(collect.get("started") or 0) <= LATE_FRAGMENT_SECONDS)
+                if not late:
+                    return False
+                notice = True
+            elif self._clock() - float(collect.get("updated") or 0) > COLLECT_WINDOW_SECONDS:
+                return False
+            else:
+                notice = False
+                collect["parts"].append({"id": message_id, "text": part})
+                collect["updated"] = self._clock()
+                collect["seq"] = int(collect.get("seq") or 0) + 1
+                self._save_collect(chat_id, collect)
+                seq = collect["seq"]
+        if notice:
+            # Never appended to a request that already started and never re-generated automatically.
+            self._client.send_text_message(
+                "Эта часть пришла после начала генерации и не была добавлена. Чтобы учесть полный текст, нажмите "
+                "«📝 Заменить описание» под письмом и вставьте описание целиком.",
+                chat_id=chat_id, reply_to_message_id=message_id)
+            return True
+        total = len("\n".join(_part_text(p) for p in collect["parts"]))
+        if collect.get("status_id"):
+            note = "" if total <= MAX_DESCRIPTION_CHARS else f" Будут использованы первые {MAX_DESCRIPTION_CHARS} символов."
+            self._edit_status(chat_id, int(collect["status_id"]),
+                              f"Получено частей: {len(collect['parts'])} ({total} символов). Генерация начнётся через "
+                              f"несколько секунд после последней части.{note}",
+                              buttons=[[self._cancel_button_for(collect)]])
+        self._schedule(DEBOUNCE_SECONDS, lambda: self._finish_collection(chat_id, seq))
         return True
+
+    def _finish_collection(self, chat_id: str, seq: int, *, force: bool = False) -> str | None:
+        """Debounce target: persist the description, delete the accepted fragments, start one generation.
+
+        Only the latest timer (matching seq) or an explicit Generate press acts; the
+        lock and the in-flight guard prevent duplicate generations. Returns a short
+        callback answer for the forced path, or None.
+        """
+        with _COLLECT_LOCK:
+            collect = self._collect(chat_id)
+            if collect is None or collect.get("status", "collecting") != "collecting":
+                return None
+            if not force and int(collect.get("seq") or 0) != seq:
+                return None  # superseded by a later fragment
+            source, external_id = collect["source"], collect["external_id"]
+            text = "\n".join(_part_text(p) for p in collect["parts"]).strip()
+            if len(text) < MIN_DESCRIPTION_CHARS:
+                self._save_collect(chat_id, None)
+                if collect.get("status_id"):
+                    self._edit_status(chat_id, int(collect["status_id"]),
+                                      "Описание слишком короткое. Вставьте полный текст вакансии ответом на запрос.")
+                return "Описание слишком короткое"
+            try:
+                state = self._state(source, external_id)
+                state["description"] = text[:MAX_DESCRIPTION_CHARS]  # replaces the previous description
+                self._save_state(source, external_id, state)
+                if self._state(source, external_id).get("description") != state["description"]:
+                    raise OSError("description not persisted")
+            except Exception:  # noqa: BLE001 - never delete messages that were not safely stored
+                logger.warning("Cover letter description for %s:%s not stored; messages kept", source, external_id)
+                if collect.get("status_id"):
+                    self._edit_status(chat_id, int(collect["status_id"]),
+                                      "Не удалось сохранить описание. Сообщения не удалены; попробуйте ещё раз.")
+                return "Не удалось сохранить описание"
+            collect["status"] = "generating"
+            collect["started"] = self._clock()
+            self._save_collect(chat_id, collect)
+        # The description is stored: remove exactly the accepted fragments from the chat (bounded, once each).
+        for part in collect["parts"]:
+            if _part_id(part):
+                self._delete(chat_id, _part_id(part), "description fragment")
+        vacancy = self._load_vacancy(source, external_id)
+        if vacancy is None:
+            return "Данные вакансии недоступны."
+        cleanup = [i for i in (collect.get("prompt_id"), collect.get("status_id")) if i]
+        if collect.get("status_id"):
+            self._edit_status(chat_id, int(collect["status_id"]), "Описание сохранено. Генерирую письмо…")
+        started = self._start_generation(vacancy, state, chat_id, int(collect.get("card_id") or 0),
+                                         cleanup_ids=[int(i) for i in cleanup])
+        return None if started else "Письмо уже генерируется"
+
+    def _cancel_button(self, vacancy: CoverLetterVacancy) -> TelegramInlineButton:
+        return TelegramInlineButton(text="✖️ Отмена", callback_data=_callback_data(
+            COVER_LETTER_ACTION, map_source_to_code(vacancy.source), vacancy.external_id, action_id="x"))
+
+    def _cancel_button_for(self, collect: dict) -> TelegramInlineButton:
+        return TelegramInlineButton(text="✖️ Отмена", callback_data=_callback_data(
+            COVER_LETTER_ACTION, map_source_to_code(collect["source"]), collect["external_id"], action_id="x"))
+
+    def _edit_status(self, chat_id: str, message_id: int, text: str, buttons=None) -> None:
+        try:
+            self._client.edit_message_text(chat_id=chat_id, message_id=message_id, text=html.escape(text),
+                                           buttons=buttons or [])
+        except Exception:  # noqa: BLE001 - status is cosmetic
+            logger.info("Cover letter status message %s not updated", message_id)
+
+    def _delete(self, chat_id: str, message_id: int, kind: str) -> None:
+        """One attempt per message; failures are logged without message content."""
+        try:
+            self._client.delete_message(chat_id=chat_id, message_id=message_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.info("Cover letter %s %s not deleted: %s", kind, message_id, type(exc).__name__)
 
     # ------------------------------------------------------------- views
 
@@ -306,12 +448,13 @@ class CoverLetterHandler:
         ref = self._client.send_text_message(
             f"Ответьте на это сообщение полным текстом вакансии «{vacancy.title}»"
             + (f" ({vacancy.company})" if vacancy.company else "")
-            + ". Длинный текст можно отправить несколькими сообщениями подряд; новое описание заменит прежнее "
-            "после нажатия «Сгенерировать».",
+            + ". Длинный текст можно отправить несколькими сообщениями подряд. Письмо будет сгенерировано "
+            "автоматически, а вставленный текст удалён из чата после сохранения.",
             chat_id=chat_id, reply_to_message_id=message_id or None, force_reply=True)
         prompt_id = int(getattr(ref, "message_id", 0) or 0)
         if prompt_id:
-            self._storage.set_state(f"{REPLY_PREFIX}{chat_id}:{prompt_id}", f"{vacancy.source}\t{vacancy.external_id}")
+            self._storage.set_state(f"{REPLY_PREFIX}{chat_id}:{prompt_id}",
+                                    f"{vacancy.source}\t{vacancy.external_id}\t{int(message_id or 0)}")
 
     def _profile_menu(self, vacancy: CoverLetterVacancy, chat_id: str, message_id: int, page: int, text: str) -> None:
         profiles = load_resume_profiles(self._profiles_path)
@@ -331,7 +474,8 @@ class CoverLetterHandler:
 
     # -------------------------------------------------------- generation
 
-    def _start_generation(self, vacancy: CoverLetterVacancy, state: dict, chat_id: str, message_id: int) -> bool:
+    def _start_generation(self, vacancy: CoverLetterVacancy, state: dict, chat_id: str, message_id: int,
+                          cleanup_ids: list[int] | None = None) -> bool:
         profiles = load_resume_profiles(self._profiles_path)
         chosen = state.get("profile")
         variant = chosen or (None if vacancy.profile_warning else vacancy.recommended_profile)
@@ -358,11 +502,23 @@ class CoverLetterHandler:
             try:
                 self._generate_and_send(vacancy, supplied, profile_id, language, chat_id, message_id)
             finally:
+                for cleanup_id in cleanup_ids or ():
+                    self._delete(chat_id, cleanup_id, "input prompt/status message")
+                self._mark_collection_done(chat_id, vacancy)
                 with _IN_FLIGHT_LOCK:
                     _IN_FLIGHT.discard(key)
 
         self._run(job)
         return True
+
+    def _mark_collection_done(self, chat_id: str, vacancy: CoverLetterVacancy) -> None:
+        with _COLLECT_LOCK:
+            collect = self._collect(chat_id)
+            if collect and collect.get("status") == "generating" and (
+                    collect.get("source"), collect.get("external_id")) == (vacancy.source, vacancy.external_id):
+                collect["status"] = "done"
+                collect["parts"] = [{"id": _part_id(p), "text": ""} for p in collect["parts"]]  # text is stored once
+                self._save_collect(chat_id, collect)
 
     def _generate_and_send(self, vacancy: CoverLetterVacancy, supplied: str | None, profile_id: str, language: str,
                            chat_id: str, message_id: int) -> None:

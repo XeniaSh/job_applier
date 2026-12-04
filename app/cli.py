@@ -7486,8 +7486,10 @@ def _cover_letter_candidate_name() -> str | None:
         return None
 
 
-def _cover_letter_handler(*, client, storage, analysis_cache=None, run=None) -> CoverLetterHandler:
+def _cover_letter_handler(*, client, storage, analysis_cache=None, run=None, schedule=None) -> CoverLetterHandler:
     kwargs = {"run": run} if run is not None else {}
+    if schedule is not None:
+        kwargs["schedule"] = schedule
     settings = Settings()
     return CoverLetterHandler(
         client=client, storage=storage, profiles_path=settings.resume_profiles_path,
@@ -7511,11 +7513,13 @@ def _process_text_reply(message: dict, *, client, storage, allowed_chat_ids: fro
         return
     handler = _cover_letter_handler(client=client, storage=storage, analysis_cache=analysis_cache)
     message_id = int(message.get("message_id", 0))
+    user_id = str(sender.get("id", ""))
     if replied is not None and handler.handle_reply(
-            chat_id=chat_id, reply_to_message_id=int(replied.get("message_id", 0)), message_id=message_id, text=text):
+            chat_id=chat_id, reply_to_message_id=int(replied.get("message_id", 0)), message_id=message_id, text=text,
+            user_id=user_id):
         return
-    # Continuation of a split paste; ignored unless a description input is open.
-    handler.handle_text(chat_id=chat_id, message_id=message_id, text=text)
+    # Continuation of a split paste; ignored unless this user's description input is open.
+    handler.handle_text(chat_id=chat_id, message_id=message_id, text=text, user_id=user_id)
 
 
 _ANALYSIS_DESCRIPTION = re.compile(r"(?ms)^Description:\n(.*?)(?=^(?:Alert query|Source URL|Content completeness):|\Z)")
@@ -7600,18 +7604,26 @@ def _send_salary_estimate(*, client, storage, source: str, external_id: str, cha
 
 def _generate_standalone_cover_letter(*, vacancy_text: str, analysis: VacancyEvaluation, profile_id: str,
                                       language: str, location: str | None):
-    """Explicit user request only: one shared-prompt LLM call, validated like Prepare."""
+    """Explicit user request only: one tailored-letter LLM request (one rewrite on validation failure)."""
     from app.application.cover_letter_generation import generate_cover_letter_text
+    from app.candidate_facts import load_candidate_facts
+    from app.llm_client import StandaloneLetterContext
     from app.profile_loader import load_candidate_profile_context
+    from app.prompt_loader import load_cover_letter_prompt
 
     settings = Settings()
     profile = load_candidate_profile_context(preferred_language=settings.candidate_preferred_language,
                                              grammatical_gender=settings.candidate_grammatical_gender)
+    facts = load_candidate_facts()
+    today = datetime.now(timezone.utc).date()
+    standalone = facts.letter_context(today) if facts else StandaloneLetterContext()
     return generate_cover_letter_text(
         llm_client=LLMClient(api_url=settings.llm_api_url, api_key=settings.llm_api_key, model=settings.llm_model),
         candidate_profile=profile.text, vacancy_text=vacancy_text, analysis=analysis,
         recommended_resume=profile_id, preferred_language=profile.preferred_language,
-        grammatical_gender=profile.grammatical_gender, location=location, required_language=language)
+        grammatical_gender=profile.grammatical_gender, location=location, required_language=language,
+        standalone=standalone,
+        prompt=load_cover_letter_prompt(Path("prompts/create_standalone_cover_letter.md")))
 
 
 def _resolve_card_context(

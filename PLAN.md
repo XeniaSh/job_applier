@@ -82,6 +82,22 @@ versioned benchmark registry; no filtering, routing or quota effect). See
 [salary estimates](docs/salary-estimates.md). Manual acceptance with real
 vacancies is user-run.
 
+## P1 — Tailored cover letters and simplified Telegram flow (2026-12-04)
+
+Installed: standalone letters use a dedicated prompt and validator with
+verified private career facts (`candidate_facts.local.yaml`, ignored; synthetic
+example committed): employment periods (total experience = their union),
+verified titles, domain/employment/leadership durations, education, and
+technology levels (commercial, limited, familiarity, personal project,
+academic, proof of concept), allowed links and "do not claim" statements.
+Generic letters were caused by missing career facts plus the short Prepare
+rules; ATS Prepare is unchanged. The cover letter is generated automatically
+4 s after a pasted description (split pastes supported); the description is
+stored before the pasted messages are deleted; restart and failure keep it.
+The tracked `candidate_profile.md` was not changed: the standalone prompt
+overrides its short-letter preference. Live acceptance (real letters and
+Telegram cleanup) is user-run.
+
 ## P1 backlog — Salary benchmark expansion (recorded 2026-12-04)
 
 Not implemented. Initial coverage (Poland, United Kingdom, Russia, New

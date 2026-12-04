@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 
 from app.cover_letter_profiles import apply_cover_letter_profile, resolve_cover_letter_profile
-from app.llm_client import LLMClient
+from app.llm_client import LLMClient, StandaloneLetterContext
 from app.models import CoverLetterResult, VacancyEvaluation
 from app.prompt_loader import load_cover_letter_prompt
 
@@ -21,6 +21,8 @@ def generate_cover_letter_text(
     grammatical_gender: str = "neutral",
     location: str | None = None,
     required_language: str | None = None,
+    standalone: StandaloneLetterContext | None = None,
+    prompt: str | None = None,
 ) -> CoverLetterResult:
     """Generate cover-letter text using the shared prompt and LLM client.
 
@@ -32,7 +34,7 @@ def generate_cover_letter_text(
         vacancy_text=vacancy_text,
     )
     logger.info("Cover letter profile: %s", letter_profile.label)
-    prompt = load_cover_letter_prompt()
+    prompt = prompt or load_cover_letter_prompt()
     result = llm_client.create_cover_letter(
         prompt=prompt,
         candidate_profile=candidate_profile,
@@ -43,6 +45,10 @@ def generate_cover_letter_text(
         grammatical_gender=grammatical_gender,
         operation="cover_letter",
         required_language=required_language,
+        standalone=standalone,
     )
+    if standalone is not None:
+        # Tailored letters are complete as validated; the relocation paragraph is Prepare-only.
+        return result
     result.cover_letter = apply_cover_letter_profile(result.cover_letter, letter_profile)
     return result

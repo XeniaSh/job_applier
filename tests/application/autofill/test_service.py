@@ -574,12 +574,15 @@ def test_ashby_cover_letter_file_stays_manual_when_generation_fails() -> None:
     assert any(item.label == "Resume/CV" for item in result.filled_fields)
 
 
-def test_ashby_cover_letter_file_stays_manual_when_pdf_generation_fails() -> None:
+def test_ashby_cover_letter_file_stays_manual_when_pdf_generation_fails(monkeypatch) -> None:
     """Non-ASCII generated cover-letter text with no configured Unicode font
     makes `generate_cover_letter_artifacts` fail closed (`pdf_path is None`)
     -- the upload hook must never be called with a nonexistent/invalid path,
     the field stays manual, and the run still completes without crashing.
     """
+    import app.cover_letter_documents as documents
+
+    monkeypatch.setattr(documents, "_FONT_CANDIDATES", ())  # simulate a host without any Unicode font
     session = _FakeSession()
     adapter = _AshbyCoverLetterFileAdapter()
 

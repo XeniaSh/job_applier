@@ -140,3 +140,92 @@ PDF uses fpdf2 and needs a Unicode TrueType font for Cyrillic:
 (`apt install fonts-dejavu-core` on the VPS). Without one, the PDF button
 answers that PDF is unavailable and DOCX still works. DOCX is a minimal
 standards-compliant document (no extra dependency) and needs no fonts.
+
+## Tailored letters (2026-12-04)
+
+Why letters were generic: the production candidate profile has skills,
+preferences and rules but no career history or achievements, so the model had
+nothing concrete to cite; in addition the shared Prepare prompt and validator
+forced 3–5 sentence summaries (≤90 Russian / ≤80 English words, at most two
+technologies, exact «около семи лет», no "six years", no lead wording), and
+the profile's own style section asks for 50–90 words.
+
+Standalone letters now use their own prompt
+(`prompts/create_standalone_cover_letter.md`) and validator; ATS Prepare keeps
+the original prompt and rules.
+
+- **Verified career facts**: optional private `candidate_facts.local.yaml`
+  (ignored; see the synthetic `candidate_facts.example.yaml`): employment
+  periods (total experience is their union, so gaps and overlapping months
+  count once) with verified titles, domain durations, acting Technical Lead
+  responsibilities with a minimum duration, education, professional and
+  personal-project technologies, and concrete facts in English and Russian
+  marked professional, personal project or proof of concept. They are sent to the
+  model as `career_facts`. Without the file, letters fall back to the profile
+  and stay general.
+- **Content**: with a full description the model picks two to four key
+  requirements and matching verified facts, 120–200 words in short paragraphs
+  with a greeting and closing; title-only vacancies get a conservative 60–110
+  word letter without invented duties. Paragraphs are preserved.
+- **Validation**: technologies must be verified for the candidate (a vacancy
+  mention is not enough); experience wording ("over seven years", «более 7
+  лет», «около семи лет», domain years) must agree with the career start date
+  and listed domain/employment/leadership durations (a project or role
+  duration that names no verified scope must stay within the longest verified
+  employment and is not read as total experience); a verified job title (for
+  example Senior Java Developer) may be stated as a position held, never as an
+  unverified or present self-title; acting Technical Lead wording only when
+  verified; education only as verified (no other degrees such as a PhD); no high-load claims, generic filler,
+  copied vacancy sentences (10-word overlap), Russian words in English letters; word limits 220/230 (full) and 120/130 (title-only);
+  configured grammatical gender. One rewrite with a targeted hint on failure.
+
+## Automatic generation after a pasted description (2026-12-04)
+
+Flow: **Cover letter** → (incomplete vacancy) **📝 Вставить описание** →
+reply to the prompt with the description (one or several messages) → the
+letter arrives automatically. There is no Generate confirmation.
+
+- Collection: the reply opens an input session bound to the chat, sender and
+  vacancy; follow-up messages from the same sender are appended in order.
+  One compact status message shows progress and a Cancel button.
+- Debounce: generation starts `DEBOUNCE_SECONDS` (4 s) after the last
+  accepted fragment; each fragment restarts the timer, only the latest timer
+  acts (sequence check under a lock), and the in-flight guard prevents a second
+  request. Nothing is generated per fragment. Timers run on daemon threads and
+  never block polling or discovery. The description size limit is unchanged.
+- Persistence before deletion: the joined description is stored in the
+  vacancy's `telegram_state` entry and read back; only then are exactly the
+  accepted fragment messages deleted (`deleteMessage`, one attempt each,
+  failures logged without content). If storing fails nothing is deleted.
+  After the letter (or an error) the input prompt and status message are
+  deleted. Cards, letters, documents and unrelated messages are never deleted;
+  existing history is not cleaned up retroactively.
+- Late fragments arriving within 120 s after generation started get a short
+  notice (use **📝 Заменить описание**); they are not appended and never trigger
+  another paid request.
+- Failure: the saved description is kept; **🔁 Ещё вариант** retries without
+  pasting again. Cancel before generation keeps the pasted messages.
+- Older messages: a Generate button still finalizes an open collection
+  immediately. If the service restarts during the 4-second wait, the stored
+  collection is finalized by the next Cover letter press (or another pasted
+  part); nothing was deleted before it is saved. If it stops after the
+  description was saved, Cover letter or Regenerate uses the stored text.
+
+### Experience levels, links and planned work (facts schema)
+
+`technology_experience` marks technologies the candidate knows only at a
+restricted level: `limited` (basic commercial usage, never described as
+expertise, administration, configuration or design), `familiarity` (no
+practical experience; only "familiar with"), `personal_project`, `academic`
+and `proof_of_concept` (named only in that context). Only `technologies` and
+`commercial` entries are unrestricted professional experience; with a facts
+file, the profile text no longer whitelists technologies (it may list them
+under "never claim"). Employment periods accept several verified `titles`
+(official Russian and functional English). Fact kinds include `academic`.
+`links` lists the only URLs a letter may contain; `english_level` is mentioned
+only when relevant; `do_not_claim` statements (with rejection patterns) keep
+planned or experimental work from being presented as implemented.
+
+The tracked `candidate_profile.md` is not changed for the standalone style:
+the standalone prompt's 120–200 / 60–110 word rules override its short-letter
+preference, and ATS Prepare keeps the short summary.

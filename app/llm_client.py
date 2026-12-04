@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+from dataclasses import dataclass, field
 from json import JSONDecodeError
 from time import perf_counter
 from typing import Any
@@ -113,7 +114,9 @@ class LLMClient:
         grammatical_gender: str = "neutral",
         operation: str = "cover_letter",
         required_language: str | None = None,
+        standalone: "StandaloneLetterContext | None" = None,
     ) -> CoverLetterResult:
+        """Prepare mode (default) keeps the short-summary rules; ``standalone`` enables tailored letters."""
         last_error: Exception | None = None
         payload_fields = {
             "candidate_profile": candidate_profile,
@@ -129,6 +132,8 @@ class LLMClient:
         if required_language in {"ru", "en"}:
             # Explicit user choice (standalone cover letters); absent for Prepare.
             payload_fields["required_language"] = required_language
+        if standalone is not None and standalone.facts_payload is not None:
+            payload_fields["career_facts"] = standalone.facts_payload
         user_payload = json.dumps(payload_fields, ensure_ascii=False)
 
         for attempt in range(1, 3):
@@ -137,20 +142,28 @@ class LLMClient:
                 vacancy_payload = (
                     f"{user_payload}\n\nPrevious draft failed validation: {last_error}. "
                     "Rewrite the cover letter so it complies with that rule. "
-                    f"{_cover_letter_retry_hint(str(last_error), grammatical_gender)}"
-                    "Use at most two highly relevant core technologies. "
-                    "Do not dump a long technology list."
+                    + (_standalone_retry_hint(str(last_error), grammatical_gender) if standalone is not None else
+                       f"{_cover_letter_retry_hint(str(last_error), grammatical_gender)}"
+                       "Use at most two highly relevant core technologies. "
+                       "Do not dump a long technology list.")
                 )
             try:
                 raw_content = self._request_content(
                     prompt=prompt,
                     vacancy=vacancy_payload,
-                    temperature=0.2,
-                    max_tokens=500,
+                    temperature=0.2 if standalone is None else 0.3,
+                    max_tokens=500 if standalone is None else 1100,
                     operation=operation,
                 )
                 payload = json.loads(raw_content)
                 result = CoverLetterResult.model_validate(payload)
+                if standalone is not None:
+                    result.cover_letter = _normalize_paragraphs(result.cover_letter)
+                    _validate_standalone_cover_letter(
+                        result=result, vacancy_text=vacancy_text, candidate_profile=candidate_profile,
+                        grammatical_gender=grammatical_gender, recommended_resume=recommended_resume,
+                        required_language=required_language, context=standalone)
+                    return result
                 result.cover_letter = " ".join(result.cover_letter.strip().split())
                 result.cover_letter, cleaned_count = _apply_soft_cover_letter_cleanup(result.cover_letter)
                 if cleaned_count > 0:
@@ -766,3 +779,294 @@ def _apply_soft_cover_letter_cleanup(text: str) -> tuple[str, int]:
     cleaned = re.sub(r"\.{2,}", ".", cleaned)
     cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ,;")
     return cleaned, applied
+
+# ---------------------------------------------------------------------------
+# Standalone (user-requested) tailored cover letters
+
+@dataclass(frozen=True)
+class StandaloneLetterContext:
+    """Verified data the standalone validator checks claims against."""
+
+    facts_payload: dict | None = None
+    total_years: float | None = None
+    domain_years: tuple[tuple[str, float, tuple[str, ...]], ...] = ()  # (domain, years, keywords)
+    technologies: frozenset[str] = frozenset()
+    acting_technical_lead: bool = False
+    verified_titles: tuple[str, ...] = ()  # job titles actually held, e.g. "Senior Java Developer"
+    education_keywords: tuple[str, ...] = ()  # e.g. ("geology", "геолог")
+    # Technologies the candidate knows only at a restricted level: name -> levels
+    # (limited, personal_project, academic, proof_of_concept, familiarity).
+    technology_levels: dict = field(default_factory=dict)
+    allowed_links: tuple[str, ...] = ()
+    forbidden_patterns: tuple[str, ...] = ()  # verified "do not claim" statements (regex)
+
+
+_NUMBER_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12, "fifteen": 15,
+    "одного": 1, "один": 1, "двух": 2, "два": 2, "трёх": 3, "трех": 3, "три": 3, "четырёх": 4, "четырех": 4,
+    "четыре": 4, "пяти": 5, "пять": 5, "шести": 6, "шесть": 6, "семи": 7, "семь": 7, "восьми": 8, "восемь": 8,
+    "девяти": 9, "девять": 9, "десяти": 10, "десять": 10, "одиннадцати": 11, "двенадцати": 12,
+}
+_QUALIFIERS = {
+    "over": "more", "more than": "more", "более": "more", "свыше": "more", "больше": "more",
+    "around": "about", "approximately": "about", "about": "about", "roughly": "about", "около": "about",
+    "примерно": "about", "порядка": "about", "nearly": "about", "almost": "about", "почти": "about",
+}
+_YEARS_CLAIM = re.compile(
+    r"(?P<q>more than|over|around|approximately|about|roughly|nearly|almost|более|свыше|больше|около|примерно|"
+    r"порядка|почти)?\s*(?P<n>\d{1,2}|" + "|".join(sorted(_NUMBER_WORDS, key=len, reverse=True)) + r")"
+    r"(?P<plus>\+)?\s*(?:years?|лет|года|год)\b",
+    re.IGNORECASE)
+_STANDALONE_TECHNOLOGIES = (
+    "java", "kotlin", "scala", "groovy", "spring boot", "spring", "hibernate", "jpa", "microservices", "kafka",
+    "rabbitmq", "activemq", "postgresql", "oracle", "mysql", "mongodb", "cassandra", "clickhouse", "greenplum",
+    "redis", "elasticsearch", "docker", "kubernetes", "openshift", "wildfly", "jboss", "tomcat", "apache wicket",
+    "wicket", "grpc", "graphql", "aws", "gcp", "azure", "terraform", "camunda", "spark", "hadoop", "python", "golang",
+    "c#", ".net", "react", "angular", "vue", "node.js", "langchain", "openai", "llm",
+    "groovy", "liquibase", "gradle", "ibm mq", "soap", "grafana", "prometheus", "gitlab", "n8n", "restate",
+    "fortran", "splunk", "rag", "embeddings", "vector database", "mcp", "fine-tuning", "fine tuning",
+)
+# Sentence context required for a technology known only at a restricted level.
+_LEVEL_CONTEXT = {
+    "personal_project": re.compile(r"personal|pet project|side project|own project|job applier|github|личн\w* проект|"
+                                   r"собственн\w* проект|пет-проект", re.IGNORECASE),
+    "academic": re.compile(r"research|scientific|science|astronom|observatory|academ|научн|астроном|обсерватор|"
+                           r"исследовательск", re.IGNORECASE),
+    "proof_of_concept": re.compile(r"explor|proof of concept|prototype|evaluat|pilot|investigat|исследу|изуча|прототип|"
+                                   r"пилот|пробн", re.IGNORECASE),
+    "familiarity": re.compile(r"familiar|basic understanding|знаком|базов\w* представлен", re.IGNORECASE),
+    "limited": re.compile(r".", re.IGNORECASE),  # any context, but see _EXAGGERATION
+}
+_EXAGGERATION = re.compile(
+    r"expert|expertise|extensive|deep|advanced|strong|senior|administ|architect|design\w*\b[^.\n]{0,40}\b(?:topolog|"
+    r"cluster|index|schema|exchange)|configur|tun(?:ed|ing)|optimi[sz]|years of|эксперт|глубок|обширн|продвинут|"
+    r"администр|проектирова\w*[^.\n]{0,40}(?:топологи|кластер|индекс)|настраива|настроил|оптимизир", re.IGNORECASE)
+_HANDS_ON = re.compile(r"\b(?:built|implemented|developed|used|worked|designed|deployed|разрабатыва|реализова|"
+                       r"использова|работала|работал|внедр)", re.IGNORECASE)
+_HIGH_LOAD = re.compile(r"high[- ]?load|highload|высоконагруж", re.IGNORECASE)
+_FILLER = (
+    "where java is important", "this experience is relevant to the role", "my experience is relevant",
+    "где важны", "этот опыт соответствует требованиям", "соответствует требованиям вакансии",
+)
+_ACTING_LEAD = re.compile(
+    r"\bacting (?:as )?(?:the )?(?:technical|tech) lead\b|\bacted as (?:a |the )?(?:technical|tech) lead\b|"
+    r"\b(?:technical|tech) lead (?:duties|responsibilities)\b|"
+    r"исполня\w* обязанност\w* (?:технического лидера|техлида|тимлида|tech lead|team lead)",
+    re.IGNORECASE)
+
+
+def _normalize_paragraphs(text: str) -> str:
+    """Keep paragraph breaks (blank lines), collapse other whitespace."""
+    paragraphs = [" ".join(p.split()) for p in re.split(r"\n\s*\n", (text or "").strip())]
+    return "\n\n".join(p for p in paragraphs if p)
+
+
+def _profile_years(candidate_profile: str) -> float | None:
+    match = re.search(r"(\d{1,2})\+?\s+years? of (?:commercial|professional|industry)", candidate_profile, re.IGNORECASE)
+    if match:
+        return float(match.group(1))
+    lowered = candidate_profile.lower()
+    for word, value in _NUMBER_WORDS.items():
+        if re.search(rf"\b{word} years\b|\b{word} лет\b", lowered):
+            return float(value)
+    return None
+
+
+def experience_claims(text: str) -> list[tuple[str, int, bool, str]]:
+    """(qualifier kind, years, has_plus, following context) for every 'N years' claim in a letter."""
+    claims = []
+    for match in _YEARS_CLAIM.finditer(text):
+        raw = match.group("n").lower()
+        years = int(raw) if raw.isdigit() else _NUMBER_WORDS[raw]
+        kind = _QUALIFIERS.get((match.group("q") or "").lower(), "exact")
+        context = text[max(0, match.start() - 60):match.end() + 60].lower()
+        claims.append((kind, years, bool(match.group("plus")), context))
+    return claims
+
+
+_PROJECT_SCOPE = re.compile(r"\bproject|\brole\b|\bteam\b|\bposition\b|\bat (?:a|the|my)\b|проект|команд|роли|"
+                            r"позици|должност|компани", re.IGNORECASE)
+_EDUCATION_RU = re.compile(r"диплом|окончил\w*|высше\w* образовани|магистр|бакалавр|аспирант|кандидат\w* наук|"
+                           r"университет\w*|\bвуз", re.IGNORECASE)
+_UNVERIFIABLE_DEGREE = re.compile(r"ph\.?\s?d|doctorate|doctoral|кандидат\w* наук|аспирантур|master'?s|bachelor'?s|"
+                                  r"магистр|бакалавр", re.IGNORECASE)
+_PRESENT_SELF_TITLE = re.compile(r"\b(?:i am|i'm)\s+(?:a|an|the)?\s*$|(?:^|\s)я\s*(?:—|-|являюсь)?\s*$", re.IGNORECASE)
+
+
+def _sentences(text: str) -> list[str]:
+    return [p for p in re.split(r"(?<=[.!?])\s+|\n+", text) if p.strip()]
+
+
+def _strip_verified_titles(letter: str, titles: tuple[str, ...]) -> str:
+    """Remove verified job titles stated as roles held; a present-tense self-claim stays and is rejected."""
+    result = letter
+    for title in titles:
+        pattern = re.compile(re.escape(title), re.IGNORECASE)
+        for match in list(pattern.finditer(result)):
+            if not _PRESENT_SELF_TITLE.search(result[max(0, match.start() - 12):match.start()]):
+                result = result[:match.start()] + " " * len(title) + result[match.end():]
+    return result
+
+
+def _validate_education(letter: str, keywords: tuple[str, ...]) -> None:
+    for sentence in _sentences(letter):
+        if not (contains_unsupported_education_claim(sentence) or _EDUCATION_RU.search(sentence)):
+            continue
+        verified = keywords and any(k.lower() in sentence.lower() for k in keywords)
+        if not verified or _UNVERIFIABLE_DEGREE.search(sentence):
+            raise CoverLetterValidationError("Education/degree mentions must match the verified education.")
+
+
+def _claim_consistent(kind: str, years: int, plus: bool, actual: float) -> bool:
+    if kind == "more" or plus:
+        return years <= actual and years >= actual - 2
+    if kind == "about":
+        return abs(years - actual) <= 0.75
+    return abs(years - actual) <= 0.5
+
+
+def _validate_experience_wording(letter: str, *, candidate_profile: str, context: StandaloneLetterContext) -> None:
+    """Each "N years" claim must match total experience, a verified scope it names, or stay inside one.
+
+    Scopes are verified domains, employment periods and acting leadership. A
+    duration in a project/role context that names no verified scope (for
+    example "worked on a project for two years") is not total experience; it
+    must not exceed the longest verified employment span.
+    """
+    total = context.total_years if context.total_years is not None else _profile_years(candidate_profile)
+    for kind, years, plus, around in experience_claims(letter):
+        scopes = [d for d in context.domain_years if any(k and k.lower() in around for k in (d[0], *d[2]))]
+        if any(_claim_consistent(kind, years, plus, scope[1]) for scope in scopes):
+            continue
+        if total is not None and _claim_consistent(kind, years, plus, total):
+            continue
+        if _PROJECT_SCOPE.search(around):
+            bound = max([d[1] for d in context.domain_years] or ([total] if total else [0.0]))
+            if years <= bound + 0.25 and kind != "more" or (kind == "more" and years < bound):
+                continue
+            raise CoverLetterValidationError("Project or role duration exceeds the verified employment.")
+        if total is None:
+            raise CoverLetterValidationError("Experience duration is not verified by the candidate facts.")
+        raise CoverLetterValidationError(
+            f"Experience wording does not match the verified experience (about {total:.1f} years).")
+
+
+def _validate_technologies(letter: str, *, candidate_profile: str, context: StandaloneLetterContext) -> None:
+    """Commercial technologies are unrestricted; restricted levels need their context; others are rejected.
+
+    With a facts file the facts are the only source (the profile may name
+    technologies in "never claim" lists); without one the profile text is used.
+    A vacancy mention is never evidence of candidate experience.
+    """
+    lower = letter.lower()
+    known = set(context.technologies)
+    if context.facts_payload is None:
+        known |= {t for t in _STANDALONE_TECHNOLOGIES
+                  if re.search(rf"(?<![\w.]){re.escape(t)}(?![\w])", candidate_profile.lower())}
+    for term in _STANDALONE_TECHNOLOGIES:
+        pattern = rf"(?<![\w.]){re.escape(term)}(?![\w])"
+        if not re.search(pattern, lower):
+            continue
+        if term in known or (term == "spring" and "spring boot" in known) or (
+                term == "wicket" and "apache wicket" in known):
+            continue
+        levels = context.technology_levels.get(term)
+        if not levels:
+            raise CoverLetterValidationError(f"Technology '{term}' is not verified for the candidate.")
+        for sentence in _sentences(letter):
+            if not re.search(pattern, sentence.lower()):
+                continue
+            allowed = False
+            for level in levels:
+                if not _LEVEL_CONTEXT[level].search(sentence):
+                    continue
+                if level == "limited" and _EXAGGERATION.search(sentence):
+                    continue
+                if level == "familiarity" and _HANDS_ON.search(sentence):
+                    continue
+                allowed = True
+            if not allowed:
+                raise CoverLetterValidationError(
+                    f"Technology '{term}' overstates the verified experience ({', '.join(sorted(levels))}).")
+
+
+def _copies_vacancy(letter: str, vacancy_text: str, window: int = 10) -> bool:
+    words = re.findall(r"\w+", vacancy_text.lower())
+    if len(words) < window:
+        return False
+    grams = {" ".join(words[i:i + window]) for i in range(len(words) - window + 1)}
+    letter_words = re.findall(r"\w+", letter.lower())
+    return any(" ".join(letter_words[i:i + window]) in grams for i in range(len(letter_words) - window + 1))
+
+
+def _validate_standalone_cover_letter(*, result: CoverLetterResult, vacancy_text: str, candidate_profile: str,
+                                      grammatical_gender: str, recommended_resume: str,
+                                      required_language: str | None, context: StandaloneLetterContext) -> None:
+    letter = result.cover_letter
+    lower = letter.lower()
+    language = result.language.lower().strip()
+    expected = required_language if required_language in {"ru", "en"} else _select_cover_letter_language(
+        vacancy_text=vacancy_text, preferred_language="en")
+    if language != expected:
+        raise CoverLetterValidationError(f"Cover-letter language must be {expected}, got {language}.")
+    if language == "en" and re.search(r"[а-яё]", lower):
+        raise CoverLetterValidationError("English letter contains Russian text; translate the job title.")
+    for phrase in (*_FORBIDDEN_PROMPT_LEAKS, *_FORBIDDEN_OVERSTATEMENT, *_FILLER):
+        if phrase in lower:
+            raise CoverLetterValidationError(f"Generic or prompt phrase detected: {phrase}")
+    if _HIGH_LOAD.search(letter):
+        raise CoverLetterValidationError("High-load claims are not allowed.")
+    _validate_education(letter, context.education_keywords)
+    without_titles = _strip_verified_titles(letter, context.verified_titles)
+    without_acting_lead = _ACTING_LEAD.sub(" ", without_titles) if context.acting_technical_lead else without_titles
+    if _ACTING_LEAD.search(letter) and not context.acting_technical_lead:
+        raise CoverLetterValidationError("Acting Technical Lead experience is not verified.")
+    if _CANDIDATE_SENIORITY_CLAIM_RE.search(without_acting_lead) or re.search(
+            r"\b(?:я|как)\s+(?:senior|lead|principal|staff|architect|тимлид|техлид|архитектор)\b", without_acting_lead, re.IGNORECASE):
+        raise CoverLetterValidationError("Candidate must not claim Senior/Lead/Principal/Staff/Architect title.")
+    for term in _FORBIDDEN_OWNERSHIP_TERMS:
+        if term in lower:
+            raise CoverLetterValidationError(f"Forbidden ownership phrase detected: {term}")
+    _validate_technologies(letter, candidate_profile=candidate_profile, context=context)
+    for url in re.findall(r"(?:https?://)?(?:www\.)?github\.com/[\w./-]+|https?://\S+", letter):
+        cleaned = url.rstrip(".,;)").removeprefix("https://").removeprefix("http://").removeprefix("www.")
+        if not any(cleaned == link.removeprefix("https://").removeprefix("http://").removeprefix("www.")
+                   for link in context.allowed_links):
+            raise CoverLetterValidationError("Links must come from the verified candidate facts.")
+    for pattern in context.forbidden_patterns:
+        if re.search(pattern, letter, re.IGNORECASE):
+            raise CoverLetterValidationError("Letter claims functionality the candidate facts mark as not implemented.")
+    _validate_experience_wording(letter, candidate_profile=candidate_profile, context=context)
+    complete = "content completeness: full" in vacancy_text.lower()
+    words = len(re.findall(r"\b[\w'-]+\b", letter))
+    limit = (230 if language == "ru" else 220) if complete else (130 if language == "ru" else 120)
+    if words > limit:
+        raise CoverLetterValidationError(f"Cover letter exceeds {limit} words.")
+    if _count_complete_sentences(letter) < 3:
+        raise CoverLetterValidationError("Cover letter must contain at least 3 complete sentences.")
+    if _copies_vacancy(letter, vacancy_text):
+        raise CoverLetterValidationError("Cover letter copies text from the vacancy description.")
+    _validate_ru_gender_forms(language=language, text=letter, grammatical_gender=grammatical_gender)
+    if result.used_resume != recommended_resume:
+        raise CoverLetterValidationError(
+            f"Cover letter used resume '{result.used_resume}' instead of '{recommended_resume}'.")
+
+
+def _standalone_retry_hint(error: str, grammatical_gender: str) -> str:
+    lower = error.lower()
+    if "experience wording" in lower or "duration is not verified" in lower:
+        return ("State total experience only as career_facts.total_experience_years supports (for example "
+                "\"over N years\" / «более N лет» when N is below it, or \"around N years\" / «около N лет»), and "
+                "domain years only as listed in domain_experience. ")
+    if "not verified for the candidate" in lower:
+        return "Remove that technology: name only career_facts.verified_technologies or profile technologies. "
+    if "russian text" in lower:
+        return "Translate the vacancy title and every Russian word into natural English. "
+    if "exceeds" in lower:
+        return "Shorten the letter: keep two or three concrete, relevant facts. "
+    if "copies text" in lower:
+        return "Describe the candidate's own work in your own words; do not reuse vacancy sentences. "
+    if "masculine" in lower or "feminine" in lower or "gendered" in lower:
+        return _cover_letter_retry_hint(error, grammatical_gender)
+    return ""
