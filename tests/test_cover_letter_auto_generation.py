@@ -4,6 +4,7 @@ Telegram and the LLM are mocked; no real message is deleted.
 """
 from __future__ import annotations
 
+import json
 import logging
 
 from app.telegram.client import parse_callback_data
@@ -32,14 +33,15 @@ def _state(env):
 def test_single_message_generates_automatically_and_cleans_up(tmp_path, monkeypatch):
     env = _env(tmp_path, monkeypatch)
     env.reply(env.prompt, RU_DESCRIPTION, message_id=901)
-    status_id = env.client._next
+    status_id = env.prompt  # the prompt itself becomes the single status message
+    assert env.client._next == env.prompt  # no extra message was sent
     assert env.calls == [] and env.client.deleted == []  # nothing before the debounce
     assert RU_DESCRIPTION not in env.last()[0]  # the paste is never quoted back
     env.fire()
     (call,) = env.calls
     assert RU_DESCRIPTION in call["vacancy_text"] and RU_DESCRIPTION in _state(env)
     # Accepted fragment, the input prompt and the temporary status are removed; the card never is.
-    assert env.client.deleted == [901, env.prompt, status_id] and CARD not in env.client.deleted
+    assert env.client.deleted == [901, env.prompt] and CARD not in env.client.deleted
     letter, kw = env.last()
     assert "<pre>" in letter and kw["reply_to_message_id"] == CARD
     ops = [parse_callback_data(b.callback_data)[3] for row in kw["buttons"] for b in row]
@@ -125,7 +127,7 @@ def test_deletion_refused_continues_without_logging_the_description(tmp_path, mo
 
 def test_unrelated_messages_and_other_users_are_never_collected_or_deleted(tmp_path, monkeypatch):
     env = _env(tmp_path, monkeypatch)
-    env.reply(None, "Просто сообщение без открытого ввода", message_id=800)
+    env.reply(777, "Ответ на карточку, а не описание", message_id=800)  # reply to another message: ignored
     env.reply(env.prompt, RU_DESCRIPTION, message_id=901)
     env.reply(None, "Сообщение другого пользователя", message_id=902, sender="999")
     env.fire()
@@ -187,9 +189,9 @@ def test_split_paste_sent_entirely_as_replies_is_one_collection(tmp_path, monkey
     first = "Часть 1: " + RU_DESCRIPTION + " " + "А" * 3000
     second = "Часть 2: требования к опыту с LLM и интеграциями."
     env.reply(env.prompt, first, message_id=1240)
-    status_id = env.client._next
+    status_id = env.prompt  # the prompt is the single status message
     env.reply(env.prompt, second, message_id=1241)  # also a reply: a continuation, not a new session
-    assert env.client._next == status_id  # one status message only (the second part edits it)
+    assert env.client._next == env.prompt  # no additional message was sent
     assert env.calls == [] and env.client.deleted == []
     env.fire()  # both timers; only the latest acts
     (call,) = env.calls
@@ -197,7 +199,7 @@ def test_split_paste_sent_entirely_as_replies_is_one_collection(tmp_path, monkey
     assert "Часть 1" in text and "Часть 2" in text and text.index("Часть 1") < text.index("Часть 2")
     state = _state(env)
     assert "Часть 1" in state and "Часть 2" in state  # nothing dropped from the saved description
-    assert env.client.deleted == [1240, 1241, env.prompt, status_id] and CARD not in env.client.deleted
+    assert env.client.deleted == [1240, 1241, status_id] and CARD not in env.client.deleted
 
 
 def test_timer_of_an_earlier_session_cannot_finalize_a_newer_one(tmp_path, monkeypatch):
@@ -215,3 +217,85 @@ def test_timer_of_an_earlier_session_cannot_finalize_a_newer_one(tmp_path, monke
     env.fire()
     (call,) = env.calls
     assert "Kotlin Developer" in call["vacancy_text"] and 905 in env.client.deleted
+
+
+# --- Cover letter opens the description input immediately (no "Paste description" step) ---
+
+def _fresh(tmp_path, monkeypatch, *, description=None):
+    import app.telegram.cover_letter_actions as actions
+
+    monkeypatch.setattr(actions, "_IN_FLIGHT", set())
+    env = Env(tmp_path, monkeypatch)
+    env.vacancy("hh-email", "ru-1", title="Middle Java Developer", company="Банк", completeness="MINIMAL",
+                analysis_text="Title: Middle Java Developer\nDescription:\n<not available in LinkedIn email>\n")
+    if description:
+        env.storage.set_state("cover_letter:hh-email:ru-1", json.dumps({"description": description}))
+    return env
+
+
+def _ops(kw):
+    return [parse_callback_data(b.callback_data)[3] for row in kw["buttons"] for b in row]
+
+
+def test_cover_letter_opens_input_and_accepts_plain_paste_without_a_button(tmp_path, monkeypatch):
+    env = _fresh(tmp_path, monkeypatch)
+    env.click("hh-email", "ru-1")  # Cover letter
+    prompt = env.client._next
+    text, kw = env.last()
+    assert "Вставьте описание вакансии" in text and _ops(kw) == ["go", "x"]  # no "Paste description" button
+    assert env.calls == []
+    env.reply(None, "Часть 1: " + RU_DESCRIPTION, message_id=901)  # plain message, not a reply
+    env.reply(None, "Часть 2: Kafka и Kubernetes.", message_id=902)
+    assert env.client._next == prompt  # the prompt became the status message; nothing else was sent
+    env.fire()
+    (call,) = env.calls
+    assert call["vacancy_text"].index("Часть 1") < call["vacancy_text"].index("Часть 2")
+    assert env.client.deleted == [901, 902, prompt] and CARD not in env.client.deleted
+
+
+def test_generate_without_description_closes_the_input(tmp_path, monkeypatch):
+    env = _fresh(tmp_path, monkeypatch)
+    env.click("hh-email", "ru-1")
+    prompt = env.client._next
+    env.click("hh-email", "ru-1", "go")
+    (call,) = env.calls
+    assert "Content completeness: MINIMAL" in call["vacancy_text"] and prompt in env.client.deleted
+    count = len(env.client.messages)
+    env.reply(None, "Сообщение после генерации без описания", message_id=950)
+    assert len(env.calls) == 1 and len(env.client.messages) == count and 950 not in env.client.deleted
+
+
+def test_cancel_closes_the_open_input_and_keeps_messages(tmp_path, monkeypatch):
+    env = _fresh(tmp_path, monkeypatch)
+    env.click("hh-email", "ru-1")
+    prompt = env.client._next
+    env.click("hh-email", "ru-1", "x")
+    assert "отменён" in env.client.answers[-1] and env.client.edits[-1] == (prompt, "Ввод описания отменён.")
+    env.reply(None, RU_DESCRIPTION, message_id=960)
+    env.fire()
+    assert env.calls == [] and env.client.deleted == []
+
+
+def test_replace_description_offers_only_cancel(tmp_path, monkeypatch):
+    env = _fresh(tmp_path, monkeypatch, description=RU_DESCRIPTION)
+    env.click("hh-email", "ru-1", "ask")  # "Replace description" under a letter (also older "Paste" buttons)
+    assert _ops(env.last()[1]) == ["x"]
+    env.reply(None, "Новое описание: Kotlin, Spring Boot и PostgreSQL для логистики.", message_id=970)
+    env.fire()
+    assert "Новое описание" in env.calls[-1]["vacancy_text"] and "Новое описание" in _state(env)
+
+
+def test_open_input_survives_a_restart(tmp_path, monkeypatch):
+    env = _fresh(tmp_path, monkeypatch)
+    env.click("hh-email", "ru-1")
+    prompt = env.client._next
+    env.timers.clear()  # process restart: only persisted state remains
+    env.reply(None, RU_DESCRIPTION, message_id=980)  # a new handler instance accepts the paste
+    env.fire()
+    assert len(env.calls) == 1 and env.client.deleted == [980, prompt]
+
+
+def test_complete_vacancy_still_generates_immediately(tmp_path, monkeypatch):
+    env = _fresh(tmp_path, monkeypatch, description=RU_DESCRIPTION)
+    env.click("hh-email", "ru-1")  # a saved description exists: no input prompt
+    assert len(env.calls) == 1 and "Вставьте описание" not in env.last()[0]

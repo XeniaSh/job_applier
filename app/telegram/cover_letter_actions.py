@@ -188,19 +188,21 @@ class CoverLetterHandler:
                 return
             state = self._state(source, external_id)
             collect = self._collect(chat_id)
-            pending = collect if collect and collect.get("status", "collecting") == "collecting" and (
+            open_session = collect if collect and collect.get("status", "collecting") in {"collecting", "awaiting"} and (
                 collect.get("source"), collect.get("external_id")) == (source, external_id) else None
+            pending = open_session if open_session and open_session.get("status", "collecting") == "collecting" else None
             if op == "x":
                 cancelled = False
-                if pending:
+                if open_session:
                     with _COLLECT_LOCK:
                         current = self._collect(chat_id)
-                        if current and current.get("status", "collecting") == "collecting" and (
+                        if current and current.get("status", "collecting") in {"collecting", "awaiting"} and (
                                 current.get("source"), current.get("external_id")) == (source, external_id):
                             self._save_collect(chat_id, None)  # pasted messages are kept: nothing was saved
                             cancelled = True
-                    if cancelled and pending.get("status_id"):
-                        self._edit_status(chat_id, int(pending["status_id"]), "Ввод описания отменён.")
+                    status_id = open_session.get("status_id") or open_session.get("prompt_id")
+                    if cancelled and status_id:
+                        self._edit_status(chat_id, int(status_id), "Ввод описания отменён.")
                 answer("Ввод описания отменён" if cancelled else "Нет незавершённого ввода")
                 return
             if op is None and pending and self._clock() - float(pending.get("updated") or 0) >= DEBOUNCE_SECONDS:
@@ -217,9 +219,19 @@ class CoverLetterHandler:
                     collect.get("source"), collect.get("external_id")) == (source, external_id) and op == "go":
                 answer("Письмо уже генерируется")
                 return
-            if op == "ask":
-                self._ask_for_description(vacancy, chat_id, message_id)
-                answer("Вставьте описание ответом на сообщение")
+            if op == "go" and open_session and open_session.get("status") == "awaiting":
+                # "Generate without description" pressed under the open input prompt: close it first.
+                with _COLLECT_LOCK:
+                    self._save_collect(chat_id, None)
+                prompt_id = int(open_session.get("prompt_id") or 0)
+                started = self._start_generation(vacancy, state, chat_id, int(open_session.get("card_id") or 0),
+                                                 cleanup_ids=[prompt_id] if prompt_id else [])
+                answer("Генерирую сопроводительное письмо…" if started else "Письмо уже генерируется")
+                return
+            if op == "ask":  # "Replace description" under a letter, or an older "Paste description" button
+                self._ask_for_description(vacancy, chat_id, message_id,
+                                          offer_without_description=not state.get("description"))
+                answer("Вставьте описание вакансии")
                 return
             if op and op.startswith("m"):
                 self._profile_menu(vacancy, chat_id, message_id, int(op[1:]),
@@ -238,8 +250,9 @@ class CoverLetterHandler:
                 state["language"] = op
                 self._save_state(source, external_id, state)
             elif op is None and not vacancy.complete and not state.get("description"):
-                self._offer_options(vacancy, chat_id, message_id)
-                answer("Описание вакансии неполное")
+                # No description: open the input session immediately (no separate "Paste description" step).
+                self._ask_for_description(vacancy, chat_id, message_id, offer_without_description=True)
+                answer("Вставьте описание вакансии")
                 return
             if self._start_generation(vacancy, state, chat_id, message_id):
                 answer("Генерирую сопроводительное письмо…")
@@ -271,7 +284,7 @@ class CoverLetterHandler:
                                            reply_to_message_id=message_id)
             return True
         current = self._collect(chat_id)
-        if current and current.get("status", "collecting") == "collecting" and (
+        if current and current.get("status", "collecting") in {"collecting", "awaiting"} and (
                 current.get("source"), current.get("external_id")) == (source, external_id) and (
                 not user_id or not current.get("user_id") or str(current["user_id"]) == str(user_id)):
             # Telegram clients may send every part of a split paste as a reply to the
@@ -312,6 +325,14 @@ class CoverLetterHandler:
             if collect is None or (user_id and collect.get("user_id") and str(collect["user_id"]) != str(user_id)):
                 return False
             status = collect.get("status", "collecting")
+            if status == "awaiting":
+                if self._clock() - float(collect.get("updated") or 0) > COLLECT_WINDOW_SECONDS:
+                    return False
+                # First fragment after the prompt: accepted immediately, no reply or button needed. The
+                # prompt becomes the single status message.
+                collect["status"] = "collecting"
+                collect["status_id"] = collect.get("prompt_id")
+                status = "collecting"
             if status != "collecting":
                 late = (status in {"generating", "done"}
                         and self._clock() - float(collect.get("started") or 0) <= LATE_FRAGMENT_SECONDS)
@@ -388,7 +409,7 @@ class CoverLetterHandler:
         vacancy = self._load_vacancy(source, external_id)
         if vacancy is None:
             return "Данные вакансии недоступны."
-        cleanup = [i for i in (collect.get("prompt_id"), collect.get("status_id")) if i]
+        cleanup = list(dict.fromkeys(i for i in (collect.get("prompt_id"), collect.get("status_id")) if i))
         if collect.get("status_id"):
             self._edit_status(chat_id, int(collect["status_id"]), "Описание сохранено. Генерирую письмо…")
         started = self._start_generation(vacancy, state, chat_id, int(collect.get("card_id") or 0),
@@ -454,17 +475,33 @@ class CoverLetterHandler:
         ]
         self._client.send_text_message(text, chat_id=chat_id, reply_to_message_id=message_id or None, buttons=buttons)
 
-    def _ask_for_description(self, vacancy: CoverLetterVacancy, chat_id: str, message_id: int) -> None:
+    def _ask_for_description(self, vacancy: CoverLetterVacancy, chat_id: str, message_id: int, *,
+                             offer_without_description: bool = False) -> None:
+        """Send the input prompt and open the input session at once: the next pasted text is accepted."""
+        code = map_source_to_code(vacancy.source)
+
+        def button(text: str, op: str) -> TelegramInlineButton:
+            return TelegramInlineButton(text=text, callback_data=_callback_data(
+                COVER_LETTER_ACTION, code, vacancy.external_id, action_id=op))
+
+        row = [button("✉️ Сгенерировать без описания", "go")] if offer_without_description else []
+        row.append(button("✖️ Отмена", "x"))
         ref = self._client.send_text_message(
-            f"Ответьте на это сообщение полным текстом вакансии «{vacancy.title}»"
+            f"Вставьте описание вакансии «{vacancy.title}»"
             + (f" ({vacancy.company})" if vacancy.company else "")
-            + ". Длинный текст можно отправить несколькими сообщениями подряд. Письмо будет сгенерировано "
-            "автоматически, а вставленный текст удалён из чата после сохранения.",
-            chat_id=chat_id, reply_to_message_id=message_id or None, force_reply=True)
+            + " — можно несколькими сообщениями. Письмо будет сгенерировано автоматически, а вставленный текст "
+            "удалён из чата после сохранения.",
+            chat_id=chat_id, reply_to_message_id=message_id or None, buttons=[row])
         prompt_id = int(getattr(ref, "message_id", 0) or 0)
         if prompt_id:
+            # Replies to the prompt keep working (also for prompts sent before this change).
             self._storage.set_state(f"{REPLY_PREFIX}{chat_id}:{prompt_id}",
                                     f"{vacancy.source}\t{vacancy.external_id}\t{int(message_id or 0)}")
+        with _COLLECT_LOCK:
+            self._save_collect(chat_id, {
+                "source": vacancy.source, "external_id": vacancy.external_id, "user_id": None,
+                "session": uuid.uuid4().hex, "parts": [], "updated": self._clock(), "seq": 0,
+                "status": "awaiting", "prompt_id": prompt_id, "card_id": int(message_id or 0)})
 
     def _profile_menu(self, vacancy: CoverLetterVacancy, chat_id: str, message_id: int, page: int, text: str) -> None:
         profiles = load_resume_profiles(self._profiles_path)

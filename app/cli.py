@@ -7518,7 +7518,9 @@ def _process_text_reply(message: dict, *, client, storage, allowed_chat_ids: fro
             chat_id=chat_id, reply_to_message_id=int(replied.get("message_id", 0)), message_id=message_id, text=text,
             user_id=user_id):
         return
-    # Continuation of a split paste; ignored unless this user's description input is open.
+    if replied is not None:
+        return  # a reply to another message (e.g. a card) is never description input
+    # Plain text: accepted while this user's description input is open (first part or continuation).
     handler.handle_text(chat_id=chat_id, message_id=message_id, text=text, user_id=user_id)
 
 

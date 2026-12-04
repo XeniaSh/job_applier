@@ -189,9 +189,14 @@ the original prompt and rules.
 
 ## Automatic generation after a pasted description (2026-12-04)
 
-Flow: **Cover letter** → (incomplete vacancy) **📝 Вставить описание** →
-reply to the prompt with the description (one or several messages) → the
-letter arrives automatically. There is no Generate confirmation.
+Flow: **Cover letter** → (no description available) a short prompt opens the
+input at once → paste the description as one or several messages (a reply to
+the prompt is not required) → the letter arrives automatically. The prompt
+offers only **✉️ Сгенерировать без описания** and **✖️ Отмена**; it then
+serves as the single status message. **📝 Заменить описание** under a letter
+opens the same input (Cancel only). Older "Вставить описание" buttons still
+work. A reply to another message (for example a card) is never taken as
+description input. There is no Generate confirmation.
 
 - Collection: the reply opens an input session bound to the chat, sender and
   vacancy; follow-up messages from the same sender are appended in order,

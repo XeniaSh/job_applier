@@ -139,8 +139,8 @@ def test_incomplete_english_vacancy_offers_paste_or_generate_without_description
     env.click("linkedin-email", "l1")
     assert env.calls == []  # no LLM before an explicit choice
     text, kw = env.last()
-    assert "нет полного описания" in text
-    assert [parse_callback_data(b.callback_data)[3] for row in kw["buttons"] for b in row] == ["ask", "go"]
+    assert "Вставьте описание вакансии" in text  # the input session is open immediately
+    assert [parse_callback_data(b.callback_data)[3] for row in kw["buttons"] for b in row] == ["go", "x"]
     env.click("linkedin-email", "l1", "go")
     (call,) = env.calls
     assert call["language"] == "en"
@@ -166,14 +166,13 @@ def test_pasted_description_is_associated_with_the_right_vacancy(tmp_path, monke
                     analysis_text=f"Title: {title}\nDescription:\n<not available in LinkedIn email>\n")
     env.click("hh-email", "ru-1", "ask")
     prompt_1 = env.client._next
-    assert env.last()[1]["force_reply"] is True
+    assert "force_reply" not in env.last()[1]  # no forced reply: plain pasted text is accepted too
     env.click("hh-email", "ru-2", "ask")
     prompt_2 = env.client._next
     english = "We are hiring a Kotlin developer to build payment services with Kotlin, Spring Boot and PostgreSQL."
     env.reply(prompt_2, english)
     assert env.calls == []  # nothing is generated per fragment
-    assert [parse_callback_data(b.callback_data)[2:] for row in env.last()[1]["buttons"] for b in row] == [
-        ("ru-2", "x")]  # only Cancel: no Generate confirmation
+    assert env.client.edits[-1][0] == prompt_2 and "Получено частей: 1" in env.client.edits[-1][1]  # prompt -> status
     env.fire()  # debounce elapsed: generation starts automatically
     (call,) = env.calls
     assert english in call["vacancy_text"] and "Title: Kotlin Developer" in call["vacancy_text"]
@@ -190,11 +189,11 @@ def test_unrelated_text_unauthorized_sender_and_short_paste_are_ignored(tmp_path
                 analysis_text="Title: Senior Java Developer\n")
     env.click("hh-email", "ru-1", "ask")
     prompt = env.client._next
-    env.reply(777, RU_DESCRIPTION)  # reply to some other message, no open input
+    env.reply(777, RU_DESCRIPTION)  # a reply to some other message is never description input
     env.reply(prompt, RU_DESCRIPTION, sender="999")  # another sender
-    env.reply(None, "hello")  # plain text with no open input
     sent_before = len(env.client.messages)
-    assert sent_before == 1  # the description prompt only: nothing above produced a message
+    assert sent_before == 1 and env.timers == []  # the prompt only: nothing above was accepted
+    env.reply(None, "hello")  # plain text while the input is open: accepted as the first part
     env.reply(prompt, "too short")
     env.click("hh-email", "ru-1", "go")
     assert env.calls == [] and "слишком короткое" in env.client.answers[-1]
