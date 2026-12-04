@@ -42,6 +42,9 @@ class _Docs:
 
 
 def _env(tmp_path, monkeypatch, *, name="Test Candidate"):
+    import app.telegram.cover_letter_actions as actions
+
+    monkeypatch.setattr(actions, "_IN_FLIGHT", set())  # isolate from generations left queued by other tests
     env = Env(tmp_path, monkeypatch)
     monkeypatch.setattr(cli, "_cover_letter_candidate_name", lambda: name)
     env.docs = _Docs(env.client)
