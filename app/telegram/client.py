@@ -412,7 +412,7 @@ def build_action_buttons(source: str, external_id: str, url: str, *, allow_prepa
         rows.append([TelegramInlineButton(text="🛠 Prepare", callback_data=prepare_data)])
     rows.append([TelegramInlineButton(text="✅ Applied", callback_data=applied_data)])
     rows.append([TelegramInlineButton(text="⏭ Skip", callback_data=skip_data)])
-    rows.append(resume_action_row(source, external_id))
+    rows.extend(standalone_action_rows(source, external_id))
     rows.append([TelegramInlineButton(text="🔗 Open vacancy", url=validated_url)])
     return rows
 
@@ -425,13 +425,19 @@ COVER_LETTER_BUTTON_TEXT = "✉️ Cover letter"
 _COVER_LETTER_OP = re.compile(r"(?:go|ru|en|ask|x|m[0-9]{1,4}|p[a-f0-9]{8}|[fd][0-9]{1,9})")
 
 
-def resume_action_row(source: str, external_id: str) -> list[TelegramInlineButton]:
-    """Standalone actions independent of ATS Prepare: resume retrieval and cover letter."""
+SALARY_ACTION = "sal"
+SALARY_BUTTON_TEXT = "💰 Salary"
+
+
+def standalone_action_rows(source: str, external_id: str) -> list[list[TelegramInlineButton]]:
+    """Standalone actions independent of ATS Prepare: resume retrieval, cover letter and salary estimate."""
     code = map_source_to_code(source)
-    return [TelegramInlineButton(text="📎 Get resume", callback_data=_callback_data("getcv", code, external_id)),
-            TelegramInlineButton(text="Other profile", callback_data=_callback_data("cvmenu", code, external_id)),
-            TelegramInlineButton(text=COVER_LETTER_BUTTON_TEXT,
-                                 callback_data=_callback_data(COVER_LETTER_ACTION, code, external_id))]
+    return [[TelegramInlineButton(text="📎 Get resume", callback_data=_callback_data("getcv", code, external_id)),
+             TelegramInlineButton(text="Other profile", callback_data=_callback_data("cvmenu", code, external_id))],
+            [TelegramInlineButton(text=COVER_LETTER_BUTTON_TEXT,
+                                  callback_data=_callback_data(COVER_LETTER_ACTION, code, external_id)),
+             TelegramInlineButton(text=SALARY_BUTTON_TEXT, callback_data=_callback_data(SALARY_ACTION, code,
+                                                                                         external_id))]]
 
 
 def build_prepared_application_buttons(source: str, external_id: str, url: str) -> list[list[TelegramInlineButton]]:
@@ -447,7 +453,7 @@ def build_prepared_application_buttons(source: str, external_id: str, url: str) 
         [TelegramInlineButton(text="🔗 Open vacancy", url=validated_url)],
         [TelegramInlineButton(text="✅ Applied", callback_data=applied_data)],
         [TelegramInlineButton(text="⏭ Skip", callback_data=skip_data)],
-        resume_action_row(source, external_id),
+        *standalone_action_rows(source, external_id),
     ]
 
 
@@ -658,7 +664,7 @@ def parse_callback_data(value: str) -> tuple[str, str, str, str | None]:
     else:
         raise ValueError("Malformed callback data.")
     if action not in {"skip", "prepare", "applied", "copy", "resume", "undo", "getcv", "cvmenu", "outcome",
-                      COVER_LETTER_ACTION, APPLICATION_PREPARE_ACTION}:
+                      COVER_LETTER_ACTION, APPLICATION_PREPARE_ACTION, SALARY_ACTION}:
         raise ValueError("Unsupported callback action.")
     if not external_id.strip():
         raise ValueError("Invalid external id in callback data.")

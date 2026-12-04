@@ -232,8 +232,8 @@ def test_disabled_prepare_hides_button_for_every_ats_including_smartrecruiters(m
         external_id = ID if source == SOURCE else "1"
         assert not source_supports_application_prepare(source)
         assert APPLICATION_PREPARE_BUTTON_TEXT not in labels(source, url, external_id)
-        assert labels(source, url, external_id)[-6:] == ["✅ Applied", "⏭ Skip", "📎 Get resume", "Other profile",
-                                                         "✉️ Cover letter", "🔗 Open vacancy"]
+        assert labels(source, url, external_id)[-7:] == ["✅ Applied", "⏭ Skip", "📎 Get resume", "Other profile",
+                                                         "✉️ Cover letter", "💰 Salary", "🔗 Open vacancy"]
 
 
 def test_enabled_prepare_still_respects_smartrecruiters_switch(monkeypatch):

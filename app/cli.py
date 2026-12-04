@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from dataclasses import dataclass, field
 from dataclasses import replace as dataclass_replace
 from urllib.parse import urlsplit
@@ -170,6 +170,7 @@ from app.storage.telegram_delivery import (
 from app.telegram.client import (
     APPLICATION_PREPARE_ACTION,
     REVIEW_DONE_CALLBACK_PREFIX,
+    SALARY_ACTION,
     TelegramClient,
     TelegramMessageNotModifiedError,
     TelegramRequestError,
@@ -6496,6 +6497,17 @@ def _process_callback_update(
             client=client, storage=storage, profiles_path=Settings().resume_profiles_path, analysis_cache=cache)
         return
 
+    if action == SALARY_ACTION:
+        sender = callback.get("from", {})
+        if not isinstance(sender, dict) or str(sender.get("id", "")) not in allowed:
+            if callback_id:
+                client.answer_callback_query(callback_id, text="Оценка зарплаты недоступна для этого пользователя")
+            return
+        _send_salary_estimate(client=client, storage=storage, source=source, external_id=external_id,
+                              chat_id=callback_chat_id, message_id=int(message.get("message_id", 0)),
+                              callback_id=callback_id, analysis_cache=application_prepare_cache)
+        return
+
     if (source in {"habr", "uzum", HH_SOURCE} or source.startswith("target_company:workable:")) and action not in {"applied", "skip", "undo"}:
         if callback_id:
             label = ("Habr" if source == "habr" else "Uzum" if source == "uzum" else "HH" if source == HH_SOURCE
@@ -7547,6 +7559,43 @@ def _load_cover_letter_vacancy(storage, source: str, external_id: str, *, analys
         source=source, external_id=external_id, title=str(title), company=company, location=location,
         description=description, complete=completeness == "FULL" and bool(description), evaluation=evaluation,
         recommended_profile=recommended, profile_warning=warning)
+
+
+def _send_salary_estimate(*, client, storage, source: str, external_id: str, chat_id: str, message_id: int,
+                          callback_id: str, analysis_cache=None, today: date | None = None) -> None:
+    """Advisory salary estimate for one delivered card: stored data and the versioned registry only."""
+    from app.salary_estimates import (
+        BenchmarkRegistryError,
+        estimate_salary,
+        format_salary_estimate,
+        hh_salary_text,
+        load_benchmarks,
+    )
+
+    def answer(text: str) -> None:
+        if callback_id:
+            client.answer_callback_query(callback_id, text=text)
+
+    try:
+        if storage.get_message_ref(source=source, external_id=external_id, chat_id=chat_id) is None:
+            answer("Вакансия не найдена среди доставленных в этот чат.")
+            return
+        vacancy = _load_cover_letter_vacancy(storage, source, external_id, analysis_cache=analysis_cache)
+        if vacancy is None:
+            answer("Данные вакансии недоступны.")
+            return
+        record = storage.get_prepare_cache(source, external_id) or {}
+        registry = load_benchmarks()
+        estimate = estimate_salary(
+            title=vacancy.title, company=vacancy.company, location=vacancy.location, description=vacancy.description,
+            source=source, stated_texts=(hh_salary_text(record.get("visible_text")), record.get("snippet")),
+            registry=registry, today=today or datetime.now(timezone.utc).date())
+        client.send_text_message(format_salary_estimate(estimate), chat_id=chat_id,
+                                 reply_to_message_id=message_id or None, parse_mode="HTML")
+        answer("Оценка зарплаты отправлена")
+    except (OSError, BenchmarkRegistryError, ValueError, TypeError, KeyError, TelegramRequestError):
+        logger.warning("Salary estimate failed for %s:%s", source, external_id, exc_info=True)
+        answer("Не удалось подготовить оценку зарплаты.")
 
 
 def _generate_standalone_cover_letter(*, vacancy_text: str, analysis: VacancyEvaluation, profile_id: str,

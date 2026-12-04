@@ -88,7 +88,8 @@ def test_send_message_payload(monkeypatch) -> None:
     assert keyboard[1][0]["callback_data"] == "applied:li:4439013108"
     assert keyboard[2][0]["callback_data"] == "skip:li:4439013108"
     assert keyboard[3][0]["callback_data"] == "getcv:li:4439013108"
-    assert keyboard[4][0]["url"] == "https://www.linkedin.com/jobs/view/4439013108/"
+    assert [b["callback_data"] for b in keyboard[4]] == ["cl:li:4439013108", "sal:li:4439013108"]
+    assert keyboard[5][0]["url"] == "https://www.linkedin.com/jobs/view/4439013108/"
 
 
 def test_url_validation_and_callback_limit() -> None:
@@ -97,15 +98,17 @@ def test_url_validation_and_callback_limit() -> None:
     assert validate_linkedin_job_url("https://example.com/jobs/view/1/").endswith("/1/")
 
     buttons = build_action_buttons("linkedin-email", "4439013108", "https://www.linkedin.com/jobs/view/4439013108/")
-    assert len(buttons) == 5
+    assert len(buttons) == 6
     assert [button.text for button in buttons[0]] == ["🛠 Prepare"]
     assert [button.text for button in buttons[1]] == ["✅ Applied"]
     assert [button.text for button in buttons[2]] == ["⏭ Skip"]
     assert buttons[0][0].callback_data == "prepare:li:4439013108"
     assert buttons[1][0].callback_data == "applied:li:4439013108"
     assert buttons[2][0].callback_data == "skip:li:4439013108"
-    assert buttons[3][0].text == "📎 Get resume"
-    assert buttons[4][0].text == "🔗 Open vacancy"
+    assert [button.text for button in buttons[3]] == ["📎 Get resume", "Other profile"]
+    assert [button.text for button in buttons[4]] == ["✉️ Cover letter", "💰 Salary"]
+    assert buttons[5][0].text == "🔗 Open vacancy"
+    assert parse_callback_data("sal:li:4439013108") == ("sal", "linkedin-email", "4439013108", None)
     assert map_source_to_code("linkedin-email") == "li"
     assert map_source_to_code("greenhouse") == "gh"
     assert map_code_to_source("li") == "linkedin-email"
@@ -232,6 +235,7 @@ def test_prepare_is_hidden_for_target_companies_and_generic_greenhouse() -> None
         "📎 Get resume",
         "Other profile",
         "✉️ Cover letter",
+        "💰 Salary",
         "🔗 Open vacancy",
     ]
     assert linkedin[0][0].callback_data == "prepare:li:4439013108"
@@ -245,6 +249,7 @@ def test_prepare_is_hidden_for_target_companies_and_generic_greenhouse() -> None
             "📎 Get resume",
             "Other profile",
             "✉️ Cover letter",
+            "💰 Salary",
             "🔗 Open vacancy",
         ]
         assert buttons[0][0].callback_data == "prepapp:tcg.agoda:739281"
@@ -253,7 +258,7 @@ def test_prepare_is_hidden_for_target_companies_and_generic_greenhouse() -> None
     generic_labels = [button.text for row in generic for button in row]
     assert "🛠 Prepare" not in generic_labels
     assert APPLICATION_PREPARE_BUTTON_TEXT not in generic_labels
-    assert generic_labels == ["✅ Applied", "⏭ Skip", "📎 Get resume", "Other profile", "✉️ Cover letter", "🔗 Open vacancy"]
+    assert generic_labels == ["✅ Applied", "⏭ Skip", "📎 Get resume", "Other profile", "✉️ Cover letter", "💰 Salary", "🔗 Open vacancy"]
     assert generic[0][0].callback_data == "applied:gh:12"
     assert target_full[-1][0].url == url
     assert generic[-1][0].text == "🔗 Open vacancy"
@@ -279,6 +284,7 @@ def test_application_prepare_is_supported_for_target_company_lever() -> None:
             "📎 Get resume",
             "Other profile",
             "✉️ Cover letter",
+            "💰 Salary",
             "🔗 Open vacancy",
         ]
         assert buttons[0][0].callback_data == "prepapp:tcl.loom:739281"
@@ -336,6 +342,7 @@ def test_application_prepare_is_supported_for_target_company_ashby() -> None:
             "📎 Get resume",
             "Other profile",
             "✉️ Cover letter",
+            "💰 Salary",
             "🔗 Open vacancy",
         ]
         assert buttons[0][0].callback_data == "prepapp:tca.perk:739281"
@@ -393,7 +400,7 @@ def test_prepare_is_not_offered_for_unconfirmed_smartrecruiters_posting_identity
         labels = [button.text for row in buttons for button in row]
         assert "🛠 Prepare" not in labels
         assert APPLICATION_PREPARE_BUTTON_TEXT not in labels
-        assert labels == ["✅ Applied", "⏭ Skip", "📎 Get resume", "Other profile", "✉️ Cover letter", "🔗 Open vacancy"]
+        assert labels == ["✅ Applied", "⏭ Skip", "📎 Get resume", "Other profile", "✉️ Cover letter", "💰 Salary", "🔗 Open vacancy"]
         assert buttons[0][0].callback_data == "applied:tcs.wise:901"
         assert buttons[1][0].callback_data == "skip:tcs.wise:901"
     assert target_full[-1][0].url == url

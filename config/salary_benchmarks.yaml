@@ -1,0 +1,219 @@
+# Versioned salary benchmark registry for the advisory "Salary estimate" action.
+#
+# Advisory only: never used for filtering, routing, quotas or discovery.
+# Every entry must come from a published report or representative job-ad
+# statistics that were read and verified on `verified_at`. Do not add figures
+# without a source; markets without verified data are simply absent and the
+# estimate says so. Entries older than `stale_after_days` are shown with a
+# staleness warning; older than `expire_after_days` they are not used.
+#
+# Fields:
+#   country: ISO 3166-1 alpha-2       market: human label
+#   role_family: java_backend | backend | fintech_backend | ai_engineering
+#   seniority: middle | senior | all
+#   contract: employment | b2b | unspecified
+#   period: month | year | hour
+#   tax_basis: gross | net_invoice_excl_vat | unspecified
+#   low/high: market range in `currency` per `period`; median optional
+#   statistic: what low/high/median mean in the source
+schema_version: 1
+stale_after_days: 180
+expire_after_days: 365
+
+benchmarks:
+  # --- Poland: Bulldogjob, medians of the lower/upper salary bounds in Polish IT job ads (last 30 days)
+  - id: pl-java-senior-employment
+    country: PL
+    market: Poland
+    currency: PLN
+    role_family: java_backend
+    seniority: senior
+    contract: employment
+    period: month
+    tax_basis: gross
+    low: 25000
+    high: 28000
+    statistic: medians of the advertised lower and upper salary bounds, job ads of the last 30 days
+    source_title: Bulldogjob IT salary report — Java Developer
+    source_url: https://bulldogjob.com/it-report/salaries/java
+    source_date: 2026-12-02
+    verified_at: 2026-12-04
+  - id: pl-java-senior-b2b
+    country: PL
+    market: Poland
+    currency: PLN
+    role_family: java_backend
+    seniority: senior
+    contract: b2b
+    period: month
+    tax_basis: net_invoice_excl_vat
+    low: 23500
+    high: 29400
+    statistic: medians of the advertised lower and upper salary bounds, job ads of the last 30 days
+    source_title: Bulldogjob IT salary report — Java Developer
+    source_url: https://bulldogjob.com/it-report/salaries/java
+    source_date: 2026-12-02
+    verified_at: 2026-12-04
+  - id: pl-java-middle-employment
+    country: PL
+    market: Poland
+    currency: PLN
+    role_family: java_backend
+    seniority: middle
+    contract: employment
+    period: month
+    tax_basis: gross
+    low: 15000
+    high: 19000
+    statistic: medians of the advertised lower and upper salary bounds, job ads of the last 30 days
+    source_title: Bulldogjob IT salary report — Java Developer
+    source_url: https://bulldogjob.com/it-report/salaries/java
+    source_date: 2026-12-02
+    verified_at: 2026-12-04
+  - id: pl-java-middle-b2b
+    country: PL
+    market: Poland
+    currency: PLN
+    role_family: java_backend
+    seniority: middle
+    contract: b2b
+    period: month
+    tax_basis: net_invoice_excl_vat
+    low: 20200
+    high: 25200
+    statistic: medians of the advertised lower and upper salary bounds, job ads of the last 30 days
+    source_title: Bulldogjob IT salary report — Java Developer
+    source_url: https://bulldogjob.com/it-report/salaries/java
+    source_date: 2026-12-02
+    verified_at: 2026-12-04
+
+  # --- United Kingdom: ITJobsWatch, salaries quoted in permanent UK job ads, 6 months to 3 Dec 2026
+  - id: gb-java-senior-employment
+    country: GB
+    market: United Kingdom
+    currency: GBP
+    role_family: java_backend
+    seniority: senior
+    contract: employment
+    period: year
+    tax_basis: gross
+    low: 65000
+    high: 85000
+    median: 70000
+    sample_size: 177
+    statistic: 25th-75th percentile of salaries quoted in permanent "Senior Java Developer" job ads, 6 months to 3 Dec 2026
+    source_title: ITJobsWatch — Senior Java Developer (UK)
+    source_url: https://www.itjobswatch.co.uk/jobs/uk/senior%20java%20developer.do
+    source_date: 2026-12-03
+    verified_at: 2026-12-04
+  - id: gb-java-all-employment
+    country: GB
+    market: United Kingdom
+    currency: GBP
+    role_family: java_backend
+    seniority: all
+    contract: employment
+    period: year
+    tax_basis: gross
+    low: 60000
+    high: 85000
+    median: 70000
+    sample_size: 410
+    statistic: 25th-75th percentile of salaries quoted in permanent "Java Developer" job ads, 6 months to 3 Dec 2026
+    source_title: ITJobsWatch — Java Developer (UK)
+    source_url: https://www.itjobswatch.co.uk/jobs/uk/java%20developer.do
+    source_date: 2026-12-03
+    verified_at: 2026-12-04
+
+  # --- Russia: Habr Career salary calculator, user-reported total income (salary + bonus), rolling 6 months
+  - id: ru-java-backend-senior
+    country: RU
+    market: Russia
+    currency: RUB
+    role_family: java_backend
+    seniority: senior
+    contract: unspecified
+    period: month
+    tax_basis: unspecified
+    low: 310000
+    high: 444166
+    median: 380000
+    sample_size: 355
+    statistic: 25th-75th percentile of user-reported total monthly income (salary + bonus), Senior backend Java, rolling 6 months; gross/net not stated by the source
+    source_title: Habr Career salary calculator — Бэкенд разработчик, Java
+    source_url: https://career.habr.com/salaries?skills%5B%5D=1012&spec_aliases%5B%5D=backend
+    source_date: 2026-12-04
+    verified_at: 2026-12-04
+  - id: ru-java-backend-middle
+    country: RU
+    market: Russia
+    currency: RUB
+    role_family: java_backend
+    seniority: middle
+    contract: unspecified
+    period: month
+    tax_basis: unspecified
+    low: 190379
+    high: 303416
+    median: 248749
+    sample_size: 452
+    statistic: 25th-75th percentile of user-reported total monthly income (salary + bonus), Middle backend Java, rolling 6 months; gross/net not stated by the source
+    source_title: Habr Career salary calculator — Бэкенд разработчик, Java
+    source_url: https://career.habr.com/salaries?skills%5B%5D=1012&spec_aliases%5B%5D=backend
+    source_date: 2026-12-04
+    verified_at: 2026-12-04
+  - id: ru-backend-senior
+    country: RU
+    market: Russia
+    currency: RUB
+    role_family: backend
+    seniority: senior
+    contract: unspecified
+    period: month
+    tax_basis: unspecified
+    low: 273416
+    high: 426666
+    median: 346666
+    sample_size: 2129
+    statistic: 25th-75th percentile of user-reported total monthly income (salary + bonus), Senior backend (all stacks), rolling 6 months; gross/net not stated by the source
+    source_title: Habr Career salary calculator — Бэкенд разработчик
+    source_url: https://career.habr.com/salaries?spec_aliases%5B%5D=backend
+    source_date: 2026-12-04
+    verified_at: 2026-12-04
+  - id: ru-backend-middle
+    country: RU
+    market: Russia
+    currency: RUB
+    role_family: backend
+    seniority: middle
+    contract: unspecified
+    period: month
+    tax_basis: unspecified
+    low: 150478
+    high: 291666
+    median: 216750
+    sample_size: 3201
+    statistic: 25th-75th percentile of user-reported total monthly income (salary + bonus), Middle backend (all stacks), rolling 6 months; gross/net not stated by the source
+    source_title: Habr Career salary calculator — Бэкенд разработчик
+    source_url: https://career.habr.com/salaries?spec_aliases%5B%5D=backend
+    source_date: 2026-12-04
+    verified_at: 2026-12-04
+
+  # --- New Zealand: SEEK salary insights, averages of full-time ranges disclosed in SEEK ads (all levels)
+  - id: nz-java-all-employment
+    country: NZ
+    market: New Zealand
+    currency: NZD
+    role_family: java_backend
+    seniority: all
+    contract: employment
+    period: year
+    tax_basis: gross
+    low: 125440
+    high: 133660
+    statistic: range of average advertised salaries for Java Developer ads across Wellington Central, Auckland Central and Christchurch (all seniority levels; some include superannuation); not a percentile range
+    source_title: SEEK NZ — Java Developer salary insights
+    source_url: https://www.seek.co.nz/career-advice/role/java-developer/salary
+    source_date: null
+    verified_at: 2026-12-04
+    notes: The page states no publication date; values reflect current SEEK ads at verification time.
