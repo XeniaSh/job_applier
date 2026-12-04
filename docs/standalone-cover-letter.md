@@ -194,7 +194,10 @@ reply to the prompt with the description (one or several messages) → the
 letter arrives automatically. There is no Generate confirmation.
 
 - Collection: the reply opens an input session bound to the chat, sender and
-  vacancy; follow-up messages from the same sender are appended in order.
+  vacancy; follow-up messages from the same sender are appended in order,
+  including further replies to the same prompt (some Telegram clients send
+  every part of a split paste as a reply). Each session has a unique token, so
+  a debounce timer from an earlier session never finalizes a newer one.
   One compact status message shows progress and a Cancel button.
 - Debounce: generation starts `DEBOUNCE_SECONDS` (4 s) after the last
   accepted fragment; each fragment restarts the timer, only the latest timer

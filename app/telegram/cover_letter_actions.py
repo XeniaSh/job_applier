@@ -20,6 +20,7 @@ import logging
 import re
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -270,13 +271,21 @@ class CoverLetterHandler:
                                            reply_to_message_id=message_id)
             return True
         current = self._collect(chat_id)
+        if current and current.get("status", "collecting") == "collecting" and (
+                current.get("source"), current.get("external_id")) == (source, external_id) and (
+                not user_id or not current.get("user_id") or str(current["user_id"]) == str(user_id)):
+            # Telegram clients may send every part of a split paste as a reply to the
+            # prompt: a further reply for the open collection is a continuation, never
+            # a new session (which would drop the earlier parts and status message).
+            return self.handle_text(chat_id=chat_id, message_id=message_id, text=text, user_id=user_id)
         if current and current.get("status") == "generating" and \
                 self._clock() - float(current.get("started") or 0) <= LATE_FRAGMENT_SECONDS:
             self._client.send_text_message("Предыдущее описание уже обрабатывается. Дождитесь письма.",
                                            chat_id=chat_id, reply_to_message_id=message_id)
             return True
         part = (text or "").strip()
-        session = {"source": source, "external_id": external_id, "user_id": user_id,
+        token = uuid.uuid4().hex  # timers of an earlier session can never finalize this one
+        session = {"source": source, "external_id": external_id, "user_id": user_id, "session": token,
                    "parts": [{"id": message_id, "text": part}], "updated": self._clock(), "seq": 1,
                    "status": "collecting", "prompt_id": reply_to_message_id, "card_id": card_message_id}
         self._save_collect(chat_id, session)
@@ -290,7 +299,7 @@ class CoverLetterHandler:
             if latest and latest.get("seq") is not None and latest.get("status") == "collecting":
                 latest["status_id"] = status_id
                 self._save_collect(chat_id, latest)
-        self._schedule(DEBOUNCE_SECONDS, lambda: self._finish_collection(chat_id, 1))
+        self._schedule(DEBOUNCE_SECONDS, lambda: self._finish_collection(chat_id, 1, session=token))
         return True
 
     def handle_text(self, *, chat_id: str, message_id: int, text: str, user_id: str | None = None) -> bool:
@@ -317,7 +326,7 @@ class CoverLetterHandler:
                 collect["updated"] = self._clock()
                 collect["seq"] = int(collect.get("seq") or 0) + 1
                 self._save_collect(chat_id, collect)
-                seq = collect["seq"]
+                seq, token = collect["seq"], collect.get("session")
         if notice:
             # Never appended to a request that already started and never re-generated automatically.
             self._client.send_text_message(
@@ -332,10 +341,11 @@ class CoverLetterHandler:
                               f"Получено частей: {len(collect['parts'])} ({total} символов). Генерация начнётся через "
                               f"несколько секунд после последней части.{note}",
                               buttons=[[self._cancel_button_for(collect)]])
-        self._schedule(DEBOUNCE_SECONDS, lambda: self._finish_collection(chat_id, seq))
+        self._schedule(DEBOUNCE_SECONDS, lambda: self._finish_collection(chat_id, seq, session=token))
         return True
 
-    def _finish_collection(self, chat_id: str, seq: int, *, force: bool = False) -> str | None:
+    def _finish_collection(self, chat_id: str, seq: int, *, force: bool = False,
+                           session: str | None = None) -> str | None:
         """Debounce target: persist the description, delete the accepted fragments, start one generation.
 
         Only the latest timer (matching seq) or an explicit Generate press acts; the
@@ -346,8 +356,8 @@ class CoverLetterHandler:
             collect = self._collect(chat_id)
             if collect is None or collect.get("status", "collecting") != "collecting":
                 return None
-            if not force and int(collect.get("seq") or 0) != seq:
-                return None  # superseded by a later fragment
+            if not force and (int(collect.get("seq") or 0) != seq or collect.get("session") != session):
+                return None  # superseded by a later fragment or belongs to an earlier session
             source, external_id = collect["source"], collect["external_id"]
             text = "\n".join(_part_text(p) for p in collect["parts"]).strip()
             if len(text) < MIN_DESCRIPTION_CHARS:
@@ -405,7 +415,7 @@ class CoverLetterHandler:
         try:
             self._client.delete_message(chat_id=chat_id, message_id=message_id)
         except Exception as exc:  # noqa: BLE001
-            logger.info("Cover letter %s %s not deleted: %s", kind, message_id, type(exc).__name__)
+            logger.warning("Cover letter %s %s not deleted: %s", kind, message_id, type(exc).__name__)
 
     # ------------------------------------------------------------- views
 

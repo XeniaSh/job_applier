@@ -179,3 +179,39 @@ def test_interruption_after_deletion_keeps_the_saved_description(tmp_path, monke
     env.now[0] += LATE_FRAGMENT_SECONDS + 1
     env.click("hh-email", "ru-1")  # Cover letter after restart: uses the stored description
     assert len(env.calls) == 1 and RU_DESCRIPTION in env.calls[0]["vacancy_text"]
+
+
+def test_split_paste_sent_entirely_as_replies_is_one_collection(tmp_path, monkeypatch):
+    """Production 2026-12-04: Telegram sent both parts of a long paste as replies to the prompt."""
+    env = _env(tmp_path, monkeypatch)
+    first = "Часть 1: " + RU_DESCRIPTION + " " + "А" * 3000
+    second = "Часть 2: требования к опыту с LLM и интеграциями."
+    env.reply(env.prompt, first, message_id=1240)
+    status_id = env.client._next
+    env.reply(env.prompt, second, message_id=1241)  # also a reply: a continuation, not a new session
+    assert env.client._next == status_id  # one status message only (the second part edits it)
+    assert env.calls == [] and env.client.deleted == []
+    env.fire()  # both timers; only the latest acts
+    (call,) = env.calls
+    text = call["vacancy_text"]
+    assert "Часть 1" in text and "Часть 2" in text and text.index("Часть 1") < text.index("Часть 2")
+    state = _state(env)
+    assert "Часть 1" in state and "Часть 2" in state  # nothing dropped from the saved description
+    assert env.client.deleted == [1240, 1241, env.prompt, status_id] and CARD not in env.client.deleted
+
+
+def test_timer_of_an_earlier_session_cannot_finalize_a_newer_one(tmp_path, monkeypatch):
+    env = _env(tmp_path, monkeypatch)
+    env.vacancy("hh-email", "ru-2", title="Kotlin Developer", company="X", completeness="MINIMAL",
+                analysis_text="Title: Kotlin Developer\nDescription:\n<not available in LinkedIn email>\n")
+    env.reply(env.prompt, RU_DESCRIPTION, message_id=901)  # session for ru-1
+    stale_timer = env.timers.pop()
+    env.click("hh-email", "ru-2", "ask")
+    prompt_2 = env.client._next
+    env.reply(prompt_2, "Описание второй вакансии: Kotlin, Spring Boot, PostgreSQL, Kafka и микросервисы.",
+              message_id=905)  # replaces the ru-1 collection with a new session for ru-2
+    stale_timer()  # same sequence number 1, but a different session
+    assert env.calls == [] and 905 not in env.client.deleted
+    env.fire()
+    (call,) = env.calls
+    assert "Kotlin Developer" in call["vacancy_text"] and 905 in env.client.deleted
