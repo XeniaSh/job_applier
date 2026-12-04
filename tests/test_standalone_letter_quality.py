@@ -38,7 +38,6 @@ BANK_VACANCY = (
     "Kubernetes, Kafka, RabbitMQ, Apache Wicket. Код-ревью, проектирование, менторинг.\nContent completeness: FULL")
 
 BANK_LETTER_RU = (
-    "Здравствуйте!\n\n"
     "Я Java Backend Engineer, у меня более восьми лет коммерческой разработки, из них около пяти лет в страховой "
     "сфере. Работала над проектами урегулирования убытков и участвовала в миграции страхового сервиса с JBoss и "
     "DB2 на Spring Boot, PostgreSQL и Kubernetes — это близко к вашему переходу от монолита к микросервисам.\n\n"
@@ -76,7 +75,7 @@ def _request(call) -> dict:
 def test_tailored_banking_letter_uses_verified_facts_and_keeps_paragraphs():
     result, route, exc = _generate([_letter(BANK_LETTER_RU)])
     assert exc is None and route.call_count == 1
-    assert result.cover_letter.count("\n\n") == 3 and "JBoss" in result.cover_letter
+    assert result.cover_letter.count("\n\n") == 2 and "JBoss" in result.cover_letter
     body = _request(route.calls[0])
     assert body["messages"][0]["content"] == PROMPT and body["max_tokens"] == 1100
     payload = json.loads(body["messages"][1]["content"].removeprefix("Vacancy text:\n"))
@@ -115,7 +114,7 @@ def test_female_gender_is_enforced():
 
 EN_VACANCY = BANK_VACANCY.replace("Content completeness: FULL", "Content completeness: FULL")
 EN_LETTER = (
-    "Hello,\n\nI am a Java Backend Engineer with over eight years of commercial experience, around five of them in "
+    "I am a Java Backend Engineer with over eight years of commercial experience, around five of them in "
     "insurance. I worked on claims-processing projects and took part in migrating an insurance service from JBoss "
     "and DB2 to Spring Boot, PostgreSQL and Kubernetes, which is close to your move from a monolith to "
     "microservices.\n\nI build integrations with internal and external systems and support production services. "
@@ -341,3 +340,63 @@ def test_payload_separates_restricted_levels_from_professional_technologies():
     assert payload["links"] == ["https://github.com/example/synthetic-project"] and payload["english_level"] == "B2"
     assert payload["do_not_claim"] == ["Automated code review is planned, not implemented."]
     assert {"academic", "personal_project"} <= {f["kind"] for f in payload["facts"]}
+
+
+# --- Style: no greetings, no Russian adverbial participles, plain wording ---------
+
+@respx.mock
+@pytest.mark.parametrize("greeting,language", [
+    ("Здравствуйте!\n\n", "ru"), ("Добрый день!\n\n", "ru"), ("Уважаемая команда, ", "ru"),
+    ("Hello,\n\n", "en"), ("Dear Hiring Team,\n\n", "en"), ("Hi! ", "en"),
+])
+def test_greetings_are_rejected_and_the_rewrite_starts_with_experience(greeting, language):
+    clean, resume = (BANK_LETTER_RU, "java_backend_ru") if language == "ru" else (EN_LETTER, "java_backend")
+    result, route, exc = _generate([_letter(greeting + clean, language, resume), _letter(clean, language, resume)],
+                                   language=language, resume=resume)
+    assert exc is None and route.call_count == 2 and result.cover_letter == clean
+    assert "Remove the greeting" in _request(route.calls[1])["messages"][1]["content"]
+
+
+@respx.mock
+@pytest.mark.parametrize("opening", [
+    "Имея более восьми лет опыта, я разрабатываю backend-сервисы.",
+    "Обладая опытом интеграций, я быстро включаюсь в работу.",
+    "Работая над проектами урегулирования убытков, я занималась интеграциями.",
+    "Поработав над миграцией, я хорошо понимаю такие задачи.",
+    "Набравшись опыта в страховании, я перешла в e-commerce.",
+])
+def test_russian_adverbial_participles_are_rejected(opening):
+    bad = opening + " " + BANK_LETTER_RU
+    result, route, exc = _generate([_letter(bad), _letter(BANK_LETTER_RU)])
+    assert exc is None and route.call_count == 2
+    assert "деепричаст" in _request(route.calls[1])["messages"][1]["content"]
+
+
+def test_participle_check_does_not_flag_ordinary_russian_words():
+    from app.llm_client import _RU_GERUND
+
+    ordinary = ("Для новая задача опыта разрабатываю работала участвовала исполняла поддерживаю создаю "
+                "интеграция миграция Kafka PostgreSQL")
+    assert _RU_GERUND.search(ordinary) is None and _RU_GERUND.search(BANK_LETTER_RU) is None
+
+
+@respx.mock
+@pytest.mark.parametrize("phrase,language", [
+    ("Ваша компания является лидером рынка.", "ru"),
+    ("Хотя у меня нет опыта с Go, я быстро учусь.", "ru"),
+    ("I am thrilled to apply to your esteemed company.", "en"),
+    ("Although I have no experience with Go, I learn quickly.", "en"),
+])
+def test_bureaucratic_enthusiastic_and_missing_skill_phrases_are_rejected(phrase, language):
+    clean, resume = (BANK_LETTER_RU, "java_backend_ru") if language == "ru" else (EN_LETTER, "java_backend")
+    marker = "Мне близки" if language == "ru" else "I would welcome"
+    bad = clean.replace(marker, f"{phrase} {marker}")
+    _, _, exc = _generate([_letter(bad, language, resume)] * 2, language=language, resume=resume)
+    assert isinstance(exc, CoverLetterValidationError)
+
+
+def test_prompt_states_the_style_rules_for_generation_and_regeneration():
+    # Initial generation and Regenerate both call the same standalone prompt and validator.
+    assert "No greetings or salutations" in PROMPT and "деепричастия" in PROMPT
+    assert "Start directly with relevant professional experience" in PROMPT
+    assert "Start with a natural greeting" not in PROMPT

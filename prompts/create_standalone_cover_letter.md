@@ -42,8 +42,10 @@ Content when only the title, company or location is known (Content completeness:
 - Do not invent responsibilities or stack requirements. Introduce the candidate, mention one or two verified, broadly relevant facts and refer to the vacancy title. Target 60–110 words.
 
 Style:
-- Start with a natural greeting: Russian «Здравствуйте!» or «Добрый день!»; English "Hello," or "Dear Hiring Team,".
+- No greetings or salutations in either language (no «Здравствуйте», «Добрый день», «Уважаемые…», "Hello", "Hi", "Dear Hiring Team"). Start directly with relevant professional experience or a concrete fact.
 - End with a short natural closing sentence (for example interest in discussing the role). Do not add a signature, name or contact details.
+- Prefer natural, straightforward sentences. In Russian, never use adverbial participles (деепричастия and деепричастные обороты such as «Имея более семи лет опыта», «Обладая опытом», «Работая над проектами»); use a finite verb instead («У меня более семи лет опыта…», «Я работала над проектами…»).
+- No bureaucratic language, generic compliments to the company, exaggerated enthusiasm or unnecessary statements about missing skills.
 - Candidate self-title: "Java Backend Engineer".
 - Direct, calm and professional; no exaggerated enthusiasm, clichés or filler such as "this experience is relevant to the role, where Java is important".
 - Separate paragraphs with a blank line. Plain text only: no markdown, no bullet lists.

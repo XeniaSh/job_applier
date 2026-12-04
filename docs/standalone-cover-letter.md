@@ -165,8 +165,16 @@ the original prompt and rules.
   and stay general.
 - **Content**: with a full description the model picks two to four key
   requirements and matching verified facts, 120–200 words in short paragraphs
-  with a greeting and closing; title-only vacancies get a conservative 60–110
+  with a short closing sentence; title-only vacancies get a conservative 60–110
   word letter without invented duties. Paragraphs are preserved.
+- **Style (2026-12-04)**: no greetings or salutations in either language; the
+  letter starts with relevant experience or a concrete fact; plain,
+  straightforward sentences; in Russian no adverbial participles
+  (деепричастия/деепричастные обороты such as «Имея…», «Обладая…»,
+  «Работая…»); no bureaucratic phrases, compliments, enthusiasm or remarks
+  about missing skills. The validator rejects greetings, common Russian
+  participles (and generic "-вшись/-вши" forms) and such phrases, with a
+  targeted rewrite hint; this applies to generation and Regenerate alike.
 - **Validation**: technologies must be verified for the candidate (a vacancy
   mention is not enough); experience wording ("over seven years", «более 7
   лет», «около семи лет», domain years) must agree with the career start date

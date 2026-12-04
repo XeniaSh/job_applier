@@ -856,6 +856,23 @@ _ACTING_LEAD = re.compile(
     re.IGNORECASE)
 
 
+_GREETING = re.compile(
+    r"^\s*(?:hello|hi|hey|dear\b|greetings|good (?:morning|afternoon|evening)|to whom it may concern|"
+    r"здравствуйте|добрый (?:день|вечер)|доброе утро|приветствую|привет\b|уважаем)", re.IGNORECASE)
+# Common Russian adverbial participles (деепричастия); "-вшись"/"-вши" forms are caught generically.
+_RU_GERUND = re.compile(
+    r"\b(?:имея|обладая|работая|являясь|будучи|используя|применяя|участвуя|разрабатывая|создавая|поддерживая|"
+    r"обеспечивая|развивая|занимаясь|учитывая|опираясь|руководствуясь|выполняя|отвечая|внедряя|проектируя|"
+    r"сопровождая|решая|анализируя|интегрируя|мигрируя|координируя|управляя|исполняя|получив|освоив|завершив|"
+    r"приняв|поработав|реализовав|разработав|создав|пройдя|набравшись|\w+вшись|\w{3,}вши)\b", re.IGNORECASE)
+_BUREAUCRATIC = (
+    "в рамках данной", "в целях обеспечения", "осуществлять деятельность", "осуществляла деятельность",
+    "является приоритетным", "данная вакансия", "ваша компания является", "ведущей компанией", "лидер рынка",
+    "your esteemed company", "i am thrilled", "i am very excited", "dream job", "industry-leading company",
+    "although i have no experience", "i have no experience with", "у меня нет опыта", "хотя у меня нет опыта",
+)
+
+
 def _normalize_paragraphs(text: str) -> str:
     """Keep paragraph breaks (blank lines), collapse other whitespace."""
     paragraphs = [" ".join(p.split()) for p in re.split(r"\n\s*\n", (text or "").strip())]
@@ -1015,6 +1032,15 @@ def _validate_standalone_cover_letter(*, result: CoverLetterResult, vacancy_text
     for phrase in (*_FORBIDDEN_PROMPT_LEAKS, *_FORBIDDEN_OVERSTATEMENT, *_FILLER):
         if phrase in lower:
             raise CoverLetterValidationError(f"Generic or prompt phrase detected: {phrase}")
+    if _GREETING.search(letter):
+        raise CoverLetterValidationError("Letter must not start with a greeting or salutation.")
+    if language == "ru":
+        gerund = _RU_GERUND.search(letter)
+        if gerund:
+            raise CoverLetterValidationError(f"Russian adverbial participle detected: {gerund.group(0)}")
+    for phrase in _BUREAUCRATIC:
+        if phrase in lower:
+            raise CoverLetterValidationError(f"Bureaucratic, enthusiastic or missing-skill phrase detected: {phrase}")
     if _HIGH_LOAD.search(letter):
         raise CoverLetterValidationError("High-load claims are not allowed.")
     _validate_education(letter, context.education_keywords)
@@ -1065,6 +1091,13 @@ def _standalone_retry_hint(error: str, grammatical_gender: str) -> str:
         return "Translate the vacancy title and every Russian word into natural English. "
     if "exceeds" in lower:
         return "Shorten the letter: keep two or three concrete, relevant facts. "
+    if "greeting" in lower:
+        return "Remove the greeting or salutation; start directly with relevant experience or a concrete fact. "
+    if "adverbial participle" in lower:
+        return ("Rewrite without any деепричастия or деепричастные обороты: use finite verbs, for example "
+                "«У меня более семи лет опыта…» instead of «Имея более семи лет опыта…». ")
+    if "bureaucratic" in lower:
+        return "Use plain, direct wording: no bureaucratic phrases, compliments, enthusiasm or missing-skill remarks. "
     if "copies text" in lower:
         return "Describe the candidate's own work in your own words; do not reuse vacancy sentences. "
     if "masculine" in lower or "feminine" in lower or "gendered" in lower:
