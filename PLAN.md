@@ -109,6 +109,73 @@ rule was deployed the checkout was clean with the file in place. Investigate
 and document the procedure for introducing new private files (ignore rule
 deployed first, or an explicit allowlist) without weakening the safety check.
 
+## P1 — Simplified Salary reply and immediate description input (2026-12-04)
+
+Installed: 💰 Salary answers with one copyable expectation (amount, currency,
+period, compensation type only when known): employer's stated salary first,
+then the verified benchmark, then at most one approximate LLM estimate (only
+on the button press, currency fixed by the country, cached 30 days per
+vacancy). Unknown market or hourly/part-time terms get a brief reply with no
+invented currency. Cover letter without a description opens the description
+input immediately (only "Generate without description" and "Cancel"; the
+redundant Paste button is gone, older callbacks still work). Live acceptance
+is user-run.
+
+## P1 — Target Companies reactivation and efficiency (2026-12-05)
+
+Installed: `TARGET_COMPANIES_ENABLED=true` on the VPS (configuration only;
+ATS Prepare and SmartRecruiters Prepare stay disabled, no browser processes).
+67 employers via Greenhouse/Ashby/Lever/Datacom/Wise; the first runs analysed
+60 new vacancies and delivered none (all rejected or held back by existing
+rules). Efficiency changes:
+- Independent cadence: `TARGET_COMPANIES_INTERVAL_SECONDS` (default 3600),
+  persisted attempt time, non-overlapping; email polling stays at 5 minutes
+  (one email cycle per hour still waits for the Target Companies run, which
+  shares the pipeline thread).
+- Memory: no leak; glibc retained ~50-90 MiB after the Greenhouse JSON peak.
+  `malloc_trim(0)` after each run returns it; the hourly peak itself remains.
+- Greenhouse checks the title before converting HTML (CPU 21 s -> 5 s per run,
+  identical results).
+
+## P1 backlog — Target Companies false negatives (recorded 2026-12-05)
+
+Not implemented; audit by vacancy identity in the 2026-12-05 report. Keep
+separate from eligibility/geography policy changes.
+1. `language_clauses` parser defects (deterministic):
+   - "- (Bonus) Experience with Rust" read as required (Partly Senior
+     Software Engineer NZ ×2 replayed to SKIP);
+   - "technologies like Python, Kotlin, AWS…" not read as alternatives
+     (Affirm Card Integrations, International Accelerator);
+   - "ideally with exposure to C#" read as required (Xero AI Harness);
+   - "Python, TypeScript or similar languages" read as two required
+     languages (Xero Operations).
+2. REST alias gap: "REST APIs", "RESTful APIs", "REST", "apis" are not mapped
+   to the profile's `rest api` (Roblox IAM, Partly). Also review generic
+   extracted gaps (distributed systems, API design, relational databases)
+   against verified facts without inventing experience.
+3. Misleading rejection message: "Primary stack points to «senior software
+   engineer»" uses `role_type` (often the job title) as the stack name
+   (Instacart, Wolt Go roles, Okta). Decisions there are mostly genuine.
+4. LLM extraction treats illustrative lists ("technologies like AWS, MySQL")
+   as mandatory gaps (lowers scores; Affirm).
+5. Targeted cache reconsideration: parser fixes reach only cached entries
+   with requirement logic < 2 (blockers replayed from the description);
+   logic-v2 blockers and stored IGNORE decisions are never recomputed, and
+   re-analysis happens only on a description change. Proposal: a dry-run-first
+   command selecting entries by an exact rule (blocker no longer reproduced,
+   gap now aliased), restricted to still-listed, never delivered and never
+   applied/skipped identities; apply marks them stale with an audit note under
+   an explicit `--max`, and normal runs re-analyse them within the 30/10
+   limits. No bulk reconsideration.
+6. Possible later work: Greenhouse peak memory (full HTML for title-passing
+   jobs only), cached policy replay CPU (39-47 s per run), a separate
+   Target Companies thread so email cycles are never delayed.
+Policy questions for the user (not defects): lead-title exclusion of
+Datacom "Technical Lead – Java / Spring Boot"; "Must be based in Auckland"
+treated as a local-rights restriction above the NZ priority rule; strong
+Java matches in non-priority locations (Wise London/Tallinn, Wolt Helsinki)
+held back without explicit sponsorship or relocation evidence.
+
 ## P1 backlog — Salary benchmark expansion (recorded 2026-12-04)
 
 Not implemented. Initial coverage (Poland, United Kingdom, Russia, New
