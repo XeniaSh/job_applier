@@ -497,3 +497,30 @@ def test_wolt_title_prefilter_from_real_config_accepts_backend_kotlin_rejects_un
     # expected to be rejected downstream by the generic backend-stack mismatch filter,
     # not by this prefilter.
     assert passes_role_prefilter(_vacancy_with_title("Senior Golang Engineer"), wolt) is False
+
+
+@respx.mock
+def test_html_is_converted_only_for_jobs_passing_the_title_prefilter(monkeypatch) -> None:
+    import app.collectors.greenhouse_collector as collector
+
+    converted: list[str] = []
+    real_clean = collector.clean_html_to_text
+
+    def counting_clean(value):
+        if value:
+            converted.append(value)
+        return real_clean(value)
+
+    monkeypatch.setattr(collector, "clean_html_to_text", counting_clean)
+    jobs = [_job(job_id=101, title="Java Backend Engineer", content="<p>Kafka &amp; Spring</p>")]
+    jobs += [_job(job_id=200 + i, title=f"Product Designer {i}", url=f"https://job-boards.greenhouse.io/agoda/jobs/{200 + i}",
+                  content=f"<p>Figma {i}</p>") for i in range(20)]
+    jobs.append({"title": "Java Developer", "content": "<p>no id or url</p>"})  # invalid: not counted
+    respx.get(greenhouse_jobs_endpoint("agoda")).mock(return_value=httpx.Response(200, json={"jobs": jobs}))
+
+    result = _watcher().watch(_company(role_keywords=["java", "backend"]))
+
+    assert [v.external_id for v in result.vacancies] == ["101"]
+    assert result.vacancies[0].description == "Kafka & Spring"  # full description for the kept job
+    assert result.raw_fetched == 21  # same validity count as before: 1 kept + 20 filtered, invalid excluded
+    assert converted == ["<p>Kafka &amp; Spring</p>"]  # filtered jobs never reach the HTML conversion

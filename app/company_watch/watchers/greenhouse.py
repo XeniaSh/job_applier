@@ -115,17 +115,22 @@ class GreenhouseTargetWatcher:
         collected: list[NormalizedVacancy] = []
         raw_fetched = 0
         for item in jobs:
-            vacancy = greenhouse_job_to_normalized(
-                item,
+            # The role prefilter reads only the title, so check it on a description-less
+            # probe first: the HTML-to-text conversion then runs only for the ~10% of
+            # jobs that pass (same validity rules, same raw_fetched count).
+            probe = greenhouse_job_to_normalized(
+                {**item, "content": ""} if isinstance(item, dict) else item,
                 source=source,
                 company=company.name,
             )
-            if vacancy is None:
+            if probe is None:
                 continue
             raw_fetched += 1
-            if not passes_role_prefilter(vacancy, company):
+            if not passes_role_prefilter(probe, company):
                 continue
-            collected.append(vacancy)
+            vacancy = greenhouse_job_to_normalized(item, source=source, company=company.name)
+            if vacancy is not None:
+                collected.append(vacancy)
         return collected, raw_fetched
 
     def _fetch_board_jobs(self, board: str, *, client: httpx.Client) -> list[object]:
