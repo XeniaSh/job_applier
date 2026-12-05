@@ -461,7 +461,7 @@ def _build_decision_reason(
     if any(token in all_constraints for token in ("incompatible", "must reside in philippines", "country restriction")):
         return "Location restriction is incompatible with the candidate profile."
     if has_conflicting_stack and not has_jvm_evidence:
-        return f'Primary stack in the vacancy points to "{role}", not the target Java backend stack.'
+        return _conflicting_stack_reason(extraction, evidence_text)
     if _contains_any(role_text, ("frontend", "react", "angular", "qa", "tester", "devops", "python")):
         return f'Role focus is "{role}", which is outside the target Java backend scope.'
     if not any(token in (set(extraction.mandatory_skills) | set(extraction.optional_skills)) for token in ("java", "kotlin", "jvm", "spring boot")):
@@ -470,6 +470,30 @@ def _build_decision_reason(
         missing = ", ".join(sorted(mandatory)[:3])
         return f"Required skills are missing for this profile ({missing})."
     return "Vacancy requirements do not align with the target Java backend profile."
+
+
+_STACK_LABELS = {"golang": "Go", "go": "Go", "node": "Node.js", "nodejs": "Node.js", "node.js": "Node.js",
+                 "dotnet": ".NET", ".net": ".NET", "c#": "C#", "typescript": "TypeScript", "javascript": "JavaScript",
+                 "php": "PHP", "ios": "iOS", "qa": "QA", "sre": "SRE", "ml": "ML"}
+
+
+def _conflicting_stack_reason(extraction: VacancyExtraction, evidence_text: str) -> str:
+    """Name the conflicting technologies actually found; never present the role title as a stack."""
+    def found(text: str) -> list[str]:
+        labels = []
+        for term in CONFLICTING_STACK_TERMS:
+            if _contains_any(text, (term,)):
+                label = _STACK_LABELS.get(term, term if " " in term else term.capitalize())
+                if label not in labels:
+                    labels.append(label)
+        return labels
+
+    required = found(" ".join(extraction.mandatory_skills).lower())
+    terms = required or found(evidence_text)
+    if not terms:
+        return "Primary stack is unknown; no Java/JVM requirement was identified."
+    source = "Required stack" if required else "Vacancy stack signals"
+    return f"{source}: {', '.join(terms[:3])}; no Java/JVM requirement was identified."
 
 
 def _clean_and_limit(values: list[str], limit: int) -> list[str]:

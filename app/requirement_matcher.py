@@ -153,9 +153,52 @@ def _build_alias_lookup(profile: CandidateSkillsProfile) -> dict[str, str]:
     return lookup
 
 
+# Spelling variants of the same technology (generic, not candidate facts). Bare generic
+# words ("apis", "api", "database") are deliberately absent: they are not REST/SQL evidence.
+TECHNOLOGY_SYNONYMS = {
+    **dict.fromkeys(("rest", "rest api", "rest apis", "restful", "restful api", "restful apis", "rest services",
+                     "restful services", "rest web services", "restful web services", "restful web service",
+                     "rest-based apis", "rest based apis", "rest interfaces", "restful interfaces"), "rest api"),
+    **dict.fromkeys(("postgres", "postgresql", "postgre sql", "postgres sql"), "postgresql"),
+    **dict.fromkeys(("k8s", "kubernetes"), "kubernetes"),
+    **dict.fromkeys(("apache kafka", "kafka"), "kafka"),
+    **dict.fromkeys(("spring framework", "spring core", "spring"), "spring"),
+    **dict.fromkeys(("hibernate", "hibernate orm"), "hibernate"),
+    **dict.fromkeys(("jpa", "java persistence api"), "jpa"),
+    **dict.fromkeys(("relational databases", "relational database", "rdbms", "relational db", "sql databases"),
+                    "relational databases"),
+}
+# Bare words that are matched only as a whole skill item, never inside a longer phrase.
+_EXACT_ONLY_SYNONYMS = {"rest", "spring", "restful"}
+# One-way implications: specific experience covers the general skill, never the reverse
+# (relational database experience is not MySQL expertise; Spring is not Spring Boot).
+SKILL_IMPLICATIONS = {
+    "spring boot": ("spring",),
+    "hibernate": ("jpa",),
+    "postgresql": ("sql", "relational databases"),
+    "oracle": ("sql", "relational databases"),
+    "mysql": ("sql", "relational databases"),
+}
+
+
 def _canonicalize(raw_skill: str, aliases: dict[str, str]) -> str:
     normalized = _normalize_skill_name(raw_skill)
+    normalized = aliases.get(normalized, normalized)
+    normalized = TECHNOLOGY_SYNONYMS.get(normalized, normalized)
     return aliases.get(normalized, normalized)
+
+
+def candidate_present_skills(candidate_skills: CandidateSkillsProfile) -> set[str]:
+    """Canonical skills the candidate has (strong + practical), with one-way implications.
+
+    Explicitly absent skills are never implied.
+    """
+    aliases = _build_alias_lookup(candidate_skills)
+    present = {_canonicalize(skill, aliases) for skill in [*candidate_skills.strong_skills, *candidate_skills.practical_skills]}
+    absent = {_canonicalize(skill, aliases) for skill in candidate_skills.absent_skills}
+    for skill in list(present):
+        present.update(implied for implied in SKILL_IMPLICATIONS.get(skill, ()) if implied not in absent)
+    return present
 
 
 def _build_skill_vocabulary(
@@ -178,6 +221,11 @@ def _build_skill_vocabulary(
         if not normalized_term:
             continue
         vocabulary[normalized_term] = _canonicalize(term, aliases)
+    # Spelling variants are recognised inside extracted items ("REST APIs", "K8s"), except bare
+    # words that would match unrelated phrases ("rest of the system").
+    for variant in TECHNOLOGY_SYNONYMS:
+        if variant not in _EXACT_ONLY_SYNONYMS:
+            vocabulary.setdefault(variant, _canonicalize(variant, aliases))
     return vocabulary
 
 
@@ -499,16 +547,9 @@ def compare_requirements(
     }
     core_skills = [_canonicalize(skill, aliases) for skill in candidate_skills.core_skills]
 
-    present_skills = {
-        _canonicalize(skill, aliases)
-        for skill in [*candidate_skills.strong_skills, *candidate_skills.practical_skills]
-    }
-    # One-way foundation only: known relational DB experience covers basic SQL,
-    # not every dialect/optimization skill or unrelated build tools. Explicit
-    # candidate absence wins; the factual profile itself is never rewritten.
-    absent = {_canonicalize(skill, aliases) for skill in candidate_skills.absent_skills}
-    if present_skills & {"postgresql", "postgres", "oracle"} and "sql" not in absent:
-        present_skills.add("sql")
+    # One-way foundation only (see SKILL_IMPLICATIONS): known relational DB experience covers
+    # basic SQL, not every dialect. Explicit candidate absence wins; the profile is never rewritten.
+    present_skills = candidate_present_skills(candidate_skills)
     extraction = resolve_requirement_logic(extraction, present_skills, requirement_text)
     technical_blockers, technical_review_points = technical_scope(
         title=vacancy_title or "", role_type=extraction.role_type, text=vacancy_text or " ".join(extraction.responsibilities),

@@ -8,6 +8,7 @@ import re
 from app.company_watch.language_requirements import mandatory_language_requirement
 from app.models import Decision
 from app.requirement_evidence import cached_scope, language_clauses, ordinary_benefit
+from app.requirement_matcher import _build_alias_lookup, _canonicalize, candidate_present_skills
 from app.resume_policy import ResumePolicyInput, decide_resume_variant
 from app.skills_profile_loader import SkillsProfileLoadError, load_candidate_skills
 
@@ -39,13 +40,18 @@ def apply_cached_technical_evidence(vacancy, evaluation, *, profile=None):
                     or any(required and not preferred for _, _, preferred, _, required in language_clauses(vacancy.description))):
                 review.append("Technical profile unavailable for core-requirement verification")
         if profile is not None:
-            present = {s.strip().lower() for s in [*profile.strong_skills, *profile.practical_skills]}
+            # Same canonical skills and one-way implications as fresh analysis (REST variants etc.).
+            present = candidate_present_skills(profile)
+            present.update(s.strip().lower() for s in [*profile.strong_skills, *profile.practical_skills])
             for key, aliases in profile.aliases.items():
                 if key in present:
                     present.update(a.lower() for a in aliases)
             found, uncertain, remove = cached_scope(title=vacancy.title, text=vacancy.description, present=present)
             blockers.extend(found)
             review.extend(uncertain)
+            # Legacy gaps that are only spelling variants of a present skill ("rest apis").
+            aliases = _build_alias_lookup(profile)
+            remove = set(remove) | {g.strip().lower() for g in evaluation.gaps if _canonicalize(g, aliases) in present}
     gaps = [g for g in evaluation.gaps if g.strip().lower() not in remove]
     info = list(evaluation.info_items)
     percentage = evaluation.match_percentage
