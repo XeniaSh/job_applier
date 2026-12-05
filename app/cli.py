@@ -1776,6 +1776,53 @@ def _run_watch_stage(provider: str, companies: list[Any], watch: Callable[[list[
     return result
 
 
+TARGET_COMPANIES_LAST_ATTEMPT_KEY = "target_companies_last_attempt"
+_TARGET_COMPANIES_RUN_LOCK = threading.Lock()
+
+
+def _target_companies_due(deliveries: TelegramDeliveryStorage, *, interval: int, now: float) -> bool:
+    """Due when never attempted, the interval has elapsed, or the stored time is unusable/in the future."""
+    raw = deliveries.get_state(TARGET_COMPANIES_LAST_ATTEMPT_KEY)
+    try:
+        last = float(raw) if raw is not None else None
+    except ValueError:
+        last = None
+    return last is None or not 0 <= now - last < interval
+
+
+def _maybe_run_target_companies_cycle(
+    *,
+    settings: Settings,
+    analyzer: VacancyAnalyzer,
+    deliveries: TelegramDeliveryStorage,
+    verbose: bool = False,
+    clock: Callable[[], float] = time.time,
+) -> _TargetCompaniesCycleResult | None:
+    """Run Target Companies on its own interval (default 60 min) from the pipeline thread.
+
+    Same pattern as Habr/Uzum: the attempt time is persisted before the run (also
+    across restarts), so a failing run is not retried on every 5-minute email cycle.
+    A non-blocking lock prevents overlapping runs. Analysis limits, caches and
+    pending candidates are unchanged: whatever exceeds the per-run limits is
+    picked up by the next run.
+    """
+    if not getattr(settings, "target_companies_enabled", True):
+        return None
+    interval = int(getattr(settings, "target_companies_interval_seconds", 3600))
+    now = clock()
+    if not _target_companies_due(deliveries, interval=interval, now=now):
+        return None
+    if not _TARGET_COMPANIES_RUN_LOCK.acquire(blocking=False):
+        _run_log("Target companies: skipped (previous run still in progress)", component="main")
+        return None
+    try:
+        deliveries.set_state(TARGET_COMPANIES_LAST_ATTEMPT_KEY, f"{now:.3f}")
+        return _run_target_companies_cycle(settings=settings, analyzer=analyzer, deliveries=deliveries,
+                                           verbose=verbose)
+    finally:
+        _TARGET_COMPANIES_RUN_LOCK.release()
+
+
 def _run_target_companies_cycle(
     *,
     settings: Settings,
@@ -3641,7 +3688,7 @@ def run_pipeline(
                         for outcome in _pipeline_verbose_outcomes(pipeline_result):
                             _run_log(outcome, component="main")
                     try:
-                        _run_target_companies_cycle(
+                        _maybe_run_target_companies_cycle(
                             settings=settings,
                             analyzer=analyzer,
                             deliveries=deliveries,

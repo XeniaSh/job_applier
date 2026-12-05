@@ -135,6 +135,9 @@ class Settings(PrepareFeatureSettings):
     # Target Companies discovery cycles only. Delivered Target Companies cards,
     # their chat authorization and caches are unaffected when false.
     target_companies_enabled: bool = True
+    # Independent Target Companies cadence: the job boards are fetched at most
+    # once per interval (persisted across restarts), not on every email cycle.
+    target_companies_interval_seconds: int = Field(default=3600, ge=300, le=86400)
     uzum_discovery_config_path: Path = Path("config/uzum_discovery.yaml")
 
     @field_validator(
