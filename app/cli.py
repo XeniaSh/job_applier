@@ -146,6 +146,7 @@ from app.application.preparation_service import (
 )
 from app.application.resume_cache_service import KNOWN_RESUME_NAMES, ResumeCacheService
 from app.cover_letter_documents import resolve_cover_letter_artifact_paths
+from app.memory_release import current_rss_mib, release_freed_heap
 from app.config import Settings, application_prepare_enabled
 from app.formatter import format_evaluation_ru
 from app.llm_client import CoverLetterValidationError, LLMClient, LLMRequestError, LLMResponseError
@@ -1821,6 +1822,11 @@ def _maybe_run_target_companies_cycle(
                                            verbose=verbose)
     finally:
         _TARGET_COMPANIES_RUN_LOCK.release()
+        # The run's job-board payloads are already freed; return the pages to the OS.
+        before = current_rss_mib()
+        if release_freed_heap():
+            _run_log(f"Target companies memory: rss_before_release={before}MiB "
+                     f"rss_after_release={current_rss_mib()}MiB", component="main")
 
 
 def _run_target_companies_cycle(

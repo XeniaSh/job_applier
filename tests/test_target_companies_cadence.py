@@ -137,3 +137,52 @@ def test_pipeline_loop_uses_the_cadence_gate():
     loop = loop[:loop.index("pipeline_stop_event = threading.Event()")]
     assert "_maybe_run_target_companies_cycle(" in loop and "_run_target_companies_cycle(" not in loop.replace(
         "_maybe_run_target_companies_cycle(", "")
+
+
+# --- Freed heap is returned to the OS after a run (glibc malloc_trim), never when skipped ---
+
+from app import memory_release  # noqa: E402
+
+
+def test_heap_release_runs_after_each_run_only(world, monkeypatch):
+    released: list[int] = []
+    monkeypatch.setattr(cli, "release_freed_heap", lambda: released.append(1) or True)
+    world.run()
+    world.clock.now += 300
+    world.run()  # not due: no release
+    assert len(world.calls) == 1 and released == [1]
+
+
+def test_heap_release_also_runs_when_the_cycle_fails(world, monkeypatch):
+    released: list[int] = []
+    monkeypatch.setattr(cli, "release_freed_heap", lambda: released.append(1) or True)
+    monkeypatch.setattr(cli, "_run_target_companies_cycle", lambda **kwargs: (_ for _ in ()).throw(RuntimeError()))
+    with pytest.raises(RuntimeError):
+        world.run()
+    assert released == [1]
+
+
+def test_release_freed_heap_calls_malloc_trim_zero_on_linux():
+    calls: list[tuple[str, int]] = []
+
+    class _Libc:
+        def __init__(self, name):
+            self.name = name
+
+        @property
+        def malloc_trim(self):
+            def trim(pad):
+                calls.append((self.name, pad))
+                return 1
+            return trim
+
+    assert memory_release.release_freed_heap(loader=_Libc, platform="linux") is True
+    assert calls == [("libc.so.6", 0)]
+
+
+def test_release_freed_heap_is_a_safe_noop_elsewhere_or_on_failure():
+    def missing(name):
+        raise OSError("no glibc")
+
+    assert memory_release.release_freed_heap(loader=missing, platform="linux") is False
+    assert memory_release.release_freed_heap(loader=lambda n: pytest.fail("not loaded"), platform="darwin") is False
