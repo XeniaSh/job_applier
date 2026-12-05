@@ -137,6 +137,66 @@ rules). Efficiency changes:
 - Greenhouse checks the title before converting HTML (CPU 21 s -> 5 s per run,
   identical results).
 
+## P1 — Requirement parsing and skill matching fixes (2026-12-06)
+
+Installed for all sources (see [requirement parsing](docs/requirement-parsing.md)):
+optional markers ("(Bonus)", "ideally", "is a plus", "advantageous",
+"preferred", "optional", Russian equivalents) cover only the segment they
+mark; "technologies like", "e.g.", "at least one" are alternatives; open
+lists ("or similar languages") and single example languages are not
+must-haves; extracted skills mentioned only inside example lists become
+optional; genuine required languages still block. REST/RESTful API(s),
+Postgres, K8s, Apache Kafka, Spring Framework, JPA and RDBMS variants map to
+one skill with one-way implications (Spring Boot => Spring, PostgreSQL/
+Oracle/MySQL => SQL and relational databases); generic "APIs" is not REST
+evidence. Conflicting-stack rejections name the technologies or say the stack
+is unknown. Thresholds, geography, routing, quotas and delivery unchanged; no
+cache entries were invalidated and nothing is re-sent. Items 1-3 of the
+backlog below are resolved for new analyses and legacy (logic < 2) cache
+replays.
+
+Remaining limitations:
+- logic-v2 cached blockers, stored IGNORE decisions, gaps, scores and reason
+  texts are not recomputed without fresh analysis (targeted reconsideration
+  below; dry-run estimate 2026-12-06: 18 identities with a stale language
+  blocker, 18 LLM calls);
+- a trailing optional marker splits off the required part only when that part
+  has a requirement word (required, must, strong…) followed by a comma;
+- matching uses the public skills profile, not the private verified facts.
+
+## P1 backlog — Candidate experience levels in vacancy matching (recorded 2026-12-06)
+
+Not implemented. The commercial-only matching proposal was not accepted. The
+private verified candidate facts should become one consistent source of
+candidate experience for vacancy analysis, deterministic matching and cover
+letters, without flattening experience levels and without putting private
+details into public code, prompts, fixtures or history. Desired policy:
+- commercial: full practical experience;
+- limited commercial: partial match or review point, never an automatic
+  absence;
+- working personal projects: valid practical experience unless the vacancy
+  explicitly requires commercial experience;
+- academic: valid practical experience within its verified scope;
+- proof of concept: partial practical match;
+- familiarity only: not hands-on experience;
+- no experience: genuine gap.
+Distinguish general practical experience from explicit requirements for
+commercial experience, production ownership, advanced expertise or a minimum
+number of years; this matters most for AI engineering, AI automation and
+Python roles.
+
+## P1 backlog — Other follow-ups (recorded 2026-12-06)
+
+Not implemented:
+- targeted reconsideration of affected cached vacancy decisions (dry run,
+  exact identities, automated rejections only, excludes delivered/applied/
+  manually skipped, explicit maximum, LLM call estimate, existing 30/10
+  limits; see the proposal in docs/requirement-parsing.md);
+- further refinement of optional-requirement scope;
+- Salary market resolution from stored vacancy descriptions and manual user
+  input;
+- geography and sponsorship routing review.
+
 ## P1 backlog — Target Companies false negatives (recorded 2026-12-05)
 
 Not implemented; audit by vacancy identity in the 2026-12-05 report. Keep
