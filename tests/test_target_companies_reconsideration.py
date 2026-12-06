@@ -257,14 +257,45 @@ def test_review_lane_quota_is_shared_and_the_activation_boundary_is_kept(world):
     assert not lane.eligible and "historical" in lane.reason
 
 
-def test_failed_send_releases_the_quota_and_is_retryable(world):
+def test_failed_send_is_never_retried_without_confirmation_and_keeps_its_lane_slot(world):
+    world.cache.add(vacancy(1), evaluation())
+    world.cache.add(vacancy(2, text=OFFICE + " Team 2."), evaluation())
+    world.observe({"1", "2"})
+    world.telegram.fail = True
+    assert world.execute(recon.select(world.assess(), ids={"1"}, rule=None), lane_limit=1)["send_errors"] == 1
+    world.telegram.fail = False
+    again = world.execute(recon.select(world.assess(), ids={"1"}, rule=None), lane_limit=1)
+    assert again["sent"] == 0 and world.telegram.cards == []  # ambiguous: no automatic retry
+    other = world.execute(recon.select(world.assess(), ids={"2"}, rule=None), lane_limit=1)
+    assert other["sent"] == 0 and other["deferred"] == 1  # the ambiguous card still holds the slot
+    confirmed = world.execute(recon.select(world.assess(), ids={"1"}, rule=None), lane_limit=1, retry=True)
+    assert confirmed["sent"] == 1 and len(world.telegram.cards) == 1
+
+
+def test_delivery_check_and_send_are_serialised_across_processes(world, monkeypatch):
+    """The hourly cycle sending the same vacancy first (another process) blocks the reconsideration send."""
+    import fcntl
+    import app.cli as cli
+
     world.cache.add(vacancy(1), evaluation())
     world.observe({"1"})
     selected = recon.select(world.assess(), ids={"1"}, rule=None)
-    world.telegram.fail = True
-    assert world.execute(selected, lane_limit=1)["send_errors"] == 1
-    world.telegram.fail = False
-    assert world.execute(recon.select(world.assess(), ids={"1"}, rule=None), lane_limit=1)["sent"] == 1
+    lock_path = f"{world.storage._db_path}.target-delivery.lock"
+    original = cli._deliver_target_company_item_locked
+
+    def locked_send(*args, **kwargs):
+        with open(lock_path, "a") as probe:  # held by the caller: a second process cannot acquire it
+            try:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                raise AssertionError("delivery lock not held")
+            except BlockingIOError:
+                pass
+        world.storage.save_sent(source=SOURCE, external_id="1", chat_id="222", message_id=7)  # the other process won
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "_deliver_target_company_item_locked", locked_send)
+    counts = world.execute(selected)
+    assert counts["sent"] == 0 and world.telegram.cards == []  # re-checked under the lock
 
 
 def test_repeated_and_interrupted_execution_is_idempotent(world):
@@ -293,7 +324,7 @@ def test_paid_analysis_only_when_allowed_and_never_twice(world):
     assert world.execute([candidate], allow_analysis=True, fresh=fresh)["analyzed"] == 1
     candidate.assessment = rc.Assessment(rc.B, "stale", ["skill-gap"])
     world.telegram.fail = False
-    counts = world.execute([candidate], allow_analysis=True, fresh=fresh)
+    counts = world.execute([candidate], allow_analysis=True, fresh=fresh, retry=True)  # confirmed not delivered
     assert counts["analyzed"] == 0 and counts["sent"] == 1 and len(world.calls) == 1  # stored analysis reused
 
 

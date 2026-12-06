@@ -229,9 +229,11 @@ def execute(selected: list[Candidate], *, limit: int, deliveries, chat_id, teleg
             now: datetime | None = None) -> dict[str, int]:
     """Deliver group A (and, only with ``allow_analysis``, analyse group B) up to ``limit`` actions.
 
-    Idempotent: a vacancy recorded SENT, or already delivered, is never sent again; a CLAIMED
-    record (interrupted between claim and confirmation) is skipped unless ``retry_interrupted``;
-    a stored fresh analysis for the same description is reused (never paid for twice).
+    Idempotent: a vacancy recorded SENT, or already delivered, is never sent again. A CLAIMED
+    (interrupted) or FAILED (the send raised: Telegram may still have delivered it) record is
+    ambiguous and is skipped unless ``retry_interrupted``, which the operator passes only after
+    confirming in Telegram that the original card did not arrive. A stored fresh analysis for the
+    same description is reused (never paid for twice).
     """
     import app.cli as cli
     from app.company_watch.analysis_cache import vacancy_description_hash
@@ -255,8 +257,9 @@ def execute(selected: list[Candidate], *, limit: int, deliveries, chat_id, teleg
             candidate.result = "already sent"
             counts["skipped"] += 1
             continue
-        if record.get("status") == "CLAIMED" and not retry_interrupted:
-            candidate.result = "interrupted earlier: verify in Telegram, then rerun with --retry-interrupted"
+        if record.get("status") in {"CLAIMED", "FAILED"} and not retry_interrupted:
+            candidate.result = (f"{record['status'].lower()} earlier (delivery ambiguous): confirm in Telegram that "
+                                "no card arrived, then rerun with --retry-interrupted")
             counts["skipped"] += 1
             continue
         if candidate.assessment.group == rc.B:
@@ -307,10 +310,9 @@ def execute(selected: list[Candidate], *, limit: int, deliveries, chat_id, teleg
                                                   "outcome": candidate.assessment.outcome,
                                                   "changes": candidate.assessment.changes}, ensure_ascii=False))
         else:
-            if lane:
-                quota.release(candidate.identity)
+            # The lane slot stays reserved (idempotent per vacancy): the card may have arrived.
             counts["send_errors"] += 1
-            candidate.result = "not sent (delivery refused or failed); retryable"
+            candidate.result = "send failed or refused; ambiguous: confirm in Telegram before --retry-interrupted"
             deliveries.set_state(key, json.dumps({**record, "status": "FAILED", "at": stamp(),
                                                   "description_hash": digest}, ensure_ascii=False))
     return counts

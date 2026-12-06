@@ -80,4 +80,8 @@ skipped or a repost. `--execute` needs explicit `--id` values or one `--rule`
 historical vacancies: it uses the ordinary delivery path, the review lane's daily quota (the
 activation boundary is never reset), records `reconsideration:<source>:<id>` audit entries
 (CLAIMED, SENT, FAILED, ANALYZED), never sends twice and never writes the analysis cache.
-Paid analysis needs `--allow-analysis`; a stored fresh analysis is reused.
+Paid analysis needs `--allow-analysis`; a stored fresh analysis is reused. A CLAIMED or FAILED
+record is ambiguous (Telegram may have delivered the card) and keeps its lane slot; it is retried
+only with `--retry-interrupted`, after confirming in Telegram that no card arrived. Every Target
+Companies send (hourly cycle and reconsideration) re-checks the delivery record and sends under
+one inter-process lock (`<db>.target-delivery.lock`), so the two can never deliver a vacancy twice.

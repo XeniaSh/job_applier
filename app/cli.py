@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
 from datetime import date, datetime, timezone
 from dataclasses import dataclass, field
@@ -2349,6 +2350,26 @@ def _target_company_already_delivered(
     return deliveries.get_message_ref(source=source, external_id=external_id, chat_id=chat_id) is not None
 
 
+@contextmanager
+def _target_company_delivery_lock(deliveries):
+    """Serialise check-send-record across processes (hourly service and the operator's reconsideration).
+
+    An advisory lock file next to the delivery database; without a database path (test doubles) a no-op.
+    """
+    db_path = getattr(deliveries, "_db_path", None)
+    if db_path is None:
+        yield
+        return
+    import fcntl
+
+    with open(Path(f"{db_path}.target-delivery.lock"), "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def _deliver_target_company_item(
     item: _TargetCompanyAnalysisItem,
     *,
@@ -2357,7 +2378,24 @@ def _deliver_target_company_item(
     chat_id: str,
     review_lane: bool = False,
 ) -> bool:
-    """``review_lane``: an eligible manual-review card (checked by the caller); never a technical IGNORE."""
+    """``review_lane``: an eligible manual-review card (checked by the caller); never a technical IGNORE.
+
+    The already-delivered check, the send and the delivery record run under one inter-process lock,
+    so the hourly cycle and an operator reconsideration can never send the same vacancy twice.
+    """
+    with _target_company_delivery_lock(deliveries):
+        return _deliver_target_company_item_locked(item, deliveries=deliveries, telegram_client=telegram_client,
+                                                   chat_id=chat_id, review_lane=review_lane)
+
+
+def _deliver_target_company_item_locked(
+    item: _TargetCompanyAnalysisItem,
+    *,
+    deliveries: TelegramDeliveryStorage,
+    telegram_client: TelegramClient,
+    chat_id: str,
+    review_lane: bool = False,
+) -> bool:
     from app.company_watch.review_lane import REVIEW_NOTE, REVIEW_ROUTE
 
     vacancy = item.vacancy
@@ -3044,7 +3082,8 @@ def reconsider_target_companies(
     limit: int = typer.Option(..., "--limit", min=1, max=10, help="Mandatory maximum number of sends/analyses"),
     execute_run: bool = typer.Option(False, "--execute/--dry-run", help="Default: read-only dry run"),
     allow_analysis: bool = typer.Option(False, "--allow-analysis", help="Permit paid analysis for group B"),
-    retry_interrupted: bool = typer.Option(False, "--retry-interrupted", help="Retry CLAIMED (interrupted) vacancies"),
+    retry_interrupted: bool = typer.Option(False, "--retry-interrupted", help="Retry CLAIMED/FAILED (ambiguous) vacancies; only after confirming in Telegram "
+                                           "that the original card did not arrive"),
     show: str = typer.Option("AB", "--show", help="Groups to list in the report (e.g. ABCDE)"),
     db_path: Path = typer.Option(Path("data/jobs.db"), "--db", hidden=True),
 ) -> None:
