@@ -225,6 +225,37 @@ evidence (technical mismatch, explicit refusal, work-rights requirement,
 restricted scope, local presence, sponsorship not stated). Priorities, quotas,
 thresholds and domain exclusions are unchanged; no new delivery lane.
 
+## P1 — Vacancy availability and resume profile fallback (2026-12-06)
+
+Installed. Availability (see [vacancy availability](docs/vacancy-availability.md)):
+OPEN / CLOSED / EXPIRED / UNKNOWN / TEMPORARILY_UNAVAILABLE from complete,
+successful Target Companies board responses already fetched by discovery
+(no extra requests, no LLM, no schema change); two consecutive absences close
+a vacancy, failed/partial/truncated, empty or mass-disappearance responses never
+count; explicit closure wording and passed deadlines keep listings out of
+analysis and delivery; deliver-stored-vacancy refuses CLOSED/EXPIRED; LinkedIn,
+HH, Uzum stay UNKNOWN; Habr keeps its detail state. Resume profiles: only
+registered profiles are recommended; a missing variant (e.g. ai_backend_ru)
+uses the closest registered one (same specialization in the preferred resume
+language first), consistently on cards, Get resume and Cover letter, also for
+cached recommendations; the cover letter language stays independent; unknown
+ids and missing PDFs still require manual choice; Other profile unchanged.
+
+## P1 backlog — Targeted reconsideration candidates (recorded 2026-12-06)
+
+Candidate sets, not approved batches (identities in the read-only audit of
+2026-12-06): 33 open logic-v2 technical candidates needing fresh analysis and
+4 geography-held strong matches (Wise Cash Management and Wise for Banks,
+London; Wise GBP, Tallinn; Robinhood Developer Infrastructure, Menlo Park).
+Before reconsideration: exclude genuine mandatory mismatches and prohibited
+domains, require recent positive availability evidence, exclude delivered,
+applied and manually skipped vacancies, and investigate cross-identity
+reposts. Wise Cash Management and Wise for Banks each have an older,
+already-delivered identity: compare company, normalized title and location as
+indicators only, plus requisition ids, team information and description
+similarity, before treating them as the same vacancy. Repost deduplication is
+not implemented.
+
 ## P1 backlog — Target Companies unknown-sponsorship review lane (approved in principle 2026-12-06)
 
 Not implemented or activated. Separate daily cap of 5, independent of the
