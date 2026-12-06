@@ -63,7 +63,7 @@ def test_reopened_identity_is_open_again(storage):
     store = AvailabilityStore(storage)
     store.observe_board(SRC, frozenset({"1"}), {"1"}, now=T0)
     for hour in (1, 2):
-        store.observe_board(SRC, frozenset(), {"1"}, now=T0 + timedelta(hours=hour))
+        store.observe_board(SRC, frozenset({"other"}), {"1"}, now=T0 + timedelta(hours=hour))
     assert store.get(SRC, "1").state == CLOSED
     counts = store.observe_board(SRC, frozenset({"1"}), {"1"}, now=T0 + timedelta(hours=3))
     assert counts["reopened"] == 1 and store.get(SRC, "1").state == OPEN
@@ -104,7 +104,7 @@ def test_availability_never_touches_history_or_deliveries(storage, tmp_path):
     before = snapshot()
     store = AvailabilityStore(storage)
     for hour in range(3):
-        store.observe_board(SRC, frozenset(), {"1"}, now=T0 + timedelta(hours=hour))
+        store.observe_board(SRC, frozenset({"other"}), {"1"}, now=T0 + timedelta(hours=hour))
     assert store.get(SRC, "1").state == CLOSED and snapshot() == before
 
 
@@ -182,3 +182,73 @@ def test_cycle_without_board_evidence_keeps_discovery_unchanged(monkeypatch, tmp
     result, analyzer, telegram, deliveries = _run_cycle(monkeypatch, tmp_path, vacancies=[_vacancy(external_id="7")],
                                                         analyzer=_CountingAnalyzer())
     assert len(telegram.cards) == 1 and len(analyzer.calls) == 1  # fake watchers report no board ids: nothing closed
+
+
+# --- deployment safety checks ----------------------------------------------------
+
+def test_empty_board_response_never_counts_as_absence(storage):
+    store = AvailabilityStore(storage)
+    store.observe_board(SRC, frozenset({"1", "2"}), {"1", "2"}, now=T0)
+    for hour in (1, 2, 3):
+        counts = store.observe_board(SRC, frozenset(), {"1", "2"}, now=T0 + timedelta(hours=hour))
+        assert counts["suspicious"] == 1
+    assert store.get(SRC, "1").state == OPEN  # an empty/malformed board closes nothing
+
+
+def test_mass_disappearance_is_suspicious_but_ordinary_turnover_counts(storage):
+    store = AvailabilityStore(storage)
+    ids = {str(i) for i in range(10)}
+    store.observe_board(SRC, frozenset(ids), ids, now=T0)
+    store.observe_board(SRC, frozenset({"0", "x"}), ids, now=T0 + timedelta(hours=1))  # 9 of 10 vanished
+    assert store.get(SRC, "5").state == OPEN
+    store.observe_board(SRC, frozenset(ids - {"5"}), ids, now=T0 + timedelta(hours=2))  # one role removed
+    assert store.get(SRC, "5").state == UNKNOWN
+
+
+@respx.mock
+def test_malformed_board_payload_gives_no_absence(storage):
+    respx.get(greenhouse_jobs_endpoint("example")).mock(return_value=httpx.Response(200, json={"jobs": "oops"}))
+    result = cli.GreenhouseTargetWatcher(delay_between_companies_seconds=0, retry_backoff_seconds=0).watch(
+        _greenhouse_company())
+    store = AvailabilityStore(storage)
+    store.observe_board(SRC, frozenset({"1"}), {"1"}, now=T0)
+    for hour in (1, 2):
+        cli._update_target_company_availability(  # noqa: SLF001
+            storage, SimpleNamespace(identities_by_source=lambda: {SRC: {"1"}}), [], (("greenhouse", result),),
+            now=T0 + timedelta(hours=hour))
+    assert store.get(SRC, "1").state != CLOSED
+
+
+def test_changed_board_slug_never_closes_the_old_board(storage):
+    store = AvailabilityStore(storage)
+    store.observe_board(SRC, frozenset({"1"}), {"1"}, now=T0)
+    for hour in (1, 2):  # the company now resolves to another slug: a different source key
+        store.observe_board("target_company:greenhouse:example-new", frozenset({"7"}), {"7"},
+                            now=T0 + timedelta(hours=hour))
+    assert store.get(SRC, "1").state == OPEN
+
+
+@pytest.mark.parametrize("text", [
+    "Founded on 1 March 2010. Our benefits renew on 1 January 2026.",
+    "Our seed round closed in 2021. The team role is to own payments.",
+    "We closed a funding round. Positions in other teams have been filled.",
+])
+def test_unrelated_dates_and_statements_are_not_closure(text):
+    assert explicit_state(text, date(2026, 12, 6))[0] is None
+
+
+def test_reopened_vacancy_is_still_deduplicated_against_delivery(monkeypatch, tmp_path):
+    from tests.test_run_target_companies import _CountingAnalyzer, _run_cycle, _vacancy
+
+    vacancy = _vacancy(external_id="5")
+    deliveries = TelegramDeliveryStorage(tmp_path / "jobs.db")
+    deliveries.save_sent(source=vacancy.source, external_id="5", chat_id="222", message_id=3)
+    store = AvailabilityStore(deliveries)
+    store.observe_board(vacancy.source, frozenset({"5"}), {"5"}, now=T0)
+    for hour in (1, 2):
+        store.observe_board(vacancy.source, frozenset({"z"}), {"5"}, now=T0 + timedelta(hours=hour))
+    assert store.get(vacancy.source, "5").state == CLOSED
+    store.observe_board(vacancy.source, frozenset({"5"}), {"5"}, now=T0 + timedelta(hours=3))  # reopened
+    result, analyzer, telegram, _ = _run_cycle(monkeypatch, tmp_path, vacancies=[vacancy], deliveries=deliveries,
+                                               analyzer=_CountingAnalyzer())
+    assert result.dropped_delivered == 1 and telegram.cards == [] and analyzer.calls == []

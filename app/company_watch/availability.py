@@ -23,6 +23,10 @@ OPEN, CLOSED, EXPIRED, UNKNOWN, TEMPORARILY_UNAVAILABLE = (
     "OPEN", "CLOSED", "EXPIRED", "UNKNOWN", "TEMPORARILY_UNAVAILABLE")
 STATE_PREFIX = "availability:"
 ABSENCES_TO_CLOSE = 2  # consecutive complete responses without the vacancy
+# A response that drops (almost) every previously open vacancy at once is more likely an empty,
+# malformed or redirected board than mass closure: it is not counted as an absence observation.
+SUSPICIOUS_DROP_SHARE = 0.8
+SUSPICIOUS_MIN_OPEN = 5
 
 _CLOSED_TEXT = re.compile(
     r"\b(?:no longer accepting applications|(?:this |the )?(?:position|role|job|vacancy) (?:has been|is) "
@@ -104,7 +108,15 @@ class AvailabilityStore:
         data = self._load(source)
         stamp = _now_iso(now)
         ids: dict = data["ids"]
-        counts = {"open": 0, "absent_once": 0, "closed": 0, "reopened": 0}
+        counts = {"open": 0, "absent_once": 0, "closed": 0, "reopened": 0, "suspicious": 0}
+        previously_open = {i for i, e in ids.items() if e.get("state") == OPEN}
+        vanished = previously_open - set(present)
+        if previously_open and (not present or (len(previously_open) >= SUSPICIOUS_MIN_OPEN
+                                                and len(vanished) / len(previously_open) >= SUSPICIOUS_DROP_SHARE)):
+            data["suspicious_at"] = stamp  # states unchanged; the next normal response decides
+            self._save(source, data)
+            counts["suspicious"] = 1
+            return counts
         for identity in set(tracked) | set(ids):
             entry = ids.get(identity) or {}
             if identity in present:

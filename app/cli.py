@@ -2191,8 +2191,8 @@ def _update_target_company_availability(deliveries, analysis_cache, watched_vaca
     """
     from app.company_watch.availability import AvailabilityStore, explicit_state
 
-    counts = {"boards_ok": 0, "boards_failed": 0, "open": 0, "absent_once": 0, "closed": 0, "reopened": 0,
-              "explicit_closed": 0, "expired": 0}
+    counts = {"boards_ok": 0, "boards_failed": 0, "boards_suspicious": 0, "open": 0, "absent_once": 0, "closed": 0,
+              "reopened": 0, "explicit_closed": 0, "expired": 0}
     unavailable: set[tuple[str, str]] = set()
     try:
         store = AvailabilityStore(deliveries)
@@ -2202,7 +2202,7 @@ def _update_target_company_availability(deliveries, analysis_cache, watched_vaca
         for provider, result in results:
             for source, ids in (getattr(result, "seen_ids", None) or {}).items():
                 observed = store.observe_board(source, ids, tracked.get(source, set()), now=now)
-                counts["boards_ok"] += 1
+                counts["boards_suspicious" if observed.get("suspicious") else "boards_ok"] += 1
                 for key in ("open", "absent_once", "closed", "reopened"):
                     counts[key] += observed[key]
             for error in getattr(result, "errors", []) or []:
