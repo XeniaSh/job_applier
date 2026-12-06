@@ -83,7 +83,8 @@ def language_clauses(text: str):
     preferred_section = False
     # A semicolon introducing a language list belongs to its OR qualifier.
     text = re.sub(r"(languages?|языков?)\s*;\s*", r"\1: ", text, flags=re.I)
-    for raw in re.split(r"\n+|;\s*|(?<=[.!?])\s+(?=[A-ZА-Я])", text):
+    # Abbreviations ("e.g. Java", "i.e. Kotlin") do not end a sentence: the example cue stays in the clause.
+    for raw in re.split(r"\n+|;\s*|(?<![eE]\.[gG]\.)(?<![iI]\.[eE]\.)(?<=[.!?])\s+(?=[A-ZА-Я])", text):
         line = raw.strip()
         header = _OPTIONAL_HEADER.match(line)
         if header and len(line[header.end():].split()) <= 1:

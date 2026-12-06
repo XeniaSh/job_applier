@@ -248,3 +248,16 @@ def test_delivered_vacancy_is_never_redelivered_after_a_changed_decision(tmp_pat
     storage.save_sent(source="target_company:ashby:sample", external_id="1", chat_id="c", message_id=5)
     assert cli._target_company_already_delivered(  # noqa: SLF001
         storage, source="target_company:ashby:sample", external_id="1", chat_id="c")
+
+
+def test_example_abbreviation_does_not_split_the_clause_or_create_blockers():
+    text = ("We're looking for strong software engineers with significant production backend experience "
+            "(e.g. Java, Python), ideally combined with a strong platform or infrastructure background. "
+            "Strong engineering background in mainstream languages like Java or Python (preferably Python).")
+    assert blockers(text) == []
+    clauses = [(tuple(h), p, a) for _, h, p, a, _ in language_clauses(text)]
+    assert (("java", "python"), False, True) in clauses  # "(e.g. Java, Python)" is an example list
+    # "i.e." restates, it does not give examples: both languages stay required.
+    assert set(blockers("Production backend experience (i.e. Go, Rust), required for the storage team.")) == {
+        "Mandatory implementation language is not evidenced: golang",
+        "Mandatory implementation language is not evidenced: rust"}
