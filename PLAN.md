@@ -241,12 +241,34 @@ language first), consistently on cards, Get resume and Cover letter, also for
 cached recommendations; the cover letter language stays independent; unknown
 ids and missing PDFs still require manual choice; Other profile unchanged.
 
+## P1 — Target Companies review lane and repost safeguard (2026-12-07)
+
+Installed and activated with `TARGET_COMPANIES_REVIEW_DAILY_LIMIT=5` (see
+[geography routing](docs/geography-routing.md)): STRONG matches held back only
+because sponsorship/relocation is not stated, in AU, UK, CA, EU/EEA, CH, SG or US
+(employment location, not headquarters), OPEN with availability confirmed within
+24 hours, never delivered/applied/skipped, analysed after the persisted activation
+time; separate daily ledger independent of the LinkedIn 20 / 5 / 5 quotas; cards
+state that sponsorship and employment eligibility are not confirmed. Historical
+cache entries never qualify. Repost safeguard (both Target Companies routes, before
+analysis): same board, employer, normalized title, normalized location and exact
+stored description hash as an identity already delivered, applied to or skipped,
+with a substantial description; requisition id or title/location alone never
+merges vacancies; ambiguous cases are kept. At installation it matched five open
+listings: the confirmed Wise reposts 744000165084109 (of 744000161282560) and
+744000165084100 (of 744000162085909), plus Wise Contacts (Tallinn), Wise for
+Enterprise (London) and Affirm International Payments (Remote UK).
+
 ## P1 backlog — Targeted reconsideration candidates (recorded 2026-12-06)
 
 Candidate sets, not approved batches (identities in the read-only audit of
 2026-12-06): 33 open logic-v2 technical candidates needing fresh analysis and
 4 geography-held strong matches (Wise Cash Management and Wise for Banks,
 London; Wise GBP, Tallinn; Robinhood Developer Infrastructure, Menlo Park).
+Update 2026-12-07: the two Wise London vacancies are confirmed reposts of cards
+delivered on 2026-11-22 and are excluded from the batch; Wise GBP stays a
+candidate; Robinhood is reviewed against the domain preferences then (not
+excluded or approved by employer name alone).
 Before reconsideration: exclude genuine mandatory mismatches and prohibited
 domains, require recent positive availability evidence, exclude delivered,
 applied and manually skipped vacancies, and investigate cross-identity
