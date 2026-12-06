@@ -100,6 +100,26 @@ _DAILY = re.compile(r"\bdaily\b|day rate|daily rate|per day|в день|посу
 _MONTHLY = re.compile(r"\bmonthly\b|per month|в месяц|ежемесячн\w*|помесячн\w*", re.I)
 _YEARLY = re.compile(r"\bannual\w*|per year|yearly|per annum|в год\b|годов\w+", re.I)
 _PART_TIME = re.compile(r"part[- ]time|частичн\w+ занятост\w*|неполн\w+ (?:рабоч\w+ )?(?:день|недел\w+|занятост\w*)", re.I)
+# Vacancy descriptions mention "B2B SaaS", "monthly active users", "smart contracts": only explicit
+# compensation wording counts there. Short user replies ("Poland, B2B") use the loose patterns above.
+_STRICT_B2B = re.compile(
+    r"\bb2b\s*(?:contract|agreement|basis|cooperation|engagement|invoice|\(|or\b|/)|(?:on|via|through) (?:a )?b2b\b|"
+    r"umow\w* b2b|kontrakt b2b|контракт\w* b2b|по b2b|b2b[- ]контракт\w*|самозанят\w*|"
+    r"оформлени\w* (?:через |как )?ип\b|sole trader", re.I)
+_STRICT_CONTRACTOR = re.compile(
+    r"\b(?:contractor|freelance\w*|independent contractor|day rate|daily rate|hourly rate|"
+    r"\d+[- ]months? contract|contract (?:role|position|basis|engagement|assignment|opportunity))\b|"
+    r"^\s*contract\s*[-\u2013|:]|фриланс\w*|договор\w* гпх|\bгпх\b", re.I | re.M)
+_STRICT_EMPLOYMENT = re.compile(
+    r"\bpermanent (?:role|position|employment|contract|job|full[- ]time)\b|employment contract|"
+    r"full[- ]time employee|трудов\w+ договор\w*|оформлени\w* (?:в штат|по тк)|бессрочн\w+ договор\w*", re.I)
+_PAY = r"(?:salary|compensation|pay|paid|rate|wage|remuneration|зарплат\w*|оклад\w*|ставк\w*|оплат\w*|доход\w*)"
+_STRICT_HOURLY = re.compile(r"hourly rate|per hour|/\s?h(?:ou)?r\b|почасов\w*|в час\b", re.I)
+_STRICT_DAILY = re.compile(r"day rate|daily rate|per day|в день\b|дневн\w+ ставк\w*", re.I)
+_STRICT_MONTHLY = re.compile(rf"{_PAY}[^.\n]{{0,40}}(?:monthly|per month|a month|в месяц)|"
+                             rf"(?:monthly|per month)\s+{_PAY}", re.I)
+_STRICT_YEARLY = re.compile(rf"{_PAY}[^.\n]{{0,40}}(?:annual\w*|per year|per annum|a year|в год)|"
+                            rf"(?:annual|yearly)\s+{_PAY}", re.I)
 _HOURS_PER_WEEK = re.compile(r"(\d{1,2})(?:\s*[-–]\s*\d{1,2})?\s*(?:hours|hrs|h|часов|часа|ч)\.?\s*(?:per|a|/|в)\s*"
                              r"(?:week|wk|неделю|нед)\b", re.I)
 
@@ -165,15 +185,23 @@ def _market(kind: str, code: str, **terms) -> SalaryMarket:
     return SalaryMarket(kind=kind, code=code, label=label, currency=currency, **terms)
 
 
-def compensation_terms(text: str) -> dict:
-    """Contract type, period and part-time workload stated in the text (unknown stays None)."""
-    contract = ("b2b" if _B2B.search(text) else "employment" if _EMPLOYMENT.search(text)
-                else "contractor" if _CONTRACTOR.search(text) else None)
+def compensation_terms(text: str, *, strict: bool = True) -> dict:
+    """Contract type, period and part-time workload stated in the text (unknown stays None).
+
+    ``strict`` (vacancy descriptions) accepts only explicit compensation wording; short user
+    replies are read loosely.
+    """
+    b2b, employment, contractor = ((_STRICT_B2B, _STRICT_EMPLOYMENT, _STRICT_CONTRACTOR) if strict
+                                   else (_B2B, _EMPLOYMENT, _CONTRACTOR))
+    hourly, daily, monthly, yearly = ((_STRICT_HOURLY, _STRICT_DAILY, _STRICT_MONTHLY, _STRICT_YEARLY) if strict
+                                      else (_HOURLY, _DAILY, _MONTHLY, _YEARLY))
+    contract = ("b2b" if b2b.search(text) else "employment" if employment.search(text)
+                else "contractor" if contractor.search(text) else None)
     part_time = bool(_PART_TIME.search(text))
     hours = _HOURS_PER_WEEK.search(text)
     hours_per_week = int(hours.group(1)) if hours and 1 <= int(hours.group(1)) < 40 else None
-    period = ("hour" if _HOURLY.search(text) else "day" if _DAILY.search(text)
-              else "month" if _MONTHLY.search(text) else "year" if _YEARLY.search(text) else None)
+    period = ("hour" if hourly.search(text) else "day" if daily.search(text)
+              else "month" if monthly.search(text) else "year" if yearly.search(text) else None)
     if part_time and period is None and hours_per_week is None:
         period = "hour"  # unknown workload: a rate, never an invented monthly total
     return {"contract": contract, "period": period, "hours_per_week": hours_per_week,
@@ -250,7 +278,7 @@ def parse_market_input(text: str) -> tuple[SalaryMarket | None, str | None, bool
     """
     value = (text or "").strip()
     description = len(value) >= 200 or value.count("\n") >= 3
-    terms = compensation_terms(value)
+    terms = compensation_terms(value, strict=False)
     if description:
         resolution = resolve_market(location=None, descriptions=(value,))
         if resolution.market is not None:

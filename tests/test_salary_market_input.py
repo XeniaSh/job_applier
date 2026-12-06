@@ -424,3 +424,26 @@ def test_concurrent_presses_make_one_llm_request(tmp_path, monkeypatch):
     release.set()
     first.join(timeout=5)
     assert len(env.llm_calls) == 1 and len(env.results()) == 1
+
+
+@pytest.mark.parametrize("text", [
+    "We build a B2B SaaS platform with 2M monthly active users. Smart contracts experience is a plus.",
+    "Our annual revenue doubled. Permanent residents and visa holders welcome.",
+    "Contract testing with Pact; monthly releases.",
+])
+def test_business_model_and_product_wording_is_not_compensation(text):
+    terms = compensation_terms(text)
+    assert (terms["contract"], terms["period"]) == (None, None)
+
+
+@pytest.mark.parametrize("text, contract, period", [
+    ("Cooperation on a B2B contract, paid monthly.", "b2b", "month"),
+    ("Umowa B2B lub UoP.", "b2b", None),
+    ("CONTRACT - Senior Java Developer | 6 Month Contract. Daily rate negotiable.", "contractor", "day"),
+    ("Permanent position, salary up to 90,000 per year.", "employment", "year"),
+    ("Оформление через ИП, оплата в месяц.", "b2b", "month"),
+    ("Hourly rate: NZ$110-130 per hour.", "contractor", "hour"),
+])
+def test_explicit_compensation_wording_in_descriptions(text, contract, period):
+    terms = compensation_terms(text)
+    assert (terms["contract"], terms["period"]) == (contract, period)
