@@ -3,11 +3,9 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _no_private_candidate_facts(monkeypatch):
+def _no_private_candidate_facts(monkeypatch, tmp_path_factory):
     """Matching never reads a private candidate facts file from the working directory in tests.
 
-    Tests that need verified experience pass fictional facts explicitly.
+    Tests that need verified experience pass fictional facts explicitly. No app module is imported here.
     """
-    import app.candidate_experience as candidate_experience
-
-    monkeypatch.setattr(candidate_experience, "load_candidate_experience", lambda *args, **kwargs: None)
+    monkeypatch.setenv("CANDIDATE_FACTS_PATH", str(tmp_path_factory.getbasetemp() / "no-candidate-facts.yaml"))

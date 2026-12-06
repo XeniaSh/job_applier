@@ -124,15 +124,32 @@ def select_delivery(vacancy, evaluation, feasibility, *, company=None, recommend
         return DeliverySelection("RETAIN", "REVIEW", evidence, evaluation.technical_review_points[0])
     if worldwide or visa_route or relocation_route:
         return DeliverySelection("ROUTINE", "MATCH", "SUPPORTED", "Explicit worldwide/sponsorship/relocation route; personal eligibility still manual")
+    # Each reason names one kind of evidence: explicit refusal, existing work rights, restricted employment
+    # scope, local presence, or sponsorship simply not stated. Missing information is never a refusal.
     if feasibility.visa_sponsorship == "no" and not feasibility.alternative_remote_route:
-        return DeliverySelection("RETAIN", "MATCH", evidence, "Sponsorship explicitly unavailable; no evidenced alternative employment route")
+        return DeliverySelection("RETAIN", "MATCH", evidence, "Explicit sponsorship refusal; no evidenced alternative employment route")
+    if feasibility.work_authorization_verified:
+        return DeliverySelection("RETAIN", "MATCH", "RESTRICTED",
+                                 "Verified work-authorization requirement: existing local work rights are required")
     if restricted:
         # Priority protects missing evidence, not a verified source restriction.
-        return DeliverySelection("RETAIN", "MATCH", "RESTRICTED", "Country/local-rights restriction without an evidenced alternative route")
+        return DeliverySelection("RETAIN", "MATCH", "RESTRICTED", "Country-restricted employment or remote scope without an evidenced alternative route")
+    presence = getattr(feasibility, "local_presence_required", False)
+    if presence and feasibility.relocation_support == "no":
+        return DeliverySelection("RETAIN", "MATCH", "UNKNOWN", "Local presence required and relocation explicitly not offered")
     priority = is_priority_market(vacancy, company=company)
     location = (vacancy.location or "").strip().casefold()
     if priority or location in {"", "remote", "unknown", "not specified"}:
+        # A local-presence requirement in a priority market (e.g. "must be based in Auckland") means
+        # relocating; it is not a work-rights restriction and never confirms eligibility.
+        if presence and priority:
+            return DeliverySelection("ROUTINE", "MATCH", "UNKNOWN", "Priority market; local presence required (relocation), "
+                                     "sponsorship not stated: CHECK_MANUALLY, never confirmed eligibility")
         return DeliverySelection("ROUTINE", "MATCH", "UNKNOWN", "Priority/unspecified route: CHECK_MANUALLY, never confirmed eligibility")
     if feasibility.unverified_restriction_flags:
         return DeliverySelection("RETAIN", "MATCH", "UNKNOWN", "Unverified cached restrictions; non-priority employment route needs confirmation")
-    return DeliverySelection("RETAIN", "MATCH", "UNKNOWN", "Non-priority location with unresolved sponsorship/relocation/contract route")
+    strong = getattr(evaluation, "decision", None) == Decision.STRONG_MATCH
+    detail = ("local presence required, sponsorship not stated" if presence
+              else "sponsorship not stated (unknown, not refused)")
+    return DeliverySelection("RETAIN", "MATCH", "UNKNOWN", f"Non-priority location; {detail}"
+                             + ("; strong technical match: manual-review candidate" if strong else ""))

@@ -118,6 +118,8 @@ _EXPLICIT_WORK_AUTH = re.compile(
     r"\bwork authori[sz]ation (?:is )?required\b|\b(?:citizens|permanent residents?) only\b|"
     r"\b(?:existing |valid |current )?work permit (?:is )?required\b|"
     r"\b(?:require|must have|need) (?:an? |the |existing |valid |current )*(?:work permit|work authori[sz]ation|right to work)\b|"
+    r"\b(?:must|need to|required to)\b.{0,40}\b(?:working|work) rights\b|"
+    r"\b(?:existing|unrestricted|full|current|valid) (?:[a-z]{2,15} )?(?:working|work) rights\b|"
     r"(?:требуется|необходимо|обязательно).{0,35}(?:разрешени\w*|прав\w*) на работу",
     re.IGNORECASE,
 )
@@ -162,6 +164,78 @@ def is_advertised_remote_location(location: str | None) -> bool:
     return bool(_ADVERTISED_REMOTE.search(text)) and bool(stripped) and not _UNRESTRICTED_PHRASE.search(text)
 
 
+# "Must be based/located in X" asks for presence (relocation can satisfy it); "must already/currently be
+# based in X", residents-only, remote-within and work-rights wording restrict who can be employed.
+_LOCAL_PRESENCE = re.compile(
+    r"\b(?:must|need to|required to) (?:be based|be located|live|reside|be resident|be physically located) (?:in|within)\b",
+    re.IGNORECASE)
+
+# Sponsorship and relocation statements: negation or conditions near the term decide the meaning.
+_SPONSOR_TERM = re.compile(r"\bsponsor\w*|\bvisas?\b|work permit|визов\w*|\bвиз(?:а|ы|у|е|ой|ам|ами|ах)?\b",
+                           re.IGNORECASE)
+_RELOCATION_TERM = re.compile(r"\brelocat\w*|релокац\w*|переезд\w*", re.IGNORECASE)
+_NEGATION = re.compile(
+    r"\b(?:no|not|unable|cannot|can't|won't|don't|doesn't|isn't|aren't|without|neither|nor|never|unfortunately)\b|"
+    r"n't\b|\bне\b|\bнет\b|\bбез\b|отсутств\w*|не предоставля\w*", re.IGNORECASE)
+_CONDITIONAL = re.compile(r"\b(?:may|might|could|possibly|potentially|case[- ]by[- ]case|where (?:possible|applicable)|"
+                          r"for (?:the right|exceptional) candidates?|can be discussed|negotiable)\b|возможн\w*|обсужда\w*",
+                          re.IGNORECASE)
+_QUESTION = re.compile(r"\b(?:do|will|would) you (?:now or in the future )?(?:require|need)\b|"
+                       r"\bare you (?:legally )?(?:authori[sz]ed|eligible)\b", re.IGNORECASE)
+_POSITIVE_SPONSOR = re.compile(
+    r"\b(?:we|company|employer|they) (?:can |will |do |are able to |happily )?(?:sponsor|offer|provide|support)\b|"
+    r"sponsorship (?:is |will be )?(?:available|provided|offered|supported)|visa (?:sponsorship|support) (?:is )?"
+    r"(?:available|provided|offered)|(?:offer|provide|providing|including|with) (?:full )?(?:visa|work permit)"
+    r"(?: sponsorship| support)?|sponsors? visas|визов\w* поддержк\w*|помо\w*[^.]{0,30}\bвиз\w*", re.IGNORECASE)
+_POSITIVE_RELOCATION = re.compile(
+    r"relocation (?:support|package|assistance|bonus|allowance|budget|is provided|provided|help)|"
+    r"(?:help|support|assist)\w* (?:you )?with (?:your )?relocation|we offer relocation|full relocation|"
+    r"relocat\w* (?:is )?(?:available|offered|covered)|помо\w*.{0,20}(?:релокац|переезд)|релокац\w* (?:предоставля|оплачива)",
+    re.IGNORECASE)
+
+
+_EXPORT_CONTROL = re.compile(r"\bexport\b|licen[cs]e|\bITAR\b|\bEAR\b|deemed export|sanction", re.IGNORECASE)
+
+
+def _sentences(text: str) -> list[str]:
+    return [s for s in re.split(r"(?<=[.!?;])\s+|\n+", text or "") if s.strip()]
+
+
+def scan_statement(text: str, term: re.Pattern, positive: re.Pattern) -> tuple[str, str]:
+    """("yes" / "no" / "unknown", evidence) for sponsorship or relocation wording.
+
+    A refusal needs a negation near the term ("unable to offer visa sponsorship", "applicants
+    requiring sponsorship will not be considered", "no relocation assistance"). Conditional
+    wording ("may be available") and application questions ("Will you require sponsorship?")
+    are not offers. A plain mention is not an offer either.
+    """
+    offered = conditional = ""
+    for sentence in _sentences(text):
+        if not term.search(sentence) or _QUESTION.search(sentence) or sentence.rstrip().endswith("?"):
+            continue
+        if _EXPORT_CONTROL.search(sentence):
+            continue  # "sponsorship for an export license" is not visa sponsorship
+        # A negation counts only within its own clause ("relocation support but cannot sponsor visas").
+        for clause in re.split(r",?\s+\b(?:but|however|whereas|while|although|though)\b|\s+[–—-]\s+|,\s*а\s|,\s*но\s",
+                               sentence, flags=re.IGNORECASE):
+            for match in term.finditer(clause):
+                window = clause[max(0, match.start() - 60):match.end() + 45]
+                # "Sponsorship not specified/mentioned" states missing information, not a refusal.
+                window = re.sub(r"\b(?:not|isn't|is not)\s+(?:yet\s+)?(?:specified|mentioned|stated|listed|known|"
+                                r"disclosed|clear|confirmed|provided in (?:the|this) (?:ad|posting))\b|не указан\w*|"
+                                r"\bno\b[^.]{0,40}\b(?:visa|sponsorship)\s+(?:information|details|info)\b",
+                                " ", window, flags=re.IGNORECASE)
+                if _NEGATION.search(window):
+                    return "no", sentence.strip()[:200]
+        if _CONDITIONAL.search(sentence):
+            conditional = conditional or sentence.strip()[:200]
+        elif positive.search(sentence):
+            offered = offered or sentence.strip()[:200]
+    if offered:
+        return "yes", offered
+    return "unknown", conditional
+
+
 def _verified_restrictions(text: str, location: str) -> tuple[list[str], bool]:
     """Source wording, not copied extraction flags or an employer's address."""
     geography = []
@@ -171,12 +245,31 @@ def _verified_restrictions(text: str, location: str) -> tuple[list[str], bool]:
             context = text[max(0, match.start() - 120):match.end() + 120]
             if match.group().lower().endswith("countries") and re.search(r"export.control|sanction|licens", context, re.I):
                 continue
+            if (pattern is _GEOGRAPHIC_RESTRICTIONS and _LOCAL_PRESENCE.fullmatch(match.group().strip())
+                    and not _remote_context(text, location)):
+                continue  # presence for an office/hybrid role; reported separately by local_presence()
             geography.append(re.split(r"[.;\n]", text[match.start():], maxsplit=1)[0][:240].strip())
     if re.search(r"\bremote\s*[-–,:()]\s*(?:united states|us|usa)\b", location, re.I):
         geography.append(location)
     authorization = any(not re.search(r"\b(?:no|not|without)\s*$", text[max(0, m.start() - 12):m.start()], re.I)
                         for m in _EXPLICIT_WORK_AUTH.finditer(text))
     return list(dict.fromkeys(geography)), authorization
+
+
+_REMOTE_CONTEXT = re.compile(r"\bremote\b|work from anywhere|worldwide|anywhere in the world|удал[её]н", re.IGNORECASE)
+
+
+def _remote_context(text: str, location: str = "") -> bool:
+    """For a remote role, "must be based in X" limits where it may be done: a scope restriction."""
+    return bool(_REMOTE_CONTEXT.search(f"{text} {location}"))
+
+
+def local_presence(text: str, location: str = "") -> list[str]:
+    """Office/hybrid roles that must be done from a place ("must be based in Auckland"): relocation can satisfy it."""
+    if _remote_context(text, location):
+        return []
+    return list(dict.fromkeys(re.split(r"[.;\n]", text[m.start():], maxsplit=1)[0][:240].strip()
+                              for m in _LOCAL_PRESENCE.finditer(text or "")))
 
 
 @dataclass(frozen=True)
@@ -193,6 +286,10 @@ class ApplicationFeasibility:
     geographic_restriction_verified: bool = False
     work_authorization_verified: bool = False
     unverified_restriction_flags: bool = False
+    local_presence_required: bool = False  # relocation can satisfy it; not a work-rights restriction
+    local_presence_evidence: tuple[str, ...] = ()
+    sponsorship_evidence: str = ""  # the sentence behind the sponsorship value (empty when not stated)
+    relocation_evidence: str = ""
 
 
 def assess_application_feasibility(
@@ -221,11 +318,14 @@ def assess_application_feasibility(
         if part
     ).lower()
 
-    visa = _merge_ternary(visa_sponsorship, _scan_ternary(combined, _VISA_YES_MARKERS, _VISA_NO_MARKERS))
-    relocation = _merge_ternary(
-        relocation_support,
-        _scan_ternary(combined, _RELOCATION_YES_MARKERS, ()),
-    )
+    source_text = " ".join(part for part in (vacancy_text, location or "") if part)
+    scanned_visa, visa_evidence = scan_statement(source_text, _SPONSOR_TERM, _POSITIVE_SPONSOR)
+    if scanned_visa == "unknown" and _scan_ternary(combined, (), _VISA_NO_MARKERS) == "no":
+        scanned_visa = "no"  # explicit legacy refusal phrases
+    scanned_relocation, relocation_evidence = scan_statement(source_text, _RELOCATION_TERM, _POSITIVE_RELOCATION)
+    visa = _merge_ternary(visa_sponsorship, scanned_visa)
+    relocation = _merge_ternary(relocation_support, scanned_relocation)
+    presence = local_presence(vacancy_text, location or "")
     remote = _merge_remote("unknown" if _normalize_remote(remote_type) == "country_limited" and not restrictions
                            else remote_type, combined, geographically_restricted=bool(restrictions))
     work_auth = "required" if verified_auth else "unknown"
@@ -266,6 +366,10 @@ def assess_application_feasibility(
         geographic_restriction_verified=bool(restrictions),
         work_authorization_verified=verified_auth,
         unverified_restriction_flags=bool(unverified),
+        local_presence_required=bool(presence),
+        local_presence_evidence=tuple(presence),
+        sponsorship_evidence=visa_evidence,
+        relocation_evidence=relocation_evidence,
     )
 
 

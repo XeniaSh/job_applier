@@ -143,8 +143,14 @@ _CACHE: dict[str, tuple[float, CandidateExperience | None]] = {}
 _REPORTED: set[str] = set()
 
 
-def load_candidate_experience(path: Path = DEFAULT_FACTS_PATH) -> CandidateExperience | None:
-    """Experience from the private facts file, reloaded only when it changes; None when unavailable."""
+def load_candidate_experience(path: Path | None = None) -> CandidateExperience | None:
+    """Experience from the private facts file, reloaded only when it changes; None when unavailable.
+
+    ``CANDIDATE_FACTS_PATH`` overrides the default location (tests point it at a missing file).
+    """
+    import os
+
+    path = Path(path or os.environ.get("CANDIDATE_FACTS_PATH") or DEFAULT_FACTS_PATH)
     key = str(path)
     try:
         mtime = Path(path).stat().st_mtime

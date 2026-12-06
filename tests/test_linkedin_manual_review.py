@@ -211,7 +211,7 @@ def test_genuine_restrictions_and_domain_exclusions_are_not_bypassed(tmp_path, m
     env = _Env(tmp_path, monkeypatch)
     env.seed(_vacancy("novisa", "Java Developer", "Berlin", snippet="Great team. We do not sponsor visas."),
              _evaluation(visa_sponsorship="no"))
-    env.seed(_vacancy("based", "Java Developer", "Berlin", snippet="Candidates must be based in Germany."),
+    env.seed(_vacancy("based", "Java Developer", "Berlin", snippet="Candidates must currently live in Germany."),
              _evaluation())
     env.seed(_vacancy("gambling", "Java Developer", "Malta (Remote)", company="BetCorp"), _evaluation())
     env.seed(_vacancy("blocked", "Java Developer", "Germany (Remote)"),
@@ -290,8 +290,12 @@ def test_genuine_restrictions_are_kept():
     assert extracted.unverified_restriction_flags is True
     timezone_limit = assess_application_feasibility(location="Berlin", location_restrictions=["EU timezone overlap"])
     assert timezone_limit.unverified_restriction_flags is True
-    verified = assess_application_feasibility(vacancy_text="Candidates must be based in the US.", location="Austin")
+    verified = assess_application_feasibility(vacancy_text="Candidates must currently live in the US.", location="Austin")
     assert verified.geographic_restriction_verified is True
+    presence = assess_application_feasibility(vacancy_text="Candidates must be based in the US.", location="Austin")
+    assert presence.local_presence_required is True and presence.geographic_restriction_verified is False
+    remote = assess_application_feasibility(vacancy_text="Remote role. Candidates must be based in the US.", location="US")
+    assert remote.geographic_restriction_verified is True  # for a remote role it limits where the job may be done
     authorization = assess_application_feasibility(vacancy_text="Work authorization required.",
                                                    work_authorization_requirement="required")
     assert authorization.work_authorization_verified is True and authorization.work_authorization_requirement == "required"
@@ -391,3 +395,12 @@ def test_jobgether_cpp_head_role_is_undeliverable_on_the_ordinary_nz_route(monke
     assert item.telegram_eligible is False  # POTENTIAL is below the STRONG delivery threshold
     assert cli._final_delivery_decision(item, None)[0] == "BELOW_MIN_MATCH"  # noqa: SLF001
     assert title_jvm_evidence(vacancy.title) is None  # and never a manual-review candidate
+
+
+def test_office_presence_requirement_uses_the_bounded_manual_review_lane(tmp_path, monkeypatch):
+    """"Must be based in Germany" for an office role asks for presence (relocation), not existing work rights."""
+    env = _Env(tmp_path, monkeypatch)
+    env.seed(_vacancy("presence", "Java Developer", "Berlin", snippet="Candidates must be based in Germany."),
+             _evaluation())
+    outcome = env.run().by_id()
+    assert outcome["presence"].outcome == "MANUAL_REVIEW"
