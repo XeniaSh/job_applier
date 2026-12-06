@@ -281,6 +281,18 @@ Excluded: both confirmed Wise London reposts, ClickHouse Cloud Operator US, Okta
 Bengaluru, the six other group B candidates, additional postings of the same role
 and every other historical vacancy unless separately approved.
 
+## P1 — Durable Target Companies send claims (2026-12-07)
+
+Installed: every Target Companies send (hourly, review lane, reconsideration) persists a
+`TARGET_SEND_PENDING` placeholder before the Telegram request, inside the inter-process
+delivery lock, so a crash after Telegram accepts a card can never re-send it. Ambiguous errors
+keep `TARGET_SEND_UNCERTAIN` (review-lane slot kept); explicit refusals release the claim for a
+later cycle. Operator command `resolve-target-delivery` (list; `--delivered [--message-id]` or
+`--not-delivered` after checking the chat) runs under the same lock; `--not-delivered` releases
+only today's lane slot. Unresolved claims are not counted as delivered in `application-stats`.
+Next: a read-only Target Companies title census (authorized) to measure title-filter false
+negatives before any filter change; then observe real application outcomes.
+
 ## P1 backlog — Target Companies unknown-sponsorship review lane (approved in principle 2026-12-06)
 
 Not implemented or activated. Separate daily cap of 5, independent of the
