@@ -167,6 +167,8 @@ from app.storage.telegram_delivery import (
     STATUS_PREPARATION_FAILED,
     STATUS_SENT,
     STATUS_SKIPPED,
+    STATUS_TARGET_SEND_PENDING,
+    TARGET_SEND_CLAIM_STATUSES,
     TelegramDeliveryStorage,
 )
 from app.telegram.client import (
@@ -2308,12 +2310,21 @@ def _deliver_target_company_review_lane(*, settings, items, deliveries, analysis
                                         review_lane=True):
             counts["sent"] += 1
         else:
-            quota.release(identity)  # failed sends never consume the daily quota
+            if _target_company_send_claim(deliveries, item.vacancy, chat_id) is None:
+                quota.release(identity)  # definite failures never consume the daily quota
+            # An ambiguous send keeps its slot: the card may have arrived.
             counts["send_errors"] += 1
     _run_log("Target companies review lane: " + " ".join(f"{k}={v}" for k, v in counts.items())
              + f" limit={limit} remaining={quota.remaining()} not_eligible="
              + (",".join(f"{k}:{v}" for k, v in sorted(reasons.items())) or "0"), component="main")
     return counts
+
+
+def _target_company_send_claim(deliveries, vacancy, chat_id) -> str | None:
+    """TARGET_SEND_PENDING/UNCERTAIN when an unresolved send claim exists for this vacancy."""
+    lookup = getattr(deliveries, "get_send_claim", None)
+    status = lookup(source=vacancy.source, external_id=str(vacancy.external_id), chat_id=chat_id) if callable(lookup) else None
+    return status if status in TARGET_SEND_CLAIM_STATUSES else None
 
 
 def _should_send_target_company_item(item: _TargetCompanyAnalysisItem) -> bool:
@@ -2410,6 +2421,13 @@ def _deliver_target_company_item_locked(
     if _target_company_already_delivered(deliveries, source=vacancy.source,
                                         external_id=vacancy.external_id, chat_id=chat_id):
         return False
+    # Durable send ownership before the Telegram request: if the process dies after Telegram accepts the
+    # card but before save_sent, the placeholder (message_id 0) keeps every later cycle from re-sending it.
+    claim = getattr(deliveries, "claim_send", None)
+    claimed = callable(claim)
+    if claimed and not claim(source=vacancy.source, external_id=vacancy.external_id, chat_id=chat_id,
+                             status=STATUS_TARGET_SEND_PENDING):
+        return False
     deliveries.upsert_application_history(
         source=vacancy.source,
         external_id=vacancy.external_id,
@@ -2470,15 +2488,25 @@ def _deliver_target_company_item_locked(
     try:
         message_ref = telegram_client.send_vacancy_card(card)
     except (TelegramRequestError, ValueError) as exc:
+        from app.stored_delivery import is_ambiguous_send_error
+
+        ambiguous = is_ambiguous_send_error(exc)
+        if claimed and ambiguous:
+            # Telegram may have delivered it: never retried automatically (resolve-target-delivery).
+            deliveries.mark_send_claim_uncertain(source=vacancy.source, external_id=vacancy.external_id,
+                                                 chat_id=chat_id)
+        elif claimed:  # an explicit refusal or a request that never left: a later cycle may retry
+            deliveries.release_send_claim(source=vacancy.source, external_id=vacancy.external_id,
+                                          chat_id=chat_id, status=STATUS_TARGET_SEND_PENDING)
         logger.error(
-            "Telegram send failed for target company job %s: %s",
+            "Telegram send failed for target company job %s%s: %s",
             vacancy.external_id,
+            " (AMBIGUOUS: kept as TARGET_SEND_UNCERTAIN; resolve with resolve-target-delivery)" if ambiguous else "",
             _format_telegram_error(exc, secrets=[]),
         )
         return False
-    # Remember before save_sent: a persistence failure must not re-send this card
-    # in the same process. Across restarts there is no durable record if save_sent
-    # never succeeded; that duplicate risk cannot be closed without a successful write.
+    # Remember before save_sent: a persistence failure must not re-send this card in the same
+    # process; across restarts the TARGET_SEND_PENDING placeholder prevents a re-send.
     _mark_target_company_sent_in_process(vacancy.source, vacancy.external_id, chat_id)
     try:
         deliveries.save_sent(
@@ -2496,7 +2524,8 @@ def _deliver_target_company_item_locked(
     except Exception as exc:  # noqa: BLE001
         logger.error(
             "Target company job %s was sent to Telegram (message_id=%s) "
-            "but the delivery record was not saved: %s",
+            "but the delivery record was not saved (the send claim stays; "
+            "resolve-target-delivery --delivered): %s",
             vacancy.external_id,
             message_ref.message_id,
             exc,
@@ -3072,6 +3101,38 @@ def linkedin_manual_review_preview() -> None:
     for outcome in sorted(report.outcomes, key=lambda o: order.get(o.outcome, 2)):
         typer.echo(f"{outcome.outcome:18} {outcome.external_id} {outcome.title} — {outcome.reason}")
     typer.echo("Totals: " + " ".join(f"{k}={v}" for k, v in sorted(report.counts().items())))
+
+
+@app.command("resolve-target-delivery")
+def resolve_target_delivery(
+    identity: str | None = typer.Argument(None, help="<source>:<external_id>; omit to list unresolved send claims"),
+    delivered: bool | None = typer.Option(None, "--delivered/--not-delivered",
+                                          help="Your finding after checking the Target Companies chat"),
+    message_id: int = typer.Option(0, "--message-id", min=0, help="Telegram message id of the card, if known"),
+    db_path: Path = typer.Option(DEFAULT_DB_PATH, "--db-path"),
+) -> None:
+    """Resolve a Target Companies send interrupted or failed ambiguously (never retried automatically).
+
+    --delivered records the card as sent; --not-delivered removes the claim so a later ordinary cycle
+    (or reconsideration with --retry-interrupted) may deliver it. Never sends anything itself.
+    """
+    deliveries = TelegramDeliveryStorage(db_path)
+    if identity is None:
+        claims = deliveries.list_target_send_claims()
+        for source, external_id, chat, status, claimed_at in claims:
+            typer.echo(f"{status:22} {claimed_at} {source}:{external_id} chat={chat}")
+        typer.echo(f"Unresolved Target Companies send claims: {len(claims)}")
+        return
+    if delivered is None:
+        typer.echo("Choose --delivered or --not-delivered after checking Telegram")
+        raise typer.Exit(2)
+    source, _, external_id = identity.rpartition(":")
+    chat_id = _telegram_destination_chat_id(Settings(), TelegramDestination.TARGET_COMPANIES)
+    if not source or not deliveries.resolve_target_send_claim(source=source, external_id=external_id, chat_id=chat_id,
+                                                             delivered=delivered, message_id=message_id):
+        typer.echo(f"No unresolved send claim for {identity}")
+        raise typer.Exit(1)
+    typer.echo(f"{identity}: " + ("recorded as delivered" if delivered else "claim removed; may be delivered again"))
 
 
 @app.command("reconsider-target-companies")

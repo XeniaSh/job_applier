@@ -511,11 +511,12 @@ class _FakeTelegram:
     def __init__(self, chat_id: str = "222", *, fail: bool = False) -> None:
         self.chat_id = chat_id
         self.fail = fail
+        self.error: Exception | None = None  # default: an explicit Telegram refusal (definitely not delivered)
         self.cards: list[object] = []
 
     def send_vacancy_card(self, card: object) -> TelegramMessageRef:
         if self.fail:
-            raise TelegramRequestError("send failed")
+            raise self.error or TelegramRequestError("send failed", http_status=400, error_code=400)
         self.cards.append(card)
         return TelegramMessageRef(chat_id=self.chat_id, message_id=len(self.cards))
 
@@ -1531,7 +1532,8 @@ def test_successful_send_with_save_sent_failure_does_not_block_or_resend(monkeyp
     assert {getattr(card, "external_id") for card in telegram.cards} == {"persist-1", "persist-2"}
     assert "persist-1" in deliveries.save_sent_calls
     assert "persist-2" in deliveries.save_sent_calls
-    assert inner.get_message_ref(source=first.source, external_id="persist-1", chat_id="222") is None
+    # The send claim persisted before the request survives the failed save: never re-sent after a restart.
+    assert inner.get_send_claim(source=first.source, external_id="persist-1", chat_id="222") == "TARGET_SEND_PENDING"
     assert inner.get_message_ref(source=second.source, external_id="persist-2", chat_id="222") is not None
 
     second_cycle, _, telegram, deliveries = _run_cycle(
@@ -1547,7 +1549,7 @@ def test_successful_send_with_save_sent_failure_does_not_block_or_resend(monkeyp
     assert second_cycle.sent == 0
     assert second_cycle.send_errors == 0
     assert len(telegram.cards) == 2
-    assert inner.get_message_ref(source=first.source, external_id="persist-1", chat_id="222") is None
+    assert inner.get_send_claim(source=first.source, external_id="persist-1", chat_id="222") == "TARGET_SEND_PENDING"
 
 
 # --- TASK-089: provider-level funnel diagnostics -----------------------------

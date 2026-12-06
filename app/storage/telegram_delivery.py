@@ -24,6 +24,12 @@ STATUS_APPLIED = "APPLIED"
 # Unconfirmed send ownership (message_id 0); never counted as a delivery in history.
 STATUS_SEND_PENDING = "SEND_PENDING"
 SEND_CLAIM_STALE_SECONDS = 600
+# Target Companies send ownership (message_id 0), persisted before the Telegram request. Never taken over
+# automatically: PENDING left behind means the sender died mid-send (Telegram may have accepted the card);
+# UNCERTAIN means the send raised an ambiguous error. Both resolve only through the operator command.
+STATUS_TARGET_SEND_PENDING = "TARGET_SEND_PENDING"
+STATUS_TARGET_SEND_UNCERTAIN = "TARGET_SEND_UNCERTAIN"
+TARGET_SEND_CLAIM_STATUSES = (STATUS_TARGET_SEND_PENDING, STATUS_TARGET_SEND_UNCERTAIN)
 ALLOWED_STATUSES = {
     STATUS_SENT,
     STATUS_SKIPPED,
@@ -243,6 +249,47 @@ class TelegramDeliveryStorage:
             conn.execute("delete from telegram_deliveries where source = ? and external_id = ? and chat_id = ? "
                          "and message_id = 0 and status = ?", (source, external_id, str(chat_id), status))
             conn.commit()
+
+    def get_send_claim(self, *, source: str, external_id: str, chat_id: str) -> str | None:
+        """Status of an unconfirmed send placeholder (message_id 0), or None."""
+        with self._connect() as conn:
+            row = conn.execute("select status from telegram_deliveries where source = ? and external_id = ? "
+                               "and chat_id = ? and message_id = 0", (source, external_id, str(chat_id))).fetchone()
+        return row[0] if row else None
+
+    def mark_send_claim_uncertain(self, *, source: str, external_id: str, chat_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute("update telegram_deliveries set status = ? where source = ? and external_id = ? "
+                         "and chat_id = ? and message_id = 0 and status = ?",
+                         (STATUS_TARGET_SEND_UNCERTAIN, source, external_id, str(chat_id), STATUS_TARGET_SEND_PENDING))
+            conn.commit()
+
+    def list_target_send_claims(self) -> list[tuple[str, str, str, str, str]]:
+        """(source, external_id, chat_id, status, claimed_at) of unresolved Target Companies send claims."""
+        marks = ",".join("?" * len(TARGET_SEND_CLAIM_STATUSES))
+        with self._connect() as conn:
+            return [tuple(row) for row in conn.execute(
+                f"select source, external_id, chat_id, status, sent_at from telegram_deliveries "
+                f"where message_id = 0 and status in ({marks}) order by sent_at", TARGET_SEND_CLAIM_STATUSES)]
+
+    def resolve_target_send_claim(self, *, source: str, external_id: str, chat_id: str, delivered: bool,
+                                  message_id: int = 0) -> bool:
+        """Operator decision after checking Telegram. Delivered: record SENT (history too); not delivered:
+        remove the placeholder so a later ordinary cycle may deliver it. False if no such claim exists."""
+        marks = ",".join("?" * len(TARGET_SEND_CLAIM_STATUSES))
+        with self._connect() as conn:
+            where = (f"where source = ? and external_id = ? and chat_id = ? and message_id = 0 "
+                     f"and status in ({marks})")
+            params = (source, external_id, str(chat_id), *TARGET_SEND_CLAIM_STATUSES)
+            if delivered:
+                cursor = conn.execute(f"update telegram_deliveries set status = ?, message_id = ? {where}",
+                                      (STATUS_SENT, int(message_id), *params))
+            else:
+                cursor = conn.execute(f"delete from telegram_deliveries {where}", params)
+            conn.commit()
+        if cursor.rowcount and delivered:
+            self.mark_history_status(source=source, external_id=external_id, status="SENT", timestamp_field="sent_at")
+        return cursor.rowcount > 0
 
     def delete_delivery(self, source: str, external_id: str) -> bool:
         with self._connect() as conn:

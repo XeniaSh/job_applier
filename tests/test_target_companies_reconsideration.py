@@ -353,3 +353,14 @@ def test_gaps_covered_by_verified_experience_need_fresh_analysis_for_ai_roles(wo
     world.observe({"1"})
     candidate = by_id(world.assess(), 1)
     assert candidate.assessment.group == rc.B and "skill-gap" in candidate.assessment.rules
+
+
+def test_unresolved_send_claim_blocks_reconsideration_until_the_operator_resolves_it(world):
+    world.cache.add(vacancy(1), evaluation())
+    world.observe({"1"})
+    world.storage.claim_send(source=SOURCE, external_id="1", chat_id="222", status="TARGET_SEND_UNCERTAIN")
+    selected = recon.select(world.assess(), ids={"1"}, rule=None)
+    counts = world.execute(selected, retry=True)
+    assert counts["sent"] == 0 and world.telegram.cards == [] and "resolve-target-delivery" in selected[0].result
+    world.storage.resolve_target_send_claim(source=SOURCE, external_id="1", chat_id="222", delivered=False)
+    assert world.execute(recon.select(world.assess(), ids={"1"}, rule=None))["sent"] == 1

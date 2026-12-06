@@ -252,6 +252,12 @@ def execute(selected: list[Candidate], *, limit: int, deliveries, chat_id, teleg
         key = state_key(vacancy.source, str(vacancy.external_id))
         record = json.loads(deliveries.get_state(key) or "{}")
         digest = vacancy_description_hash(vacancy)
+        claim = cli._target_company_send_claim(deliveries, vacancy, chat_id)
+        if claim is not None:
+            candidate.result = (f"unresolved send claim ({claim}): confirm in Telegram, then "
+                                "resolve-target-delivery --delivered or --not-delivered")
+            counts["skipped"] += 1
+            continue
         if record.get("status") == "SENT" or cli._target_company_already_delivered(
                 deliveries, source=vacancy.source, external_id=vacancy.external_id, chat_id=chat_id):
             candidate.result = "already sent"
