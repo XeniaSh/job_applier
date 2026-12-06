@@ -7742,6 +7742,26 @@ def _salary_reply(*, client, storage, vacancy, market, texts: tuple[str, ...], c
     return "done", ""
 
 
+def _salary_employer_reply(*, client, storage, vacancy, chat_id: str, card_id: int, texts: tuple[str, ...],
+                           today: date | None) -> bool:
+    """Employer-stated compensation is shown even when no market can be resolved (no LLM)."""
+    from app.salary_estimates import estimate_salary, format_recommendation, hh_salary_text, load_benchmarks, recommend_salary
+
+    record = storage.get_prepare_cache(vacancy.source, vacancy.external_id) or {}
+    estimate = estimate_salary(title=vacancy.title, company=vacancy.company, location=vacancy.location,
+                               description="\n\n".join(texts), source=vacancy.source,
+                               stated_texts=(hh_salary_text(record.get("visible_text")), record.get("snippet")),
+                               registry=load_benchmarks(), today=today or datetime.now(timezone.utc).date())
+    recommendation = recommend_salary(estimate)
+    if recommendation is None or recommendation.source != "employer":
+        return False
+    change = TelegramInlineButton(text="🌍 Изменить рынок", callback_data=_callback_data(
+        SALARY_ACTION, map_source_to_code(vacancy.source), vacancy.external_id, action_id="m"))
+    client.send_text_message(format_recommendation(recommendation, title=vacancy.title), chat_id=chat_id,
+                             reply_to_message_id=card_id or None, parse_mode="HTML", buttons=[[change]])
+    return True
+
+
 def _process_salary_input(*, client, storage, source: str, external_id: str, chat_id: str, card_id: int, text: str,
                           analysis_cache=None, today: date | None = None) -> tuple[str, str]:
     """User input for a salary market: a country/format reply or a pasted description."""
@@ -7828,6 +7848,11 @@ def _send_salary_estimate(*, client, storage, source: str, external_id: str, cha
                                         descriptions=_salary_texts(storage, source, external_id, vacancy, data),
                                         confirmed=SalaryMarket.from_json(data.get("market")))
             if resolution.market is None:
+                if _salary_employer_reply(client=client, storage=storage, vacancy=vacancy, chat_id=chat_id,
+                                          card_id=message_id, today=today,
+                                          texts=_salary_texts(storage, source, external_id, vacancy, data)):
+                    answer("Оценка зарплаты отправлена")  # the employer's own figure needs no market
+                    return
                 handler.open(source=source, external_id=external_id, chat_id=chat_id, card_id=message_id,
                              text=resolution.question or PROMPT_TEXT, user_id=user_id)
                 answer("Укажите страну или вставьте описание")

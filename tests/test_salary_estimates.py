@@ -224,7 +224,7 @@ def test_salary_module_is_not_used_by_discovery_or_routing():
              and any(isinstance(n, ast.ImportFrom) and n.module in {"app.salary_estimates", "app.salary_market"}
                      for n in ast.walk(node))}
     # Only the on-demand Telegram Salary action uses the salary modules.
-    assert users == {"_salary_reply", "_process_salary_input", "_send_salary_estimate"}
+    assert users == {"_salary_reply", "_salary_employer_reply", "_process_salary_input", "_send_salary_estimate"}
 
 
 # --- One recommended expectation (Telegram Salary button) ----------------------------

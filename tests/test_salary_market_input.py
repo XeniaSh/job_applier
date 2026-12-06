@@ -391,3 +391,36 @@ def test_salary_never_changes_delivery_routing_or_application_state(tmp_path, mo
     env.reply(None, "Worldwide remote", message_id=901)
     env.fire()
     assert snapshot() == before and env.llm_calls[0]["market_kind"] == "worldwide"
+
+
+def test_employer_salary_is_shown_even_when_the_market_is_unknown(tmp_path, monkeypatch):
+    env = SalaryEnv(tmp_path, monkeypatch)
+    env.add(location="Remote", description="Compensation: $8,000 - $10,000 per month. Backend services.")
+    env.salary()
+    (result,) = env.results()
+    assert env.llm_calls == [] and "employer's stated salary" in result
+    assert not any(t.startswith("Укажите") for t, _ in env.client.messages)  # no market question needed
+
+
+def test_concurrent_presses_make_one_llm_request(tmp_path, monkeypatch):
+    import threading
+
+    env = SalaryEnv(tmp_path, monkeypatch)
+    env.add(location="Berlin, Germany")
+    started, release = threading.Event(), threading.Event()
+
+    def slow_llm(request):
+        env.llm_calls.append(request)
+        started.set()
+        release.wait(timeout=5)
+        return json.dumps({"amount": 80000, "currency": "EUR", "period": "year", "basis": "gross"})
+
+    monkeypatch.setattr(cli, "_approximate_salary_with_llm", slow_llm)
+    first = threading.Thread(target=env.salary)
+    first.start()
+    assert started.wait(timeout=5)
+    env.salary()  # a second press while the first request is running
+    assert env.client.answers[-1] == "Оценка уже рассчитывается."
+    release.set()
+    first.join(timeout=5)
+    assert len(env.llm_calls) == 1 and len(env.results()) == 1
