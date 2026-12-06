@@ -1945,6 +1945,11 @@ def _run_target_companies_cycle(
         *datacom_watch_result.errors,
     ]
 
+    availability_counts, unavailable = _update_target_company_availability(
+        deliveries, analysis_cache, watched_vacancies,
+        (("greenhouse", greenhouse_watch_result), ("lever", lever_watch_result), ("ashby", ashby_watch_result),
+         ("workable", datacom_watch_result), ("smartrecruiters", smartrecruiters_watch_result)))
+
     provider_funnels: dict[str, _ProviderFunnelCounts] = {
         "greenhouse": _ProviderFunnelCounts(
             configured_companies=len(greenhouse_companies),
@@ -1985,7 +1990,11 @@ def _run_target_companies_cycle(
     dropped_domain_policy = 0
     dropped_retained = 0
     policy_cache_changed = False
+    dropped_unavailable = 0
     for vacancy in watched_vacancies:
+        if (vacancy.source, str(vacancy.external_id)) in unavailable:
+            dropped_unavailable += 1  # explicitly closed or past its deadline: no analysis, no delivery
+            continue
         if excluded_domain_reason(company=vacancy.company, source=vacancy.source,
                                   text=vacancy.description or "", policy=domain_policy):
             dropped_domain_policy += 1
@@ -2123,6 +2132,8 @@ def _run_target_companies_cycle(
         f"send_errors={result.send_errors}",
         component="main",
     )
+    _run_log("Target companies availability: " + " ".join(f"{k}={v}" for k, v in availability_counts.items())
+             + f" dropped_unavailable={dropped_unavailable}", component="main")
     for provider_name in ("greenhouse", "lever", "ashby", "smartrecruiters"):
         _log_provider_funnel(provider_name, provider_funnels[provider_name])
     if datacom_companies:
@@ -2140,6 +2151,54 @@ def _run_target_companies_cycle(
             except Exception:  # noqa: BLE001
                 pass
     return result
+
+
+_WATCH_SOURCE_PREFIX = {"greenhouse": "target_company:greenhouse", "lever": "target_company:lever",
+                        "ashby": "target_company:ashby", "smartrecruiters": "target_company:smartrecruiters"}
+
+
+def _update_target_company_availability(deliveries, analysis_cache, watched_vacancies, results,
+                                        now: datetime | None = None) -> tuple[dict[str, int], set[tuple[str, str]]]:
+    """Availability from responses discovery already fetched; never an extra request or LLM call.
+
+    Complete, successful boards update presence for tracked identities (title-matched now, or cached
+    before); failed boards only record the failure. Explicit closure or a passed deadline in a listed
+    vacancy's text marks it and excludes it from analysis and delivery. Errors here never stop discovery.
+    """
+    from app.company_watch.availability import AvailabilityStore, explicit_state
+
+    counts = {"boards_ok": 0, "boards_failed": 0, "open": 0, "absent_once": 0, "closed": 0, "reopened": 0,
+              "explicit_closed": 0, "expired": 0}
+    unavailable: set[tuple[str, str]] = set()
+    try:
+        store = AvailabilityStore(deliveries)
+        tracked: dict[str, set[str]] = analysis_cache.identities_by_source()
+        for vacancy in watched_vacancies:
+            tracked.setdefault(vacancy.source, set()).add(str(vacancy.external_id))
+        for provider, result in results:
+            for source, ids in (getattr(result, "seen_ids", None) or {}).items():
+                observed = store.observe_board(source, ids, tracked.get(source, set()), now=now)
+                counts["boards_ok"] += 1
+                for key in ("open", "absent_once", "closed", "reopened"):
+                    counts[key] += observed[key]
+            for error in getattr(result, "errors", []) or []:
+                slug = getattr(error, "slug", None)
+                source = ("target_company:workable:datacom1" if provider == "workable"
+                          else f"{_WATCH_SOURCE_PREFIX[provider]}:{slug.lower() if provider in {'ashby', 'smartrecruiters'} else slug}"
+                          if slug else None)
+                if source:
+                    store.board_failed(source, now=now)
+                counts["boards_failed"] += 1
+        today = (now or datetime.now(timezone.utc)).date()
+        for vacancy in watched_vacancies:
+            state, reason = explicit_state(vacancy.description or "", today)
+            if state:
+                store.mark_explicit(vacancy.source, str(vacancy.external_id), state, reason, now=now)
+                unavailable.add((vacancy.source, str(vacancy.external_id)))
+                counts["explicit_closed" if state == "CLOSED" else "expired"] += 1
+    except Exception as exc:  # noqa: BLE001 - availability is advisory; discovery continues
+        _run_log(f"Target companies availability skipped: {type(exc).__name__}", component="main")
+    return counts, unavailable
 
 
 def _should_send_target_company_item(item: _TargetCompanyAnalysisItem) -> bool:
@@ -2897,10 +2956,18 @@ def deliver_stored_vacancy(
         typer.secho(f"Refused: {exc}", err=True, fg=typer.colors.RED)
         raise typer.Exit(code=2) from exc
     closed = stored_delivery.habr_expired(db_path.parent / "habr", external_id) if source == "habr" else None
+    tracked = None
+    if source.startswith("target_company:"):
+        from app.company_watch.availability import CLOSED, EXPIRED, AvailabilityStore
+        tracked = AvailabilityStore(TelegramDeliveryStorage(db_path)).get(source, external_id)
+        if tracked.state in {CLOSED, EXPIRED}:
+            closed = True  # confirmed by job-board evidence; UNKNOWN keeps the previous behaviour
     assessment = stored_delivery.assess_stored_vacancy(
         stored, chat_id=chat_id, overrides=overrides, constraints=constraints, policy=load_domain_policy(),
         closed=closed, companies=_priority_companies())
-    availability = ("closed/expired (stored source state)" if closed else
+    availability = (f"{tracked.state.lower()} ({tracked.reason}; last confirmed {tracked.last_seen or 'never'})"
+                    if tracked is not None else
+                    "closed/expired (stored source state)" if closed else
                     "unknown (Habr detail page last seen open in stored state; recheck before applying)"
                     if closed is False else "unknown")
     vacancy = stored.vacancy

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import logging
 from urllib.parse import urlparse, urlsplit
 
@@ -34,6 +34,9 @@ class AshbyWatchResult:
     vacancies: list[NormalizedVacancy]
     errors: list[AshbyCompanyError]
     raw_fetched: int = 0
+    # source -> every job id of a complete, successful board response (before the title filter);
+    # failed or partial boards are absent, so availability is never inferred from them.
+    seen_ids: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 class AshbyCollectionError(Exception):
@@ -69,6 +72,7 @@ class AshbyTargetWatcher:
         vacancies: list[NormalizedVacancy] = []
         errors: list[AshbyCompanyError] = []
         raw_fetched = 0
+        self._seen_ids: dict[str, frozenset[str]] = {}
         with build_ashby_http_client(
             timeout_seconds=self._timeout_seconds,
             user_agent=self._user_agent,
@@ -104,7 +108,8 @@ class AshbyTargetWatcher:
                             error_type=type(exc).__name__,
                         )
                     )
-        return AshbyWatchResult(vacancies=vacancies, errors=errors, raw_fetched=raw_fetched)
+        return AshbyWatchResult(vacancies=vacancies, errors=errors, raw_fetched=raw_fetched,
+                                seen_ids=dict(self._seen_ids))
 
     def _watch_company(
         self,
@@ -117,14 +122,18 @@ class AshbyTargetWatcher:
         jobs = fetch_ashby_jobs(slug, client=client)
         collected: list[NormalizedVacancy] = []
         raw_fetched = 0
+        seen: set[str] = set()
         for item in jobs:
             vacancy = ashby_job_to_normalized(item, source=source, company=company.name)
             if vacancy is None:
                 continue
             raw_fetched += 1
+            seen.add(str(vacancy.external_id))
             if not passes_role_prefilter(vacancy, company):
                 continue
             collected.append(vacancy)
+        if hasattr(self, "_seen_ids"):
+            self._seen_ids[source] = frozenset(seen)  # reached only after a successful board response
         return collected, raw_fetched
 
 

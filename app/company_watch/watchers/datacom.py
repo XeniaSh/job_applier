@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import re
 from urllib.parse import urlsplit
@@ -32,6 +32,9 @@ class DatacomWatchResult:
     vacancies: list[NormalizedVacancy]
     errors: list[DatacomCompanyError]
     raw_fetched: int = 0
+    # source -> every job id of a complete, successful board response (before the title filter);
+    # failed or partial boards are absent, so availability is never inferred from them.
+    seen_ids: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 def is_datacom_target(company: TargetCompany) -> bool:
@@ -146,7 +149,9 @@ class DatacomTargetWatcher:
             jobs = payload["jobs"]
             if len(jobs) > _MAX_ROWS:
                 raise ValueError("Datacom feed exceeds row limit")
-            return DatacomWatchResult(datacom_jobs_to_normalized(jobs, company), [], len(jobs))
+            ids = frozenset(row["shortcode"] for row in jobs if isinstance(row, dict) and isinstance(row.get("shortcode"), str))
+            return DatacomWatchResult(datacom_jobs_to_normalized(jobs, company), [], len(jobs),
+                                      seen_ids={DATACOM_SOURCE: ids})
         except (httpx.HTTPError, ValueError, TypeError) as exc:
             # Do not put public response bodies or exception values in logs.
             return DatacomWatchResult([], [DatacomCompanyError("Datacom", f"Public feed failed: {type(exc).__name__}")])

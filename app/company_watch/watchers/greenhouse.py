@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import logging
 import re
 import time
@@ -43,6 +43,9 @@ class GreenhouseWatchResult:
     vacancies: list[NormalizedVacancy]
     errors: list[GreenhouseCompanyError]
     raw_fetched: int = 0
+    # source -> every job id of a complete, successful board response (before the title filter);
+    # failed or partial boards are absent, so availability is never inferred from them.
+    seen_ids: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 class GreenhouseTargetWatcher:
@@ -70,6 +73,7 @@ class GreenhouseTargetWatcher:
         vacancies: list[NormalizedVacancy] = []
         errors: list[GreenhouseCompanyError] = []
         raw_fetched = 0
+        self._seen_ids: dict[str, frozenset[str]] = {}
         pending_delay = False
         with build_greenhouse_http_client(
             timeout_seconds=self._timeout_seconds,
@@ -101,6 +105,7 @@ class GreenhouseTargetWatcher:
             vacancies=vacancies,
             errors=errors,
             raw_fetched=raw_fetched,
+            seen_ids=dict(self._seen_ids),
         )
 
     def _watch_company(
@@ -114,6 +119,7 @@ class GreenhouseTargetWatcher:
         jobs = self._fetch_board_jobs(board, client=client)
         collected: list[NormalizedVacancy] = []
         raw_fetched = 0
+        seen: set[str] = set()
         for item in jobs:
             # The role prefilter reads only the title, so check it on a description-less
             # probe first: the HTML-to-text conversion then runs only for the ~10% of
@@ -126,11 +132,14 @@ class GreenhouseTargetWatcher:
             if probe is None:
                 continue
             raw_fetched += 1
+            seen.add(str(probe.external_id))
             if not passes_role_prefilter(probe, company):
                 continue
             vacancy = greenhouse_job_to_normalized(item, source=source, company=company.name)
             if vacancy is not None:
                 collected.append(vacancy)
+        if hasattr(self, "_seen_ids"):
+            self._seen_ids[source] = frozenset(seen)  # reached only after a successful board response
         return collected, raw_fetched
 
     def _fetch_board_jobs(self, board: str, *, client: httpx.Client) -> list[object]:

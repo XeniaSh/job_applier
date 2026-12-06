@@ -60,6 +60,15 @@ class TargetCompanyAnalysisCache:
             loaded[key] = item
         self._entries = loaded
 
+    def identities_by_source(self) -> dict[str, set[str]]:
+        """Cached vacancy identities per board (for availability tracking)."""
+        found: dict[str, set[str]] = {}
+        for entry in self._entries.values():
+            source, external_id = entry.get("source"), entry.get("external_id")
+            if isinstance(source, str) and external_id is not None:
+                found.setdefault(source, set()).add(str(external_id))
+        return found
+
     def get(self, vacancy: NormalizedVacancy) -> CachedTargetCompanyAnalysis | None:
         entry = self._entries.get(_vacancy_key(vacancy))
         if entry is None:

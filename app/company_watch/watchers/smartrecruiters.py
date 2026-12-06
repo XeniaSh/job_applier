@@ -61,6 +61,9 @@ class SmartRecruitersWatchResult:
     pages_fetched: int = 0
     pages_truncated: bool = False
     detail_truncated: bool = False
+    # source -> every job id of a complete, successful board response (before the title filter);
+    # failed or partial boards are absent, so availability is never inferred from them.
+    seen_ids: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 class SmartRecruitersCollectionError(Exception):
@@ -148,6 +151,7 @@ class SmartRecruitersTargetWatcher:
         job_errors: list[SmartRecruitersJobError] = []
         raw_fetched = 0
         unique_count = 0
+        self._seen_ids: dict[str, frozenset[str]] = {}
         duplicate_count = 0
         title_matched_count = 0
         detail_fetched_count = 0
@@ -210,6 +214,7 @@ class SmartRecruitersTargetWatcher:
                     vacancies.append(vacancy)
 
         return SmartRecruitersWatchResult(
+            seen_ids=dict(self._seen_ids),
             vacancies=vacancies,
             errors=errors,
             job_errors=job_errors,
@@ -250,6 +255,8 @@ class SmartRecruitersTargetWatcher:
             identified += 1
             unique_rows.setdefault(identity, row)
         duplicate_count = identified - len(unique_rows)
+        if page_result.error is None and not page_result.truncated and hasattr(self, "_seen_ids"):
+            self._seen_ids[source] = frozenset(unique_rows)  # complete, successful listing only
 
         matches: list[tuple[str, dict[str, object]]] = []
         for identity, row in unique_rows.items():
