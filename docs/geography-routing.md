@@ -64,3 +64,20 @@ cache on later days while open. Most recently published, then highest score,
 first. Cards start with "Strong technical match. Visa sponsorship and employment
 eligibility are not confirmed." and keep the normal actions. New Zealand,
 worldwide-remote and explicitly supported vacancies keep their ordinary route.
+
+## Targeted reconsideration of historical decisions
+
+`python -m app reconsider-target-companies --limit N` (dry run by default) classifies every
+listed Target Companies vacancy that has a stored analysis: **A** deterministic correction
+with no LLM call (a language blocker that the current description, skills profile and verified
+experience no longer produce, re-scored exactly from the stored score components; or a
+routing change such as the review lane), **B** promising but needing one fresh analysis,
+**C** mismatch or still excluded (specialist ML/data/trading/security roles, remaining
+language or frontend gaps, domain, refusal, work rights, geography that would hold even a
+strong result), **D** closed/stale (OPEN within 24 h required), **E** delivered, applied,
+skipped or a repost. `--execute` needs explicit `--id` values or one `--rule`
+(`language-blocker`, `skill-gap`, `stack`, `geography`) and is the explicit authorization for
+historical vacancies: it uses the ordinary delivery path, the review lane's daily quota (the
+activation boundary is never reset), records `reconsideration:<source>:<id>` audit entries
+(CLAIMED, SENT, FAILED, ANALYZED), never sends twice and never writes the analysis cache.
+Paid analysis needs `--allow-analysis`; a stored fresh analysis is reused.

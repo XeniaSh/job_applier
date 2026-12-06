@@ -3036,6 +3036,70 @@ def linkedin_manual_review_preview() -> None:
     typer.echo("Totals: " + " ".join(f"{k}={v}" for k, v in sorted(report.counts().items())))
 
 
+@app.command("reconsider-target-companies")
+def reconsider_target_companies(
+    ids: list[str] = typer.Option([], "--id", help="Vacancy identity (<source>:<id> or bare id); repeatable"),
+    rule: str | None = typer.Option(None, "--rule", help="Select A/B candidates affected by one corrected rule: "
+                                    "language-blocker, skill-gap, stack or geography"),
+    limit: int = typer.Option(..., "--limit", min=1, max=10, help="Mandatory maximum number of sends/analyses"),
+    execute_run: bool = typer.Option(False, "--execute/--dry-run", help="Default: read-only dry run"),
+    allow_analysis: bool = typer.Option(False, "--allow-analysis", help="Permit paid analysis for group B"),
+    retry_interrupted: bool = typer.Option(False, "--retry-interrupted", help="Retry CLAIMED (interrupted) vacancies"),
+    show: str = typer.Option("AB", "--show", help="Groups to list in the report (e.g. ABCDE)"),
+    db_path: Path = typer.Option(Path("data/jobs.db"), "--db", hidden=True),
+) -> None:
+    """Reconsider stored Target Companies decisions under the current policies.
+
+    Dry run: classifies every listed vacancy with a stored analysis into A (deterministic, no LLM),
+    B (needs one fresh analysis), C (mismatch/excluded), D (closed/stale) and E (delivered, applied,
+    skipped or repost); no writes, sends or LLM calls. --execute needs --id or --rule and is the
+    explicit authorization for historical vacancies; it uses the ordinary delivery path and the
+    review lane's daily quota, and never writes the analysis cache.
+    """
+    import app.reconsider_target_companies as recon
+    from app.company_watch.reconsideration import GROUP_LABELS, RULES
+
+    if rule is not None and rule not in RULES:
+        typer.echo(f"Unknown rule {rule!r}; expected one of {', '.join(RULES)}")
+        raise typer.Exit(2)
+    if execute_run and not (ids or rule):
+        typer.echo("--execute requires explicit --id values or one --rule")
+        raise typer.Exit(2)
+    settings = Settings()
+    deliveries = TelegramDeliveryStorage(db_path)
+    chat_id = _telegram_destination_chat_id(settings, TelegramDestination.TARGET_COMPANIES)
+    loaded = load_target_companies_config(DEFAULT_TARGET_COMPANIES_PATH)
+    policy = load_domain_policy(DEFAULT_TARGET_COMPANIES_PATH.parent / "discovery_policy.yaml")
+    allowed = [c for c in loaded.companies if not excluded_domain_reason(company=c.name, policy=policy)]
+    by_name = {c.name.casefold(): c for c in allowed}
+    constraints = load_candidate_constraints(DEFAULT_CANDIDATE_CONSTRAINTS_PATH)
+    cache = TargetCompanyAnalysisCache(DEFAULT_TARGET_COMPANY_ANALYSIS_CACHE_PATH)
+    cache.load()
+    lane_limit = settings.target_companies_review_daily_limit
+    candidates = recon.assess(listings=recon.collect_listings(allowed), cache=cache, deliveries=deliveries,
+                              chat_id=chat_id, constraints=constraints, companies_by_name=by_name,
+                              domain_policy=policy, lane_limit=lane_limit)
+    selected = recon.select(candidates, ids=set(ids), rule=rule)
+    counts: dict[str, int] = {}
+    if execute_run:
+        counts = recon.execute(
+            selected, limit=limit, deliveries=deliveries, chat_id=chat_id,
+            telegram_client=_telegram_client_for(settings, TelegramDestination.TARGET_COMPANIES), settings=settings,
+            allow_analysis=allow_analysis, analyzer_factory=lambda: build_analyzer(settings),
+            reassess=lambda c, fresh: recon.reassess_with(c, fresh, constraints=constraints,
+                                                          companies_by_name=by_name, lane_limit=lane_limit),
+            retry_interrupted=retry_interrupted)
+    groups = {g: sum(1 for c in candidates if c.assessment.group == g) for g in GROUP_LABELS}
+    typer.echo("Reconsideration " + ("EXECUTE" if execute_run else "DRY RUN (no writes, sends or LLM calls)"))
+    typer.echo("Groups: " + " | ".join(f"{g} {GROUP_LABELS[g]}: {n}" for g, n in groups.items()))
+    for candidate in candidates:
+        if candidate.assessment.group in show.upper() or candidate in selected:
+            typer.echo(recon.describe(candidate))
+    paid = [c for c in selected if c.assessment.needs_llm][:limit] if selected else []
+    typer.echo(f"Selected: {len(selected)} | paid analyses this batch: {len(paid) if allow_analysis or not execute_run else 0}"
+               + (" | " + " ".join(f"{k}={v}" for k, v in counts.items()) if counts else ""))
+
+
 @app.command("deliver-stored-vacancy")
 def deliver_stored_vacancy(
     source: str = typer.Option(..., "--source", help="hh-email, habr or linkedin-email"),

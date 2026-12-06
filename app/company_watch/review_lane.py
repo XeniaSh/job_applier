@@ -67,8 +67,13 @@ def _timestamp(value: str | None) -> float:
 
 def assess_review_lane(*, vacancy, evaluation, feasibility, selection, recommendation, domain_reason: str | None,
                        history_status: str | None, delivered: bool, availability: tuple[bool, str],
-                       analyzed_at: str | None, activated_at: str | None) -> ReviewAssessment:
-    """Whether a RETAIN vacancy may use the review lane, with the deciding reason."""
+                       analyzed_at: str | None, activated_at: str | None,
+                       historical_authorized: bool = False) -> ReviewAssessment:
+    """Whether a RETAIN vacancy may use the review lane, with the deciding reason.
+
+    ``historical_authorized`` is passed only by the explicit, operator-authorized reconsideration
+    command for named vacancies; it skips the activation-time check alone (never the boundary itself).
+    """
     if not vacancy.source.startswith("target_company:"):
         return ReviewAssessment(False, "not a Target Companies vacancy")
     if delivered or history_status in {"APPLIED", "SKIPPED"}:
@@ -94,7 +99,7 @@ def assess_review_lane(*, vacancy, evaluation, feasibility, selection, recommend
     available, why = availability
     if not available:
         return ReviewAssessment(False, f"availability: {why}")
-    if not activated_at or not analyzed_at or analyzed_at < activated_at:
+    if not historical_authorized and (not activated_at or not analyzed_at or analyzed_at < activated_at):
         return ReviewAssessment(False, "analysed before the lane was activated (historical; use reconsideration)")
     rank = (-_timestamp(vacancy.published_at), -(evaluation.match_percentage or 0.0))
     return ReviewAssessment(True, f"strong match in {', '.join(sorted(countries))}; sponsorship not stated", rank)
