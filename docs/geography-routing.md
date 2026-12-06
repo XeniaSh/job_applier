@@ -91,4 +91,7 @@ Telegram accepts the card cannot cause a re-send. An ambiguous error (timeout, u
 keeps it as `TARGET_SEND_UNCERTAIN` (a review-lane slot stays reserved); an explicit Telegram refusal
 releases it for a later cycle. `resolve-target-delivery` lists unresolved claims; after checking the
 chat, `resolve-target-delivery <source>:<id> --delivered [--message-id N]` records the card and
-`--not-delivered` removes the claim so a later cycle may deliver it.
+`--not-delivered` removes the claim so a later cycle may deliver it. The command runs under the same
+delivery lock (an in-flight send is never shown or resolved). `--not-delivered` releases the vacancy's
+review-lane slot only from today's ledger; an earlier day's ledger is never changed. Unresolved claims
+never set the history `sent_at`, so they are not counted as delivered in `application-stats`.

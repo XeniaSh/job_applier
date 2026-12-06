@@ -3114,11 +3114,18 @@ def resolve_target_delivery(
     """Resolve a Target Companies send interrupted or failed ambiguously (never retried automatically).
 
     --delivered records the card as sent; --not-delivered removes the claim so a later ordinary cycle
-    (or reconsideration with --retry-interrupted) may deliver it. Never sends anything itself.
+    (or reconsideration with --retry-interrupted) may deliver it. Never sends anything itself. Runs under
+    the delivery lock, so an in-flight send (claim -> Telegram -> record) is never shown or resolved.
+    Review-lane quota: --delivered changes nothing; --not-delivered releases the vacancy's slot only if
+    it is in today's ledger (an earlier day's slot is history; a later re-delivery reserves normally).
     """
+    from app.company_watch.manual_review import ManualReviewQuota
+    from app.company_watch.review_lane import QUOTA_KEY
+
     deliveries = TelegramDeliveryStorage(db_path)
     if identity is None:
-        claims = deliveries.list_target_send_claims()
+        with _target_company_delivery_lock(deliveries):
+            claims = deliveries.list_target_send_claims()
         for source, external_id, chat, status, claimed_at in claims:
             typer.echo(f"{status:22} {claimed_at} {source}:{external_id} chat={chat}")
         typer.echo(f"Unresolved Target Companies send claims: {len(claims)}")
@@ -3127,9 +3134,16 @@ def resolve_target_delivery(
         typer.echo("Choose --delivered or --not-delivered after checking Telegram")
         raise typer.Exit(2)
     source, _, external_id = identity.rpartition(":")
-    chat_id = _telegram_destination_chat_id(Settings(), TelegramDestination.TARGET_COMPANIES)
-    if not source or not deliveries.resolve_target_send_claim(source=source, external_id=external_id, chat_id=chat_id,
-                                                             delivered=delivered, message_id=message_id):
+    settings = Settings()
+    chat_id = _telegram_destination_chat_id(settings, TelegramDestination.TARGET_COMPANIES)
+    with _target_company_delivery_lock(deliveries):
+        resolved = bool(source) and deliveries.resolve_target_send_claim(
+            source=source, external_id=external_id, chat_id=chat_id, delivered=delivered, message_id=message_id)
+        if resolved and not delivered:
+            ManualReviewQuota(deliveries, limit=int(settings.target_companies_review_daily_limit or 0),
+                              state_key=QUOTA_KEY, timezone_name=settings.linkedin_manual_review_timezone
+                              ).release(identity)
+    if not resolved:
         typer.echo(f"No unresolved send claim for {identity}")
         raise typer.Exit(1)
     typer.echo(f"{identity}: " + ("recorded as delivered" if delivered else "claim removed; may be delivered again"))

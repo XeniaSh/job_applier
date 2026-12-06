@@ -108,3 +108,95 @@ def test_definite_review_lane_failure_releases_its_slot(world):  # noqa: F811
     assert world.run([item("1")], limit=1)["send_errors"] == 1
     world.telegram.fail = False
     assert world.run([item("2")], limit=1)["sent"] == 1
+
+
+def _uncertain_claim(monkeypatch, tmp_path):
+    from tests.test_run_target_companies import _FakeTelegram
+
+    telegram = _FakeTelegram(fail=True)
+    telegram.error = TelegramRequestError("read timeout")
+    _, _, telegram, storage = cycle(monkeypatch, tmp_path, telegram=telegram)
+    assert storage.get_send_claim(source=SOURCE, external_id="1", chat_id="222") == "TARGET_SEND_UNCERTAIN"
+    telegram.fail = False
+    return telegram, storage
+
+
+def _quota(storage, *, clock=None):
+    import time
+
+    from app.company_watch.manual_review import ManualReviewQuota
+    from app.company_watch.review_lane import QUOTA_KEY
+
+    return ManualReviewQuota(storage, limit=5, state_key=QUOTA_KEY, timezone_name="Pacific/Auckland",
+                             clock=clock or time.time)
+
+
+def _resolve(tmp_path, *args):
+    return CliRunner().invoke(cli.app, ["resolve-target-delivery", f"{SOURCE}:1", *args,
+                                        "--db-path", str(tmp_path / "jobs.db")])
+
+
+def test_unresolved_claims_never_count_as_sent_or_in_funnel_statistics(monkeypatch, tmp_path):
+    from app.storage.application_reporting import ApplicationReportReader
+
+    _, storage = _uncertain_claim(monkeypatch, tmp_path)
+    assert not storage.was_sent(SOURCE, "1", "222")
+    stats = ApplicationReportReader(tmp_path / "jobs.db").stats(days=None)
+    assert stats["first_milestones_in_period"]["sent"] == 0  # history sent_at is set only on a recorded delivery
+    assert storage.get_history_status(SOURCE, "1") != "SENT"
+
+
+def test_not_delivered_releases_only_todays_lane_slot(monkeypatch, tmp_path):
+    monkeypatch.setenv("TARGET_COMPANIES_REVIEW_DAILY_LIMIT", "5")
+    _, storage = _uncertain_claim(monkeypatch, tmp_path)
+    today = _quota(storage)
+    today.reserve(f"{SOURCE}:1")
+    today.reserve("other:2")
+    assert _resolve(tmp_path, "--not-delivered").exit_code == 0
+    assert _quota(storage).used() == ["other:2"]  # released, the other reservation untouched
+
+
+def test_resolution_on_a_later_day_never_touches_todays_quota(monkeypatch, tmp_path):
+    import json
+    import time
+
+    monkeypatch.setenv("TARGET_COMPANIES_REVIEW_DAILY_LIMIT", "5")
+    _, storage = _uncertain_claim(monkeypatch, tmp_path)
+    _quota(storage, clock=lambda: time.time() - 3 * 86400).reserve(f"{SOURCE}:1")  # slot taken three days ago
+    before = storage.get_state("tc_review_quota")
+    assert _resolve(tmp_path, "--not-delivered").exit_code == 0
+    assert storage.get_state("tc_review_quota") == before  # the old ledger is history; nothing released or consumed
+    assert json.loads(before)["identities"] == [f"{SOURCE}:1"] and _quota(storage).used() == []
+    assert _resolve(tmp_path, "--delivered").exit_code == 1  # already resolved: no second change
+
+
+def test_delivered_resolution_keeps_the_slot(monkeypatch, tmp_path):
+    monkeypatch.setenv("TARGET_COMPANIES_REVIEW_DAILY_LIMIT", "5")
+    _, storage = _uncertain_claim(monkeypatch, tmp_path)
+    _quota(storage).reserve(f"{SOURCE}:1")
+    assert _resolve(tmp_path, "--delivered").exit_code == 0
+    assert _quota(storage).used() == [f"{SOURCE}:1"]
+
+
+def test_resolution_runs_under_the_delivery_lock(monkeypatch, tmp_path):
+    from contextlib import contextmanager
+
+    _, storage = _uncertain_claim(monkeypatch, tmp_path)
+    held = []
+    original = TelegramDeliveryStorage.resolve_target_send_claim
+
+    @contextmanager
+    def lock(deliveries):
+        held.append(True)
+        try:
+            yield
+        finally:
+            held.pop()
+
+    def resolve(self, **kwargs):
+        assert held, "resolved outside the delivery lock"
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(cli, "_target_company_delivery_lock", lock)
+    monkeypatch.setattr(TelegramDeliveryStorage, "resolve_target_send_claim", resolve)
+    assert _resolve(tmp_path, "--not-delivered").exit_code == 0
