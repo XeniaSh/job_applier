@@ -211,6 +211,50 @@ caches changed. Read-only evaluation: 134 legacy cached replays change blockers
 but stay SKIP; 22 logic-v2 identities (plus 18 from the parser fix, partly
 overlapping) are an upper-bound candidate set for the targeted reconsideration.
 
+## P1 — Geography, relocation and sponsorship evidence (2026-12-06)
+
+Installed (see [geography routing](docs/geography-routing.md)): sponsorship and
+relocation statements are read with negation and conditions in the same
+clause (refusals are never offers; "may be available", questions, missing
+information and export-licence wording are neither); "must be based in X" for
+an office/hybrid role is local presence (relocation can satisfy it), while
+"must already/currently be based in", residents-only, remote-within and
+remote-role presence stay restricted scopes; existing/unrestricted working
+rights are work-authorization requirements. Delivery reasons name the
+evidence (technical mismatch, explicit refusal, work-rights requirement,
+restricted scope, local presence, sponsorship not stated). Priorities, quotas,
+thresholds and domain exclusions are unchanged; no new delivery lane.
+
+## P1 backlog — Target Companies unknown-sponsorship review lane (approved in principle 2026-12-06)
+
+Not implemented or activated. Separate daily cap of 5, independent of the
+LinkedIn quotas. Eligible: strong technical match; sponsorship or relocation
+eligibility uncertain; no explicit incompatible work-authorization
+requirement; no explicit sponsorship refusal where sponsorship is required; no
+prohibited domain; no genuine mandatory technical mismatch; never delivered,
+applied or manually skipped. Countries of interest (this lane only):
+Australia, United Kingdom, Canada, EU/EEA countries, Switzerland, Singapore,
+United States. New Zealand keeps its priority policy. The country list never
+restricts worldwide-remote vacancies or vacancies with explicit sponsorship or
+relocation; other countries keep the existing routing. Review cards state that
+sponsorship or employment eligibility is unconfirmed.
+
+Retained vacancies recorded for targeted reconsideration (check availability
+first; geography-only changes need no fresh LLM analysis; not delivered
+automatically): Wise Cash Management (London), Wise for Banks (London), Wise
+GBP (Tallinn), Robinhood Developer Infrastructure (Menlo Park, subject to the
+domain exclusions). Okta Senior Software Engineer (Bengaluru) stays retained.
+
+## P1 backlog — Private candidate eligibility overlay (recorded 2026-12-06)
+
+Not implemented. An ignored private configuration overlay for changeable
+candidate information: current physical location, verified work
+authorization by country, sponsorship requirements, relocation and remote
+preferences. Work authorization is never assumed from citizenship, physical
+presence, visitor status or foreign remote employment; unknown stays
+unknown. Private eligibility data never goes into public configuration,
+prompts, fixtures or logs.
+
 ## P1 backlog — Candidate experience levels in vacancy matching (recorded 2026-12-06)
 
 Not implemented. The commercial-only matching proposal was not accepted. The
