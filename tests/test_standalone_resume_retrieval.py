@@ -166,10 +166,10 @@ def test_unconfigured_optional_ru_ai_recommendation_offers_manual_selection(tmp_
     payload = yaml.safe_load(config.read_text())
     payload["profiles"] = [p for p in payload["profiles"] if p["id"] != "ai_backend_ru"]
     config.write_text(yaml.safe_dump(payload))
-    click()
-    assert not client.documents and "не настроено" in client.messages[0][0]
-    click("getcv", profile_token("java_backend_ru"))
-    assert client.documents[0]["file_path"] == str(profiles.get("java_backend_ru").pdf.resolve())
+    click()  # the missing Russian AI variant resolves to the closest registered profile, without a menu
+    assert client.documents[0]["file_path"] == str(profiles.get("ai_backend").pdf.resolve()) and not client.messages
+    click("getcv", profile_token("java_backend_ru"))  # Other profile still works
+    assert client.documents[1]["file_path"] == str(profiles.get("java_backend_ru").pdf.resolve())
 
 
 def test_ats_prepare_keeps_existing_cached_resume_choice(tmp_path, monkeypatch):

@@ -38,7 +38,7 @@ def profile_buttons(profiles, source: str, external_id: str, page: int = 0):
 
 def handle_resume_retrieval(*, action: str, token: str | None, source: str, external_id: str,
                           chat_id: str, message_id: int, callback_id: str, client, storage,
-                          profiles_path: Path, analysis_cache=None) -> None:
+                          profiles_path: Path, analysis_cache=None, preferred_language: str = "en") -> None:
     """Caller authorizes the chat AND sender before invoking this handler."""
     def answer(text):
         if callback_id:
@@ -89,6 +89,14 @@ def handle_resume_retrieval(*, action: str, token: str | None, source: str, exte
                     # four-profile decisions. Never re-score/reclassify on click.
                     variant = evaluation.resume_variant or normalize_resume_variant_id(evaluation.recommended_resume.value)
                     selection_warning = evaluation.resume_selection_warning
+            if variant:
+                # A missing variant (e.g. ai_backend_ru) resolves to the closest registered profile, as on the card.
+                from app.resume_profiles import is_missing_profile_warning, resolve_recommended_profile
+                resolved, _note = resolve_recommended_profile(profiles, variant, preferred_language)
+                if resolved is not None:
+                    variant = resolved
+                    if is_missing_profile_warning(selection_warning):
+                        selection_warning = None
             if not variant or selection_warning:
                 menu(profiles, "Рекомендация резюме требует ручного выбора; сохранённые данные не изменены.")
                 answer("Выберите профиль вручную")

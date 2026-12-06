@@ -66,8 +66,10 @@ def test_optional_russian_ai_absence_does_not_prevent_loading_or_substitute(tmp_
     profiles = registry(tmp_path, omit=["ai_backend_ru"])
     decision = decide_resume_variant(ResumePolicyInput(title="Java Backend Engineer", application_language="ru",
         responsibilities=["Build LLM integrations"]), profiles=profiles.profiles)
-    assert decision.variant.value == "ai_backend_ru" and "manually" in decision.profile_warning
-    assert resolve_configured_resume_variant(profiles, decision.variant.value)[1] is None
+    # Only registered profiles are recommended: the AI resume in the preferred language is the closest one.
+    assert decision.variant.value == "ai_backend" and decision.profile_warning is None
+    assert "closest available" in decision.profile_note
+    assert resolve_configured_resume_variant(profiles, decision.variant.value)[1] is not None
 
 
 def test_custom_configured_id_is_selected_by_metadata(tmp_path):
@@ -102,7 +104,7 @@ def test_ats_missing_russian_ai_fails_before_upload_and_explicit_configured_over
         "Разработка Java сервисов для русскоязычной команды. Build LLM integrations and automation workflows.", "https://example.test/1", None)
     vacancy = ResolvedVacancy(source="habr", external_id="1", title=normalized.title, company="Synthetic",
         url=normalized.url, application_url=normalized.url, vacancy=normalized)
-    with pytest.raises(ResumeResolutionError, match="not configured"):
-        resolve_autofill_resume_selection(vacancy=vacancy, profiles=profiles)
+    automatic = resolve_autofill_resume_selection(vacancy=vacancy, profiles=profiles)
+    assert automatic.path.parent.name == "ai_backend"  # closest registered profile, never a missing one
     result = resolve_autofill_resume_selection(vacancy=vacancy, profiles=profiles, override_variant="java_backend_ru")
     assert result.path.parent.name == "java_backend_ru"

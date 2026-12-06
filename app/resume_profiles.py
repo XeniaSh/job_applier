@@ -170,6 +170,40 @@ def resolve_validated_resume_path(profile: ResumeProfile) -> tuple[Path | None, 
     return profile.pdf.resolve(), None
 
 
+_MISSING_PROFILE_WARNING = re.compile(r"^Recommended \S+ resume is not configured; select a profile manually\.$")
+
+
+def is_missing_profile_warning(warning: str | None) -> bool:
+    """A stored warning that only says the ideal variant is not registered (resolved by the fallback)."""
+    return bool(warning) and bool(_MISSING_PROFILE_WARNING.match(warning.strip()))
+
+
+def resolve_recommended_profile(profiles: ResumeProfiles, variant_id: str | None,
+                                preferred_language: str = "en") -> tuple[str | None, str | None]:
+    """(registered profile id, note) for a recommended or stored variant.
+
+    A registered id (or legacy alias) is returned unchanged; a missing variant such as
+    ``ai_backend_ru`` resolves to the closest registered profile (see ``closest_profile``).
+    Never invents a profile; returns (None, None) only when nothing is registered.
+    """
+    from app.resume_policy import RESUME_VARIANT_IDS, closest_profile
+
+    if not variant_id:
+        return None, None
+    found = profiles.get(variant_id)
+    if found is not None:
+        return found.id, None
+    canonical = normalize_resume_variant_id(variant_id) or variant_id.strip()
+    if canonical not in RESUME_VARIANT_IDS:
+        return None, None  # an unknown id is never guessed: manual selection stays
+    market = "nz" if canonical.endswith("_nz") else "ru" if canonical.endswith("_ru") else "international"
+    specialization = canonical.split("_", 1)[0]
+    fallback = closest_profile(profiles.profiles, specialization, market, preferred_language)
+    if fallback is None:
+        return None, None
+    return fallback.id, f"{variant_id} is not registered; using {fallback.id} (closest available)."
+
+
 def resolve_configured_resume_variant(
     profiles: ResumeProfiles,
     variant_id: str,

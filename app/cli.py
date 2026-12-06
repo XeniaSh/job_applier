@@ -259,6 +259,30 @@ def build_analyzer(settings: Settings) -> VacancyAnalyzer:
     )
 
 
+def _resolved_resume_evaluation(evaluation):
+    """Evaluation whose recommended resume is a registered profile (closest available for a missing
+    variant such as ai_backend_ru); a stale "not configured" warning is dropped. Never invents a
+    profile; on any registry problem the evaluation is returned unchanged."""
+    from app.resume_profiles import is_missing_profile_warning, resolve_recommended_profile
+
+    if evaluation is None:
+        return evaluation
+    try:
+        settings = Settings()
+        profiles = _load_configured_resume_profiles(settings)
+        variant = evaluation.resume_variant or normalize_resume_variant_id(evaluation.recommended_resume.value)
+        resolved, _note = resolve_recommended_profile(
+            profiles, variant, getattr(settings, "candidate_preferred_language", "en") or "en")
+    except Exception:  # noqa: BLE001 - display only; the stored evaluation stays as it is
+        return evaluation
+    if resolved is None:
+        return evaluation
+    warning = evaluation.resume_selection_warning
+    if is_missing_profile_warning(warning):
+        warning = None
+    return evaluation.model_copy(update={"resume_variant": resolved, "resume_selection_warning": warning})
+
+
 def _load_configured_resume_profiles(settings: Settings) -> ResumeProfiles:
     return load_resume_profiles(settings.resume_profiles_path)
 
@@ -2270,6 +2294,7 @@ def _deliver_target_company_item(
                 "recommendation_reasons": item.recommendation.reasons,
                 "delivery_selection": item.delivery_selection.to_record() if item.delivery_selection else None,
                 "description_hash": vacancy_description_hash(vacancy)}, ensure_ascii=False))
+    evaluation = _resolved_resume_evaluation(evaluation)
     warnings, info_items = card_display_sections(evaluation, feasibility=item.feasibility)
     if is_wise_smartrecruiters_source(vacancy.source):
         # Prepended: the formatter keeps only the first 3 warnings / 5 infos.
@@ -3288,7 +3313,8 @@ def send_linkedin_telegram(
         try:
             from app.telegram.formatter import format_telegram_card_html
 
-            warnings, info_items = card_display_sections(item.evaluation)
+            card_evaluation = _resolved_resume_evaluation(item.evaluation)
+            warnings, info_items = card_display_sections(card_evaluation)
             card = TelegramVacancyCard(
                 source=map_source_to_code("linkedin-email"),
                 external_id=item.external_id,
@@ -3302,7 +3328,7 @@ def send_linkedin_telegram(
                 nuances=item.evaluation.nuances,
                 warnings=warnings,
                 info_items=info_items,
-                recommended_resume=item.evaluation.recommended_resume.value,
+                recommended_resume=card_evaluation.resume_variant or card_evaluation.recommended_resume.value,
                 content_completeness=item.content_completeness,
                 decision_reason=item.evaluation.decision_reason,
             )
@@ -5387,7 +5413,8 @@ def _deliver_pipeline_items(
                 item.telegram_already_delivered = True
                 continue
             claimed_here = True
-        warnings, info_items = card_display_sections(item.analysis_result, feasibility=item.feasibility)
+        card_result = _resolved_resume_evaluation(item.analysis_result)
+        warnings, info_items = card_display_sections(card_result, feasibility=item.feasibility)
         if item.manual_review:
             info_items = [item.manual_review_info, item.manual_review_note, *info_items]
         card = TelegramVacancyCard(
@@ -5403,7 +5430,7 @@ def _deliver_pipeline_items(
             nuances=item.analysis_result.nuances,
             warnings=warnings,
             info_items=info_items,
-            recommended_resume=item.analysis_result.resume_variant or item.analysis_result.recommended_resume.value,
+            recommended_resume=card_result.resume_variant or card_result.recommended_resume.value,
             employment_route=(item.manual_review_route if item.manual_review else
                               "Manual confirmation required" if is_mixed_senior_staff(item.vacancy.title) else
                               item.habr_policy.recommendation.label if item.habr_policy is not None else
@@ -6615,7 +6642,8 @@ def _process_callback_update(
             cache.load()  # read only; never refresh or save on retrieval
         handle_resume_retrieval(action=action, token=action_token, source=source, external_id=external_id,
             chat_id=callback_chat_id, message_id=int(message.get("message_id", 0)), callback_id=callback_id,
-            client=client, storage=storage, profiles_path=Settings().resume_profiles_path, analysis_cache=cache)
+            client=client, storage=storage, profiles_path=Settings().resume_profiles_path, analysis_cache=cache,
+            preferred_language=getattr(Settings(), "candidate_preferred_language", "en") or "en")
         return
 
     if action == SALARY_ACTION:
@@ -7387,7 +7415,7 @@ def _rebuild_sent_card(
         cached = get_cache(source, external_id)
     if cached and cached.get("evaluation_json"):
         try:
-            evaluation = VacancyEvaluation.model_validate_json(str(cached["evaluation_json"]))
+            evaluation = _resolved_resume_evaluation(VacancyEvaluation.model_validate_json(str(cached["evaluation_json"])))
             warnings, info_items = card_display_sections(evaluation)
             info_items = wise_application_display_info(source, info_items)
             card = TelegramVacancyCard(
@@ -7692,8 +7720,11 @@ def _load_cover_letter_vacancy(storage, source: str, external_id: str, *, analys
     recommended = prep.resume_name if prep is not None and prep.resume_name else None
     warning = None
     if not recommended and evaluation is not None:
-        recommended = evaluation.resume_variant or normalize_resume_variant_id(evaluation.recommended_resume.value)
-        warning = evaluation.resume_selection_warning
+        # Same resolution as the card: a missing variant (e.g. ai_backend_ru) uses the closest registered
+        # profile, so Cover letter needs no manual choice; the letter language is chosen separately.
+        resolved = _resolved_resume_evaluation(evaluation)
+        recommended = resolved.resume_variant or normalize_resume_variant_id(resolved.recommended_resume.value)
+        warning = resolved.resume_selection_warning
     return CoverLetterVacancy(
         source=source, external_id=external_id, title=str(title), company=company, location=location,
         description=description, complete=completeness == "FULL" and bool(description), evaluation=evaluation,
@@ -9944,7 +9975,8 @@ def _send_processed_to_telegram_detailed(
             if verbose:
                 verbose_events.append(f"ALREADY_DELIVERED {item.title}")
             continue
-        warnings, info_items = card_display_sections(item.evaluation)
+        card_evaluation = _resolved_resume_evaluation(item.evaluation)
+        warnings, info_items = card_display_sections(card_evaluation)
         card = TelegramVacancyCard(
             source=map_source_to_code(item.source),
             external_id=item.external_id,
@@ -9958,7 +9990,7 @@ def _send_processed_to_telegram_detailed(
             nuances=item.evaluation.nuances,
             warnings=warnings,
             info_items=info_items,
-            recommended_resume=item.evaluation.recommended_resume.value,
+            recommended_resume=card_evaluation.resume_variant or card_evaluation.recommended_resume.value,
             content_completeness=item.content_completeness,
             decision_reason=item.evaluation.decision_reason,
         )

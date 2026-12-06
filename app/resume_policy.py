@@ -144,6 +144,7 @@ class ResumeVariantDecision:
     market: str = "international"
     specialization: str = "java"
     profile_warning: str | None = None
+    profile_note: str | None = None  # a closest-available substitution, never blocking
 
     @property
     def reason(self) -> str:
@@ -379,7 +380,7 @@ def force_non_ai(decision: ResumeVariantDecision, *, reason: str,
     """
     if not decision.is_ai:
         return decision
-    variant, warning = _profile_for_dimensions("java", decision.market, profiles)
+    variant, warning, note = _profile_for_dimensions("java", decision.market, profiles)
     return replace(
         decision,
         is_ai=False,
@@ -387,6 +388,7 @@ def force_non_ai(decision: ResumeVariantDecision, *, reason: str,
         variant=variant,
         specialization="java",
         profile_warning=warning,
+        profile_note=note,
     )
 
 
@@ -568,7 +570,7 @@ def decide_resume_variant(signals: ResumePolicyInput, *, profiles: Sequence[Prof
     is_nz, nz_reason, location_warning = _decide_nz(signals.location)
     market = "nz" if is_nz else "ru" if _russian_application(signals) else "international"
     specialization = "ai" if is_ai else "fintech" if _financial_role(signals) else "java"
-    variant, warning = _profile_for_dimensions(specialization, market, profiles)
+    variant, warning, note = _profile_for_dimensions(specialization, market, profiles)
     return ResumeVariantDecision(
         variant=variant,
         is_ai=is_ai,
@@ -579,24 +581,55 @@ def decide_resume_variant(signals: ResumePolicyInput, *, profiles: Sequence[Prof
         market=market,
         specialization=specialization,
         profile_warning=warning,
+        profile_note=note,
     )
 
 
-def _profile_for_dimensions(specialization: str, market: str, profiles):
+def closest_profile(profiles: Sequence[ProfileMetadata], specialization: str, market: str,
+                    preferred_language: str = "en") -> ProfileMetadata | None:
+    """Closest registered profile when the exact specialization/market resume is not registered.
+
+    Specialization matters more than region: an AI vacancy in Russian uses the AI resume in
+    the preferred resume language before a Russian Java resume. Order: same specialization in
+    the preferred language (international first), same specialization in another language, the
+    Java resume of the same market, the international Java resume, then the first profile. The
+    cover letter language is chosen separately and is not affected.
+    """
+    items = list(profiles)
+    tiers = (
+        [p for p in items if p.specialization == specialization and p.language == preferred_language
+         and p.market == "international"],
+        [p for p in items if p.specialization == specialization and p.language == preferred_language],
+        [p for p in items if p.specialization == specialization],
+        [p for p in items if p.specialization == "java" and p.market == market],
+        [p for p in items if p.specialization == "java" and p.market == "international"],
+        items,
+    )
+    return next((tier[0] for tier in tiers if tier), None)
+
+
+def _profile_for_dimensions(specialization: str, market: str, profiles, preferred_language: str = "en"):
     suffix = "" if market == "international" else f"_{market}"
     variant_id = f"{specialization}_backend{suffix}"
-    warning = None
+    warning = note = None
     if profiles is not None:
         language = "ru" if market == "ru" else "en"
         matches = [p for p in profiles if p.market == market and p.specialization == specialization and p.language == language]
         if len(matches) == 1:
             variant_id = normalize_resume_variant_id(matches[0].id) or matches[0].id
-        elif not matches:
-            warning = f"Recommended {specialization}/{market}/{language} resume is not configured; select a profile manually."
-        else:
+        elif len(matches) > 1:
             warning = f"Multiple {specialization}/{market}/{language} profiles are configured; select a profile manually."
+        else:
+            # Only registered profiles are recommended: the closest available one replaces a missing variant.
+            fallback = closest_profile(profiles, specialization, market, preferred_language)
+            if fallback is None:
+                warning = "No resume profiles are configured; select a profile manually."
+            else:
+                variant_id = normalize_resume_variant_id(fallback.id) or fallback.id
+                note = (f"No {specialization}/{market} resume is registered; using {fallback.id} "
+                        "(closest available).")
     variant = ResumeVariant(variant_id) if variant_id in RESUME_VARIANT_IDS else ProfileId(variant_id)
-    return variant, warning
+    return variant, warning, note
 
 
 def _russian_application(signals: ResumePolicyInput) -> bool:
