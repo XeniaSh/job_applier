@@ -166,6 +166,30 @@ Remaining limitations:
   has a requirement word (required, must, strong…) followed by a comma;
 - matching uses the public skills profile, not the private verified facts.
 
+## P1 — Salary market resolution and interactive input (2026-12-06)
+
+Installed (see [salary estimates](docs/salary-estimates.md)): the Salary button
+resolves the compensation market deterministically from a user-confirmed
+market, the structured location, or employment-location statements in stored
+descriptions (vacancy, Cover letter paste, Salary paste); headquarters,
+offices, customers and incidental mentions are ignored, and "remote" alone is
+not worldwide. An employer-stated salary is shown even without a market.
+Otherwise the market input opens at once (Cancel only) for a country/region
+with contract and period ("Poland, B2B", "NZ, contractor, hourly", "Worldwide
+remote") or a pasted description; one short question when ambiguous. Input
+sessions are bound to chat, sender and vacancy, debounced, stored before
+deletion, cleaned up after the result, retried after failure and recovered
+after restart; Salary and Cover letter inputs never consume each other.
+Estimates: employer figure, a verified benchmark of the same contract type,
+or one cached LLM request (currency fixed by the market, USD/EUR labelled
+conventions for worldwide/regional remote); B2B invoice amounts and
+contractor rates are never shown as take-home pay; part-time monthly totals
+only from a stated workload. Cache per vacancy, market, contract, period and
+workload; "🌍 Изменить рынок" corrects the market. Advisory only.
+Remaining: no regional or contractor-rate benchmarks (model estimates);
+about 35 countries plus 5 regions recognised; part-time days per week are not
+converted. Live acceptance during normal applications is user-run.
+
 ## P1 backlog — Candidate experience levels in vacancy matching (recorded 2026-12-06)
 
 Not implemented. The commercial-only matching proposal was not accepted. The
@@ -195,8 +219,6 @@ Not implemented:
   manually skipped, explicit maximum, LLM call estimate, existing 30/10
   limits; see the proposal in docs/requirement-parsing.md);
 - further refinement of optional-requirement scope;
-- Salary market resolution from stored vacancy descriptions and manual user
-  input;
 - geography and sponsorship routing review.
 
 ## P1 backlog — Target Companies false negatives (recorded 2026-12-05)
