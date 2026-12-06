@@ -188,7 +188,10 @@ only from a stated workload. Cache per vacancy, market, contract, period and
 workload; "🌍 Изменить рынок" corrects the market. Advisory only.
 Remaining: no regional or contractor-rate benchmarks (model estimates);
 about 35 countries plus 5 regions recognised; part-time days per week are not
-converted. Live acceptance during normal applications is user-run.
+converted. Follow-up fix (2026-12-06): contract type and pay period are read from
+descriptions only in explicit compensation wording ("B2B SaaS" or "monthly active
+users" no longer count); short manual replies keep the flexible reading. Live
+acceptance during normal applications is user-run.
 
 ## P1 backlog — Candidate experience levels in vacancy matching (recorded 2026-12-06)
 
