@@ -659,7 +659,7 @@ def parse_callback_data(value: str) -> tuple[str, str, str, str | None]:
     if len(parts) == 3:
         action, source_code, external_id = parts
         action_id = None
-    elif len(parts) == 4 and parts[0] in {"undo", "getcv", "cvmenu", COVER_LETTER_ACTION}:
+    elif len(parts) == 4 and parts[0] in {"undo", "getcv", "cvmenu", COVER_LETTER_ACTION, SALARY_ACTION}:
         action, source_code, external_id, action_id = parts
     else:
         raise ValueError("Malformed callback data.")
@@ -678,6 +678,8 @@ def parse_callback_data(value: str) -> tuple[str, str, str, str | None]:
         raise ValueError("Invalid menu page.")
     if action == COVER_LETTER_ACTION and action_id is not None and not _COVER_LETTER_OP.fullmatch(action_id):
         raise ValueError("Invalid cover letter step.")
+    if action == SALARY_ACTION and action_id is not None and action_id not in {"x", "m"}:
+        raise ValueError("Invalid salary step.")  # x: cancel input, m: change market
     source = map_code_to_source(source_code)
     return action, source, external_id, action_id
 

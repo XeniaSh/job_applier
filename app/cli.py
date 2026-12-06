@@ -175,6 +175,7 @@ from app.telegram.client import (
     TelegramClient,
     TelegramMessageNotModifiedError,
     TelegramRequestError,
+    _callback_data,
     build_action_buttons,
     build_archived_buttons,
     build_loading_buttons,
@@ -6558,7 +6559,8 @@ def _process_callback_update(
             return
         _send_salary_estimate(client=client, storage=storage, source=source, external_id=external_id,
                               chat_id=callback_chat_id, message_id=int(message.get("message_id", 0)),
-                              callback_id=callback_id, analysis_cache=application_prepare_cache)
+                              callback_id=callback_id, analysis_cache=application_prepare_cache,
+                              op=action_token, user_id=str(sender.get("id", "")))
         return
 
     if (source in {"habr", "uzum", HH_SOURCE} or source.startswith("target_company:workable:")) and action not in {"applied", "skip", "undo"}:
@@ -7567,14 +7569,25 @@ def _process_text_reply(message: dict, *, client, storage, allowed_chat_ids: fro
     handler = _cover_letter_handler(client=client, storage=storage, analysis_cache=analysis_cache)
     message_id = int(message.get("message_id", 0))
     user_id = str(sender.get("id", ""))
-    if replied is not None and handler.handle_reply(
-            chat_id=chat_id, reply_to_message_id=int(replied.get("message_id", 0)), message_id=message_id, text=text,
-            user_id=user_id):
-        return
+    salary = _salary_input_handler(client=client, storage=storage, analysis_cache=analysis_cache)
     if replied is not None:
-        return  # a reply to another message (e.g. a card) is never description input
-    # Plain text: accepted while this user's description input is open (first part or continuation).
-    handler.handle_text(chat_id=chat_id, message_id=message_id, text=text, user_id=user_id)
+        # A reply belongs only to the input whose prompt it answers; replies to cards are never input.
+        reply_to = int(replied.get("message_id", 0))
+        if not salary.handle_reply(chat_id=chat_id, reply_to_message_id=reply_to, message_id=message_id, text=text,
+                                   user_id=user_id):
+            handler.handle_reply(chat_id=chat_id, reply_to_message_id=reply_to, message_id=message_id, text=text,
+                                 user_id=user_id)
+        return
+    # Plain text goes to the most recently prompted open input (Salary or Cover letter), never to both.
+    try:
+        cover = json.loads(storage.get_state(f"cover_letter_collect:{chat_id}") or "null") or {}
+    except ValueError:
+        cover = {}
+    cover_activity = float(cover.get("updated") or 0) if cover.get("status", "collecting") in {"awaiting", "collecting"} else 0.0
+    inputs = [(salary.activity(chat_id), salary), (cover_activity, handler)]
+    for _, target in sorted(inputs, key=lambda item: item[0], reverse=True):
+        if target.handle_text(chat_id=chat_id, message_id=message_id, text=text, user_id=user_id):
+            return
 
 
 _ANALYSIS_DESCRIPTION = re.compile(r"(?ms)^Description:\n(.*?)(?=^(?:Alert query|Source URL|Content completeness):|\Z)")
@@ -7628,15 +7641,42 @@ def _approximate_salary_with_llm(request: dict) -> str:
                      model=settings.llm_model).estimate_salary(prompt=prompt, payload=request)
 
 
-def _send_salary_estimate(*, client, storage, source: str, external_id: str, chat_id: str, message_id: int,
-                          callback_id: str, analysis_cache=None, today: date | None = None) -> None:
-    """One salary expectation for a delivered card: employer figure, then verified benchmark, then at most one
-    cached approximate LLM estimate. Advisory only: never affects filtering or delivery."""
+_SALARY_IN_FLIGHT: set[tuple[str, str, str]] = set()
+_SALARY_IN_FLIGHT_LOCK = threading.Lock()
+SALARY_CHANGE_PROMPT = ("Укажите страну и формат работы (например: Germany; Poland, B2B; NZ, contractor, hourly; "
+                        "Worldwide remote) или вставьте описание вакансии.")
+
+
+def _salary_input_handler(*, client, storage, analysis_cache=None, today: date | None = None, schedule=None):
+    from app.telegram.salary_input import SalaryInputHandler
+
+    kwargs = {"schedule": schedule} if schedule is not None else {}
+    return SalaryInputHandler(client=client, storage=storage, process=lambda source, external_id, chat_id, card_id, text:
+                              _process_salary_input(client=client, storage=storage, source=source,
+                                                    external_id=external_id, chat_id=chat_id, card_id=card_id,
+                                                    text=text, analysis_cache=analysis_cache, today=today), **kwargs)
+
+
+def _salary_texts(storage, source: str, external_id: str, vacancy, salary_state: dict) -> tuple[str, ...]:
+    """Stored descriptions only: the vacancy's own, one pasted for Cover letter, one pasted for Salary."""
+    cover = {}
+    try:
+        cover = json.loads(storage.get_state(f"cover_letter:{source}:{external_id}") or "{}")
+    except ValueError:
+        pass
+    return tuple(t for t in (vacancy.description, (cover or {}).get("description"), salary_state.get("description"))
+                 if isinstance(t, str) and t.strip())
+
+
+def _salary_reply(*, client, storage, vacancy, market, texts: tuple[str, ...], chat_id: str, card_id: int,
+                  today: date | None) -> tuple[str, str]:
+    """Employer figure, verified benchmark, cached estimate, or one approximate LLM request. Sends the result."""
+    import hashlib
+
     from app.llm_client import LLMRequestError, LLMResponseError
     from app.salary_estimates import (
         CACHE_DAYS,
         CACHE_PREFIX,
-        BenchmarkRegistryError,
         SalaryRecommendation,
         approximate_request,
         estimate_salary,
@@ -7647,14 +7687,118 @@ def _send_salary_estimate(*, client, storage, source: str, external_id: str, cha
         recommend_salary,
     )
 
+    now = today or datetime.now(timezone.utc).date()
+    record = storage.get_prepare_cache(vacancy.source, vacancy.external_id) or {}
+    stated = (hh_salary_text(record.get("visible_text")), record.get("snippet"))
+    description = "\n\n".join(texts)
+    estimate = estimate_salary(title=vacancy.title, company=vacancy.company, location=vacancy.location,
+                               description=description, source=vacancy.source, stated_texts=stated,
+                               registry=load_benchmarks(), today=now, salary_market=market)
+    recommendation = recommend_salary(estimate, contract=market.contract)
+    fingerprint = hashlib.sha256("\x1f".join([vacancy.title, vacancy.location or "", description,
+                                               *[t or "" for t in stated]]).encode()).hexdigest()[:16]
+    cache_key = f"{CACHE_PREFIX}{vacancy.source}:{vacancy.external_id}:{market.key()}"
+    if recommendation is None:
+        for key, legacy in ((cache_key, False), (f"{CACHE_PREFIX}{vacancy.source}:{vacancy.external_id}", True)):
+            if legacy and not (market.source == "location" and market.kind == "country" and not market.contract
+                               and not market.period and not market.part_time):
+                continue  # an estimate cached before market selection fits only the same location-based market
+            raw = storage.get_state(key)
+            if not raw:
+                continue
+            data = json.loads(raw)
+            if (now - date.fromisoformat(data["created"])).days > CACHE_DAYS:
+                continue
+            if not legacy and data.get("fingerprint") != fingerprint:
+                continue  # salary-relevant vacancy information changed
+            cached = SalaryRecommendation.from_json(data["recommendation"])
+            if cached.currency == market.currency:
+                recommendation = cached
+                break
+    if recommendation is None:
+        request = approximate_request(estimate, title=vacancy.title, company=vacancy.company,
+                                      location=vacancy.location, description=description, market=market)
+        if request is None:
+            return "clarify", "Недостаточно данных для оценки. " + SALARY_CHANGE_PROMPT
+        flight = (vacancy.source, vacancy.external_id, market.key())
+        with _SALARY_IN_FLIGHT_LOCK:
+            if flight in _SALARY_IN_FLIGHT:
+                return "error", "Оценка уже рассчитывается."
+            _SALARY_IN_FLIGHT.add(flight)
+        try:
+            recommendation = parse_approximate(_approximate_salary_with_llm(request), request=request)
+        except (LLMRequestError, LLMResponseError, ValueError, TypeError, KeyError):
+            return "error", "Не удалось получить приблизительную оценку. Введённые данные сохранены: нажмите «💰 Salary» ещё раз."
+        finally:
+            with _SALARY_IN_FLIGHT_LOCK:
+                _SALARY_IN_FLIGHT.discard(flight)
+        storage.set_state(cache_key, json.dumps({"created": now.isoformat(), "fingerprint": fingerprint,
+                                                 "market": market.key(),
+                                                 "recommendation": recommendation.to_json()}))
+    change = TelegramInlineButton(text="🌍 Изменить рынок", callback_data=_callback_data(
+        SALARY_ACTION, map_source_to_code(vacancy.source), vacancy.external_id, action_id="m"))
+    client.send_text_message(format_recommendation(recommendation, title=vacancy.title), chat_id=chat_id,
+                             reply_to_message_id=card_id or None, parse_mode="HTML", buttons=[[change]])
+    return "done", ""
+
+
+def _process_salary_input(*, client, storage, source: str, external_id: str, chat_id: str, card_id: int, text: str,
+                          analysis_cache=None, today: date | None = None) -> tuple[str, str]:
+    """User input for a salary market: a country/format reply or a pasted description."""
+    from dataclasses import replace
+
+    from app.salary_market import compensation_terms, parse_market_input
+    from app.telegram.salary_input import MAX_INPUT_CHARS, STATE_PREFIX
+
+    vacancy = _load_cover_letter_vacancy(storage, source, external_id, analysis_cache=analysis_cache)
+    if vacancy is None:
+        return "error", "Данные вакансии недоступны."
+    key = f"{STATE_PREFIX}{source}:{external_id}"
+    try:
+        data = json.loads(storage.get_state(key) or "{}")
+    except ValueError:
+        data = {}
+    market, question, is_description = parse_market_input(text)
+    if is_description:
+        data["description"] = text[:MAX_INPUT_CHARS]
+    if market is not None and not is_description and data.get("description"):
+        terms = compensation_terms(data["description"])  # contract/period from a description pasted earlier
+        market = replace(market, contract=market.contract or terms["contract"], period=market.period or terms["period"],
+                         hours_per_week=market.hours_per_week or terms["hours_per_week"],
+                         part_time=market.part_time or terms["part_time"])
+    if market is not None:
+        data["market"] = market.to_json()  # the user's market for this vacancy (never work authorization)
+    storage.set_state(key, json.dumps(data, ensure_ascii=False))
+    if market is None:
+        return "clarify", question
+    return _salary_reply(client=client, storage=storage, vacancy=vacancy, market=market,
+                         texts=_salary_texts(storage, source, external_id, vacancy, data), chat_id=chat_id,
+                         card_id=card_id, today=today)
+
+
+def _send_salary_estimate(*, client, storage, source: str, external_id: str, chat_id: str, message_id: int,
+                          callback_id: str, analysis_cache=None, today: date | None = None, op: str | None = None,
+                          user_id: str | None = None, schedule=None) -> None:
+    """Salary button: resolve the market from stored data, else ask for it at once (Cancel only).
+
+    Employer figure, then verified benchmark, then at most one cached approximate LLM
+    estimate. Advisory only: never affects filtering, routing or delivery.
+    """
+    from app.salary_estimates import BenchmarkRegistryError
+    from app.salary_market import SalaryMarket, resolve_market
+    from app.telegram.salary_input import PROMPT_TEXT
+
     def answer(text: str) -> None:
         if callback_id:
             client.answer_callback_query(callback_id, text=text)
 
-    def reply(text: str) -> None:
-        client.send_text_message(text, chat_id=chat_id, reply_to_message_id=message_id or None, parse_mode="HTML")
-
+    handler = _salary_input_handler(client=client, storage=storage, analysis_cache=analysis_cache, today=today,
+                                    schedule=schedule)
     try:
+        if op == "x":
+            answer("Ввод отменён" if handler.cancel(chat_id=chat_id, source=source, external_id=external_id)
+                   else "Нет незавершённого ввода")
+            return
         if storage.get_message_ref(source=source, external_id=external_id, chat_id=chat_id) is None:
             answer("Вакансия не найдена среди доставленных в этот чат.")
             return
@@ -7662,39 +7806,44 @@ def _send_salary_estimate(*, client, storage, source: str, external_id: str, cha
         if vacancy is None:
             answer("Данные вакансии недоступны.")
             return
-        now = today or datetime.now(timezone.utc).date()
-        record = storage.get_prepare_cache(source, external_id) or {}
-        estimate = estimate_salary(
-            title=vacancy.title, company=vacancy.company, location=vacancy.location, description=vacancy.description,
-            source=source, stated_texts=(hh_salary_text(record.get("visible_text")), record.get("snippet")),
-            registry=load_benchmarks(), today=now)
-        recommendation = recommend_salary(estimate)
-        if recommendation is None:
-            cache_key = f"{CACHE_PREFIX}{source}:{external_id}"
-            cached = storage.get_state(cache_key)
-            if cached:
-                data = json.loads(cached)
-                if (now - date.fromisoformat(data["created"])).days <= CACHE_DAYS:
-                    recommendation = SalaryRecommendation.from_json(data["recommendation"])
-        if recommendation is None:
-            request = approximate_request(estimate, title=vacancy.title, company=vacancy.company,
-                                          location=vacancy.location, description=vacancy.description)
-            if request is None:
-                reason = ("Not enough information: the vacancy location does not determine a salary market."
-                          if estimate.country is None else
-                          "Hourly, part-time or project terms: a full-time figure would not be comparable.")
-                reply(format_recommendation(None, title=vacancy.title, reason=reason))
-                answer("Недостаточно данных")
+        if op == "m":
+            handler.open(source=source, external_id=external_id, chat_id=chat_id, card_id=message_id,
+                         text=SALARY_CHANGE_PROMPT, user_id=user_id)
+            answer("Укажите рынок")
+            return
+        if handler.recover(chat_id=chat_id, source=source, external_id=external_id):
+            answer("Рассчитываю зарплату…")
+            return
+        data = handler.state(source, external_id)
+        if data.get("pending"):  # an earlier input failed: retried without pasting again
+            outcome, message = _process_salary_input(client=client, storage=storage, source=source,
+                                                     external_id=external_id, chat_id=chat_id, card_id=message_id,
+                                                     text=data["pending"], analysis_cache=analysis_cache, today=today)
+            if outcome in {"done", "clarify"}:
+                latest = handler.state(source, external_id)
+                latest.pop("pending", None)
+                handler.save_state(source, external_id, latest)
+        else:
+            resolution = resolve_market(location=vacancy.location, title=vacancy.title, source=source,
+                                        descriptions=_salary_texts(storage, source, external_id, vacancy, data),
+                                        confirmed=SalaryMarket.from_json(data.get("market")))
+            if resolution.market is None:
+                handler.open(source=source, external_id=external_id, chat_id=chat_id, card_id=message_id,
+                             text=resolution.question or PROMPT_TEXT, user_id=user_id)
+                answer("Укажите страну или вставьте описание")
                 return
-            try:
-                recommendation = parse_approximate(_approximate_salary_with_llm(request), request=request)
-            except (LLMRequestError, LLMResponseError, ValueError, TypeError, KeyError):
-                answer("Не удалось получить приблизительную оценку. Попробуйте позже.")
-                return
-            storage.set_state(cache_key, json.dumps({"created": now.isoformat(),
-                                                     "recommendation": recommendation.to_json()}))
-        reply(format_recommendation(recommendation, title=vacancy.title))
-        answer("Оценка зарплаты отправлена")
+            outcome, message = _salary_reply(client=client, storage=storage, vacancy=vacancy,
+                                             market=resolution.market,
+                                             texts=_salary_texts(storage, source, external_id, vacancy, data),
+                                             chat_id=chat_id, card_id=message_id, today=today)
+        if outcome == "clarify":
+            handler.open(source=source, external_id=external_id, chat_id=chat_id, card_id=message_id, text=message,
+                         user_id=user_id)
+            answer("Нужно уточнение")
+        elif outcome == "done":
+            answer("Оценка зарплаты отправлена")
+        else:
+            answer(message[:190] or "Не удалось подготовить оценку зарплаты.")
     except (OSError, BenchmarkRegistryError, ValueError, TypeError, KeyError, TelegramRequestError):
         logger.warning("Salary estimate failed for %s:%s", source, external_id, exc_info=True)
         answer("Не удалось подготовить оценку зарплаты.")

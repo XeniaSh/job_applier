@@ -216,8 +216,15 @@ def test_salary_module_is_not_used_by_discovery_or_routing():
 
     for module in (selection_policy, manual_review):
         assert "salary_estimates" not in inspect.getsource(module)
-    cli_source = inspect.getsource(cli)
-    assert cli_source.count("app.salary_estimates") == 1  # only the on-demand Telegram action
+        assert "salary_market" not in inspect.getsource(module)
+    import ast
+
+    tree = ast.parse(inspect.getsource(cli))
+    users = {node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
+             and any(isinstance(n, ast.ImportFrom) and n.module in {"app.salary_estimates", "app.salary_market"}
+                     for n in ast.walk(node))}
+    # Only the on-demand Telegram Salary action uses the salary modules.
+    assert users == {"_salary_reply", "_process_salary_input", "_send_salary_estimate"}
 
 
 # --- One recommended expectation (Telegram Salary button) ----------------------------
@@ -234,8 +241,11 @@ from app.salary_estimates import (  # noqa: E402
 def test_recommendation_line_format():
     assert SalaryRecommendation(75000, "EUR", "year", "gross", "benchmark", "n").line() == "75,000 EUR gross/year"
     assert SalaryRecommendation(27000, "PLN", "month", None, "employer", "n").line() == "27,000 PLN/month"
-    assert SalaryRecommendation(25000, "PLN", "month", "net B2B invoice", "benchmark", "n").line() == \
-        "25,000 PLN net B2B invoice/month"
+    assert SalaryRecommendation(25000, "PLN", "month", "B2B invoice excl. VAT", "benchmark", "n", "b2b").line() == \
+        "25,000 PLN/month, B2B invoice excl. VAT"
+    assert SalaryRecommendation(120, "NZD", "hour", None, "approximate", "n", "contractor").line() == \
+        "120 NZD/hour, contractor rate"
+    assert SalaryRecommendation(5000, "USD", "month", None, "approximate", "n").line() == "5,000 USD/month"
     assert SalaryRecommendation(300000, "RUB", None, None, "employer", "n").line() == "300,000 RUB (period not stated)"
 
 
@@ -254,7 +264,7 @@ def test_employer_salary_comes_first_and_keeps_its_basis():
 
 def test_b2b_benchmark_keeps_invoice_semantics():
     rec = recommend_salary(_estimate("Senior Java Developer", "Poland (Remote)", description="B2B contract."))
-    assert rec.line().endswith("PLN net B2B invoice/month")
+    assert rec.line().endswith("PLN/month, B2B invoice excl. VAT") and rec.contract == "b2b"
 
 
 def test_unknown_market_or_part_time_gives_no_figure_and_no_llm_request():
@@ -278,6 +288,11 @@ def test_llm_estimate_is_validated_against_the_market_currency():
                 '{"amount": 78000, "currency": "EUR", "period": "week", "basis": "gross"}', "not json"):
         with pytest.raises(ValueError):
             parse_approximate(bad, request=request)
+
+
+def _salary_cache_keys(tmp_path) -> list[str]:
+    with sqlite3.connect(tmp_path / "jobs.db") as conn:
+        return [k for (k,) in conn.execute("select key from telegram_state where key like 'salary_estimate:%' and value != ''")]
 
 
 def _salary_world(tmp_path, monkeypatch, *, location, title="Senior Java Developer", llm_answer=None):
@@ -316,7 +331,9 @@ def test_missing_benchmark_makes_one_cached_llm_request(tmp_path, monkeypatch):
     assert len(calls) == 1 and calls[0]["currency"] == "EUR"
     assert all("<code>80,000 EUR gross/year</code>" in m[0] for m in client.messages) and len(client.messages) == 2
     assert "Approximate" in client.messages[0][0]
-    assert json.loads(storage.get_state("salary_estimate:linkedin-email:v1"))["created"] == "2026-12-04"
+    (key,) = _salary_cache_keys(tmp_path)
+    assert key.startswith("salary_estimate:linkedin-email:v1:country|DE")
+    assert json.loads(storage.get_state(key))["created"] == "2026-12-04"
 
 
 def test_invalid_llm_answer_is_not_cached_or_shown(tmp_path, monkeypatch):
@@ -324,15 +341,16 @@ def test_invalid_llm_answer_is_not_cached_or_shown(tmp_path, monkeypatch):
         tmp_path, monkeypatch, location="Berlin",
         llm_answer='{"amount": 90000, "currency": "USD", "period": "year", "basis": "gross"}')
     press()
-    assert len(calls) == 1 and client.messages == [] and storage.get_state("salary_estimate:linkedin-email:v1") is None
+    assert len(calls) == 1 and client.messages == [] and _salary_cache_keys(tmp_path) == []
     assert "Не удалось" in client.answers[-1]
 
 
-def test_unknown_market_replies_briefly_without_llm(tmp_path, monkeypatch):
+def test_unknown_market_opens_the_input_without_llm(tmp_path, monkeypatch):
     _, client, calls, press = _salary_world(tmp_path, monkeypatch, location="Remote")
     press()
-    assert calls == [] and "does not determine a salary market" in client.messages[0][0]
-    assert "<code>" not in client.messages[0][0]
+    (text, kw) = client.messages[0]
+    assert calls == [] and text.startswith("Укажите страну") and "<code>" not in text
+    assert [b.text for row in kw["buttons"] for b in row] == ["✖️ Отмена"]  # Cancel only
 
 
 @respx.mock

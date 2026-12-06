@@ -1,26 +1,67 @@
 # Salary estimate action (advisory)
 
-Every vacancy card (LinkedIn, HH, Habr, Uzum, Target Companies) has a
-**💰 Salary** button. It replies with one realistic, negotiable expectation to
-enter into an application form, as a copyable line, for example
-`75,000 EUR gross/year`, and one short line saying where it comes from.
+Every vacancy card has a **💰 Salary** button. It replies with one realistic,
+negotiable expectation to enter into an application form, as a copyable line,
+and one short source line, plus **🌍 Изменить рынок** to correct the market.
 
-Order:
-1. **Employer's stated salary** (HH notification or salary text in the
-   description): the figure stays within the stated range; gross/net is shown
-   only when the employer states it.
-2. **Verified market benchmark** from `config/salary_benchmarks.yaml` for the
-   vacancy's country, specialization, seniority and contract type.
-3. **Approximate AI estimate** only when neither exists and the vacancy's
-   country is known: exactly one LLM request (no retry, ~120 output tokens),
-   currency fixed by the country and validated, labelled "Approximate",
-   cached per vacancy for 30 days in `telegram_state`
-   (`salary_estimate:<source>:<id>`); later presses reuse it.
+Examples of the format (not real figures): `75,000 EUR gross/year`,
+`26,000 PLN/month, B2B invoice excl. VAT`, `120 NZD/hour, contractor rate`,
+`5,000 USD/month, contractor rate` (international remote).
 
-If the market cannot be determined (worldwide or unknown location) or the
-terms are hourly/part-time/project-based, the reply says so briefly: no
-currency or compensation type is invented. Estimates never affect filtering,
-routing, quotas or delivery.
+## Market resolution (`app/salary_market.py`, deterministic)
+
+In order:
+1. A market the user confirmed for this vacancy.
+2. The structured vacancy location.
+3. Employment-location statements in stored descriptions (the vacancy's own,
+   one pasted for Cover letter, one pasted for Salary): "must be based in",
+   "open to candidates in", "remote within", "Location:", Russian
+   equivalents. Headquarters, offices, customers, "operates in" and other
+   incidental mentions are ignored; "remote" alone is not worldwide.
+4. Otherwise the input opens at once: "Укажите страну и, при необходимости,
+   формат работы или вставьте описание вакансии." with Cancel only. Accepted:
+   "Germany", "Германия", "Poland, B2B", "NZ, contractor, hourly", "UK,
+   permanent", "Worldwide remote", "Europe remote", or a full description.
+   Unclear input gets one short question (for example which of two countries).
+
+Contract type (employment, B2B, contractor), period (hour, day, month, year)
+and a stated part-time workload come from the input or the descriptions. An
+unknown part-time workload gives a rate, never an invented monthly total.
+
+## Estimate
+
+1. Employer-stated compensation.
+2. Verified benchmark (`config/salary_benchmarks.yaml`) for the market,
+   specialization, seniority and contract type; never used for contractor,
+   hourly, daily or part-time terms, and never a benchmark for another
+   contract type.
+3. Otherwise one approximate LLM request (no retry, ~120 output tokens): the
+   currency is fixed by the market (USD for worldwide remote and USD/EUR for
+   regions, as labelled estimation conventions, never the employer's actual
+   currency); a requested period is enforced; a wrong currency or period is
+   rejected. Worldwide contractor estimates are monthly, worldwide permanent
+   ones annual. B2B amounts are invoice amounts excluding VAT and contractor
+   rates are rates, never take-home pay.
+
+Results are cached per vacancy, market, contract, period and workload for 30
+days in `telegram_state` (`salary_estimate:<source>:<id>:<market>`); a change in
+salary-relevant vacancy text gives a new estimate. Estimates cached before
+market selection are reused only for the same location-based market.
+
+## Input safety (`app/telegram/salary_input.py`)
+
+Bound to chat, sender and vacancy with a unique token; plain messages and
+replies to the prompt are accepted, split pastes are joined after 2.5 s;
+replies to other messages are never taken; plain text goes to the most recently
+prompted open input (Salary or Cover letter), never to both. The input is stored
+and read back before any message is deleted; after a result the input, prompt
+and status are deleted and the result stays. On failure the input is kept and
+the next Salary press retries it; after a restart the next press finishes a
+stored input.
+
+Salary never affects filtering, routing, quotas, delivery, application status
+or matching, and a user-provided market is never treated as work authorization
+or sponsorship. Nothing is estimated during discovery.
 
 ## Selection
 

@@ -330,10 +330,14 @@ def _suggest(low: float, high: float, median: float | None) -> tuple[float, floa
 
 def estimate_salary(*, title: str, company: str | None, location: str | None, description: str = "",
                     source: str = "", stated_texts: tuple[str | None, ...] = (), registry: BenchmarkRegistry,
-                    today: date, language: str | None = None) -> SalaryEstimate:
+                    today: date, language: str | None = None, salary_market=None) -> SalaryEstimate:
+    """``salary_market`` (app.salary_market.SalaryMarket) overrides the location-based market and contract."""
     family = detect_role_family(title, description)
     seniority = detect_seniority(title)
-    country, market, place_note = detect_country(location, source)
+    if salary_market is not None:
+        country, market, place_note = salary_market.country, salary_market.label, None
+    else:
+        country, market, place_note = detect_country(location, source)
     lang = language or ("ru" if re.search(r"[а-яё]", f"{title} {description}", re.IGNORECASE)
                         or source == "hh-email" else "en")
     result = SalaryEstimate(title=title, company=company, language=lang, country=country, market=market,
@@ -341,10 +345,16 @@ def estimate_salary(*, title: str, company: str | None, location: str | None, de
     if place_note:
         result.notes.append(place_note)
     text = f"{title}\n{description}"
-    if _NOT_FULL_TIME.search(text):
+    if salary_market is None and _NOT_FULL_TIME.search(text):
         result.notes.append("Hourly, part-time or project-based terms: full-time monthly/annual benchmarks are "
                             "not directly comparable.")
     contract = "b2b" if _B2B.search(text) else None
+    benchmark_allowed = True
+    if salary_market is not None:
+        contract = salary_market.contract if salary_market.contract in {"b2b", "employment"} else None
+        # The registry holds full-time monthly/annual figures only: never stretched to rates or part-time.
+        benchmark_allowed = not (salary_market.contract == "contractor" or salary_market.part_time
+                                 or salary_market.period in {"hour", "day"})
 
     result.stated = parse_stated_salary(*stated_texts, description)
     if result.stated is not None and (result.stated.low or result.stated.high):
@@ -358,8 +368,8 @@ def estimate_salary(*, title: str, company: str | None, location: str | None, de
         result.confidence = "high"
         if not result.stated.high:
             result.notes.append("The employer states only a minimum; the suggestion starts at that minimum.")
-    if country is None:
-        if result.stated is None:
+    if country is None or not benchmark_allowed:
+        if result.stated is None and country is None:
             result.notes.append("No reliable market benchmark can be selected without a single vacancy market.")
         result.copy_text = _copy_text(result)
         return result
@@ -506,25 +516,33 @@ COUNTRY_CURRENCY = {"NZ": "NZD", "AU": "AUD", "PL": "PLN", "GB": "GBP", "RU": "R
                     "DE": "EUR", "NL": "EUR", "CA": "CAD", "US": "USD", "SG": "SGD", "AE": "AED"}
 _GROSS_TEXT = re.compile(r"до вычета|gross|before tax|brutto|брутто", re.IGNORECASE)
 _NET_TEXT = re.compile(r"на руки|после вычета|\bnet\b|after tax|netto|нетто", re.IGNORECASE)
-_BASIS_LABEL = {"gross": "gross", "net": "net", "net_invoice_excl_vat": "net B2B invoice", "b2b_net": "net B2B invoice"}
+_BASIS_LABEL = {"gross": "gross", "net": "net", "net_invoice_excl_vat": "B2B invoice excl. VAT",
+                "b2b_net": "B2B invoice excl. VAT"}
 CACHE_PREFIX = "salary_estimate:"
 CACHE_DAYS = 30
+RATE_PERIODS = ("hour", "day", "month", "year")
 
 
 @dataclass(frozen=True)
 class SalaryRecommendation:
     amount: float
     currency: str
-    period: str | None  # month | year | hour; None when not stated (never invented)
-    basis: str | None  # gross | net | net B2B invoice; None when unknown
+    period: str | None  # hour | day | month | year; None when not stated (never invented)
+    basis: str | None  # gross | net | B2B invoice excl. VAT | None when unknown
     source: str  # employer | benchmark | approximate
     note: str  # one short context line
+    contract: str | None = None  # employment | b2b | contractor | None
 
     def line(self) -> str:
-        """For example "75,000 EUR gross/year"."""
+        """For example "75,000 EUR gross/year", "26,000 PLN/month, B2B invoice excl. VAT",
+        "120 NZD/hour, contractor rate"."""
         amount = f"{int(round(self.amount)):,} {self.currency}"
         if self.period is None:
             return f"{amount}{' ' + self.basis if self.basis else ''} (period not stated)"
+        if self.basis and "invoice" in self.basis:
+            return f"{amount}/{self.period}, {self.basis}"
+        if self.contract == "contractor" and self.basis is None:
+            return f"{amount}/{self.period}, contractor rate"
         return f"{amount} {self.basis + '/' if self.basis else '/'}{self.period}".replace(" /", "/")
 
     def to_json(self) -> str:
@@ -532,18 +550,24 @@ class SalaryRecommendation:
 
     @classmethod
     def from_json(cls, raw: str) -> "SalaryRecommendation":
-        return cls(**json.loads(raw))
+        data = json.loads(raw)  # entries cached before `contract` existed stay readable
+        if data.get("basis") == "net B2B invoice":
+            data["basis"] = "B2B invoice excl. VAT"
+        return cls(**{k: data[k] for k in cls.__dataclass_fields__ if k in data})
 
 
 def _level_label(seniority: str) -> str:
     return {"middle_plus": "Middle+", "lead": "Lead"}.get(seniority, seniority.capitalize())
 
 
-def recommend_salary(estimate: SalaryEstimate) -> SalaryRecommendation | None:
-    """Employer figure first, then the verified benchmark; None when neither yields a usable figure."""
+def recommend_salary(estimate: SalaryEstimate, *, contract: str | None = None) -> SalaryRecommendation | None:
+    """Employer figure first, then the verified benchmark; None when neither yields a usable figure.
+
+    ``contract`` is the requested contract type: a benchmark for another contract type is not used.
+    """
     if estimate.suggestion is None or estimate.suggestion_unit is None:
         return None
-    currency, period, basis, contract = estimate.suggestion_unit
+    currency, period, basis, item_contract = estimate.suggestion_unit
     figure = estimate.suggestion[2]
     if estimate.stated is not None:
         if not currency:
@@ -555,43 +579,75 @@ def recommend_salary(estimate: SalaryEstimate) -> SalaryRecommendation | None:
     if any("not directly comparable" in n for n in estimate.notes):
         return None  # hourly / part-time / project terms: a full-time figure would mislead
     item = estimate.primary or (estimate.blended[1] if estimate.blended else None)
-    if item is None:
+    if item is None or (contract in {"b2b", "employment"} and item_contract != contract):
         return None
-    contract_text = {"employment": "employment contract", "b2b": "B2B contract"}.get(contract)
-    approximate = estimate.confidence == "low"
-    details = ", ".join(p for p in (estimate.market, _FAMILY_LABEL[estimate.role_family],
-                                    _level_label(estimate.seniority), contract_text) if p)
     when = item.source_date.isoformat() if item.source_date else "undated"
-    note = f"{'Approximate. ' if approximate else ''}{details}; {item.source_title.split(' — ')[0]} ({when})."
-    return SalaryRecommendation(figure, currency, period, _BASIS_LABEL.get(basis), "benchmark", note)
+    approximate = estimate.confidence == "low"
+    note = (f"Source: verified market benchmark{' (approximate)' if approximate else ''} — {estimate.market}, "
+            f"{_level_label(estimate.seniority)}; {item.source_title.split(' — ')[0]} ({when}).")
+    return SalaryRecommendation(figure, currency, period, _BASIS_LABEL.get(basis), "benchmark", note,
+                                contract=item_contract if item_contract in {"b2b", "employment"} else None)
 
 
 def approximate_request(estimate: SalaryEstimate, *, title: str, company: str | None, location: str | None,
-                        description: str) -> dict | None:
-    """Model input for a rough estimate, or None when the market (and so the currency) is unknown."""
-    currency = COUNTRY_CURRENCY.get(estimate.country or "")
-    if currency is None or any("not directly comparable" in n for n in estimate.notes):
-        return None
-    contract = "b2b" if _B2B.search(f"{title}\n{description}") else "unknown"
-    return {"title": title, "company": company, "location": location, "country": estimate.market,
-            "currency": currency, "seniority": _level_label(estimate.seniority),
-            "specialization": _FAMILY_LABEL[estimate.role_family], "contract_type": contract,
-            "vacancy_excerpt": (description or "")[:1500]}
+                        description: str, market=None) -> dict | None:
+    """Model input for one rough estimate, or None when no market (and so no currency) is known.
+
+    The currency is fixed here: the market's local currency, or USD/EUR as an explicit
+    estimation convention for worldwide or regional remote work. A requested period
+    (hourly/daily rate, part-time) is fixed too.
+    """
+    if market is None:
+        currency = COUNTRY_CURRENCY.get(estimate.country or "")
+        if currency is None or any("not directly comparable" in n for n in estimate.notes):
+            return None
+        contract = "b2b" if _B2B.search(f"{title}\n{description}") else "unknown"
+        return {"title": title, "company": company, "location": location, "country": estimate.market,
+                "market_kind": "country", "currency": currency, "seniority": _level_label(estimate.seniority),
+                "specialization": _FAMILY_LABEL[estimate.role_family], "contract_type": contract, "period": None,
+                "hours_per_week": None, "vacancy_excerpt": (description or "")[:1500]}
+    period = market.period
+    if market.part_time:
+        period = "hour"  # part-time: a rate (a monthly total only from a stated workload, computed afterwards)
+    elif market.kind != "country" and period is None:
+        period = "year" if market.contract == "employment" else "month"
+    return {"title": title, "company": company, "location": location, "country": market.label,
+            "market_kind": market.kind, "currency": market.currency, "seniority": _level_label(estimate.seniority),
+            "specialization": _FAMILY_LABEL[estimate.role_family], "contract_type": market.contract or "unknown",
+            "period": period, "hours_per_week": market.hours_per_week, "vacancy_excerpt": (description or "")[:1500]}
 
 
 def parse_approximate(raw: str, *, request: dict) -> SalaryRecommendation:
-    """Validate the model's JSON; the currency must be the market currency we asked for."""
+    """Validate the model's JSON: the currency (and a requested period) must be what we asked for."""
     data = json.loads(raw)
     amount, period, basis = data.get("amount"), data.get("period"), data.get("basis")
     if data.get("currency") != request["currency"]:
         raise ValueError("currency differs from the vacancy market")
-    if not isinstance(amount, (int, float)) or amount <= 0 or period not in _PERIOD_EN:
+    if not isinstance(amount, (int, float)) or amount <= 0 or period not in RATE_PERIODS:
         raise ValueError("invalid amount or period")
-    basis_label = {"gross": "gross", "net": "net", "b2b_net": "net B2B invoice"}.get(basis)
-    contract = "B2B contract" if request["contract_type"] == "b2b" else None
-    details = ", ".join(p for p in (request["country"], request["specialization"], request["seniority"], contract) if p)
-    return SalaryRecommendation(_round(float(amount)), request["currency"], period, basis_label, "approximate",
-                                f"Approximate AI estimate (no verified benchmark): {details}.")
+    if request.get("period") and period != request["period"]:
+        raise ValueError("period differs from the requested period")
+    contract = request.get("contract_type")
+    basis_label = {"gross": "gross", "net": "net", "b2b_net": "B2B invoice excl. VAT"}.get(basis)
+    if contract == "b2b":
+        basis_label = "B2B invoice excl. VAT"
+    elif contract == "contractor":
+        basis_label = None  # a contractor rate is never take-home income
+    kind = request.get("market_kind", "country")
+    if kind == "worldwide":
+        note = (f"Approximate international remote {'employment' if contract == 'employment' else 'contractor'} "
+                "estimate (USD as an estimation convention, not the employer's currency).")
+    elif kind == "region":
+        note = f"Approximate regional estimate — {request['country']} ({request['currency']} as a convention)."
+    else:
+        note = f"Approximate market estimate — {request['country']}."
+    hours = request.get("hours_per_week")
+    value, unit = float(amount), period
+    if period == "hour" and hours:
+        value, unit = float(amount) * hours * 52 / 12, "month"
+        note += f" Part-time {hours} h/week at about {_round(float(amount)):,.0f} {request['currency']}/hour."
+    return SalaryRecommendation(_round(value), request["currency"], unit, basis_label, "approximate", note,
+                                contract=contract if contract in {"employment", "b2b", "contractor"} else None)
 
 
 def format_recommendation(rec: SalaryRecommendation | None, *, title: str, reason: str | None = None) -> str:
