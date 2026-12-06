@@ -259,24 +259,27 @@ listings: the confirmed Wise reposts 744000165084109 (of 744000161282560) and
 744000165084100 (of 744000162085909), plus Wise Contacts (Tallinn), Wise for
 Enterprise (London) and Affirm International Payments (Remote UK).
 
-## P1 backlog — Targeted reconsideration candidates (recorded 2026-12-06)
+## P1 — Targeted reconsideration of historical Target Companies decisions (2026-12-07)
 
-Candidate sets, not approved batches (identities in the read-only audit of
-2026-12-06): 33 open logic-v2 technical candidates needing fresh analysis and
-4 geography-held strong matches (Wise Cash Management and Wise for Banks,
-London; Wise GBP, Tallinn; Robinhood Developer Infrastructure, Menlo Park).
-Update 2026-12-07: the two Wise London vacancies are confirmed reposts of cards
-delivered on 2026-11-22 and are excluded from the batch; Wise GBP stays a
-candidate; Robinhood is reviewed against the domain preferences then (not
-excluded or approved by employer name alone).
-Before reconsideration: exclude genuine mandatory mismatches and prohibited
-domains, require recent positive availability evidence, exclude delivered,
-applied and manually skipped vacancies, and investigate cross-identity
-reposts. Wise Cash Management and Wise for Banks each have an older,
-already-delivered identity: compare company, normalized title and location as
-indicators only, plus requisition ids, team information and description
-similarity, before treating them as the same vacancy. Repost deduplication is
-not implemented.
+Installed: operator command `reconsider-target-companies` (see
+[geography routing](docs/geography-routing.md)). Dry run by default; `--limit`
+(1–10) mandatory; `--execute` needs explicit `--id` values or one `--rule` and is
+the explicit historical authorization (the review lane's activation boundary is
+unchanged for the hourly cycle); availability, repost, delivery, domain, technical
+and geography policies apply; the review lane's daily quota of 5 is shared;
+`reconsideration:<source>:<id>` audit records; paid analysis only with
+`--allow-analysis`, never repeated; the analysis cache is never written. Ambiguous
+(CLAIMED/FAILED) sends are never retried automatically, and every Target Companies
+send runs check-send-record under one inter-process lock.
+Audit of 2026-12-07 (908 listed analysed vacancies): A 5, B 11, C 657, D 0, E 235.
+Approved batches: A without analysis — Wise Fraud Handling (Budapest), Wise GBP
+(Tallinn), Robinhood Developer Infrastructure (Menlo Park; developer tooling,
+not trading), ClickHouse Cloud Operator UK only; B with at most five paid
+analyses — Xero Operations (Auckland), GitLab Trusted Agentic Development
+(Poland), Chime Jade, Stripe Core Technology (US remote), Affirm CIAM (US remote).
+Excluded: both confirmed Wise London reposts, ClickHouse Cloud Operator US, Okta
+Bengaluru, the six other group B candidates, additional postings of the same role
+and every other historical vacancy unless separately approved.
 
 ## P1 backlog — Target Companies unknown-sponsorship review lane (approved in principle 2026-12-06)
 
