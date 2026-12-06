@@ -171,7 +171,6 @@ def resolve_requirement_logic(extraction: VacancyExtraction, present: set[str], 
 
 
 _STRENGTH_TEXT = {"commercial": "commercial", "years": "several years of", "advanced": "advanced"}
-_LEVEL_TEXT = {"personal_project": "personal project", "proof_of_concept": "proof of concept"}
 
 
 def technical_scope(*, title: str, text: str, mandatory: list[str], present: set[str], role_type: str = "",
@@ -190,9 +189,9 @@ def technical_scope(*, title: str, text: str, mandatory: list[str], present: set
                           if strength == "years" else
                           f"Mandatory implementation language {skill}: only limited or proof-of-concept experience is verified")
         elif levels:
-            verified = ", ".join(sorted(_LEVEL_TEXT.get(level, level) for level in levels))
+            # Never name the candidate's verified levels: decision reasons reach logs, cards and caches.
             blockers.append(f"Mandatory implementation language needs {_STRENGTH_TEXT.get(strength, 'hands-on')} "
-                            f"{skill} experience; verified {skill} experience: {verified}")
+                            f"{skill} experience; not verified at that level")
         else:
             blockers.append(f"Mandatory implementation language is not evidenced: {skill}")
     role = title + " " + role_type

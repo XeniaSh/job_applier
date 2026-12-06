@@ -126,7 +126,8 @@ def test_explicit_commercial_or_years_python_stays_a_blocker(experience, text):
     result = compare(experience, text, ["python"], title="Python Engineer", role="python backend engineer",
                      summary="Python services")
     assert result.decision == Decision.IGNORE
-    assert any("personal project" in blocker for blocker in result.technical_blockers)
+    assert any(blocker.endswith("python experience; not verified at that level") for blocker in result.technical_blockers)
+    assert not any(level in " ".join(result.technical_blockers) for level in ("personal", "academic", "familiar"))
 
 
 def test_specialist_ml_and_data_roles_stay_rejected(experience):
