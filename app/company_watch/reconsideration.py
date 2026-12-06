@@ -44,6 +44,7 @@ NON_BACKEND_ROLE = re.compile(
 FRONTEND_GAP = re.compile(r"\b(?:react|vue|angular|svelte|frontend|front-end|ui development)\b", re.IGNORECASE)
 OPTIONAL_WEIGHT = 0.3  # requirement_matcher.OPTIONAL_WEIGHT_MULTIPLIER
 _JVM = re.compile(r"\b(?:java|kotlin|jvm|spring|scala)\b", re.IGNORECASE)
+AI_ROLE = re.compile(r"\b(?:ai|llms?|genai|generative|agent\w*|automation)\b", re.IGNORECASE)
 _STACK_REASON = re.compile(r"no java|jvm requirement|primary stack|core role|core-role|not a backend|stack mismatch",
                            re.IGNORECASE)
 
@@ -66,12 +67,16 @@ def _language_blockers(blockers) -> list[str]:
     return [b for b in blockers if b.startswith(LANGUAGE_BLOCKER)]
 
 
-def affected_rules(*, stored, replay, description: str, stored_disposition: str | None, current_selection) -> list[str]:
-    """Which corrected rules could change this stored decision (empty: nothing relevant changed)."""
+def affected_rules(*, stored, replay, description: str, stored_disposition: str | None, current_selection,
+                   experience_covered: list[str] = ()) -> list[str]:
+    """Which corrected rules could change this stored decision (empty: nothing relevant changed).
+
+    ``experience_covered``: stored gaps that verified candidate experience now covers.
+    """
     rules = []
     if _language_blockers(stored.technical_blockers) and not _language_blockers(replay.technical_blockers):
         rules.append("language-blocker")
-    if set(g.lower() for g in stored.gaps) - set(g.lower() for g in replay.gaps):
+    if set(g.lower() for g in stored.gaps) - set(g.lower() for g in replay.gaps) or experience_covered:
         rules.append("skill-gap")
     if (stored.decision == Decision.IGNORE and _STACK_REASON.search(stored.decision_reason or "")
             and len(_JVM.findall(description or "")) >= 2):
@@ -163,10 +168,11 @@ def technical_verdict(*, stored, replay, rules: list[str], title: str = "", scor
         changes.append(f"IGNORE -> {decision.value}: the only cause was a language blocker "
                        f"(stored {stored.match_percentage or 0:.0f}% -> re-scored {score:.0f}%)")
         return Assessment(A, "deterministic language-blocker correction", rules, changes, evaluation=corrected)
-    if only_language and score is not None:
+    if only_language and score is not None and "skill-gap" not in rules:
         return Assessment(C, f"re-scored {score:.0f}% without the blocker; below the matching threshold", rules)
-    if not _JVM.search(" ".join([*stored.matched_points, stored.summary or "", title or ""])) and "stack" not in rules:
-        return Assessment(C, "corrected gap only; no JVM evidence in the stored match", rules)
+    evidence = " ".join([*stored.matched_points, stored.summary or "", title or ""])
+    if not _JVM.search(evidence) and not AI_ROLE.search(evidence) and "stack" not in rules:
+        return Assessment(C, "corrected gap only; no JVM or applied-AI evidence in the stored match", rules)
     return Assessment(B, "stale technical IGNORE; the requirement extraction must be redone", rules, changes)
 
 

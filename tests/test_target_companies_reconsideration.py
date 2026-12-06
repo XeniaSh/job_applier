@@ -82,8 +82,13 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(selection_policy, "apply_cached_technical_evidence",
                         lambda v, ev, **_: ev.model_copy(update={"technical_blockers": [], "technical_review_points": []}))
     monkeypatch.setattr(cli, "apply_cached_technical_evidence", lambda v, ev, **_: ev, raising=False)
-    monkeypatch.setattr(recon, "_language_resolver",
-                        lambda: lambda stored, replay, text: {"python": ("yes", 3.0)} if stored.technical_blockers else {})
+    def resolver():
+        def resolve(stored, replay, text):
+            return {"python": ("yes", 3.0)} if stored.technical_blockers else {}
+        resolve.covered = lambda gaps, text: [g for g in gaps if g == "llm integration"]
+        return resolve
+
+    monkeypatch.setattr(recon, "_language_resolver", resolver)
     monkeypatch.setattr(cli, "_resolved_resume_evaluation", lambda ev: ev)
     cli._TARGET_COMPANY_SENT_IN_PROCESS.clear()
     storage = TelegramDeliveryStorage(tmp_path / "jobs.db")
@@ -308,3 +313,12 @@ def test_remaining_language_or_frontend_gaps_keep_a_mismatch():
         verdict = rc.technical_verdict(stored=stored, replay=replay, rules=["skill-gap"], title="Senior Engineer",
                                        remaining_language_gaps=rc.remaining_language_gaps(stored, replay, language_hits, {}))
         assert (verdict.group == rc.C and expected in verdict.reason) if expected else verdict.group == rc.B
+
+
+def test_gaps_covered_by_verified_experience_need_fresh_analysis_for_ai_roles(world):
+    stored = evaluation(Decision.IGNORE, blockers=[PY_BLOCKER], score=0.0, matched=0.0, total=6.5,
+                        gaps=["llm integration"]).model_copy(update={"matched_points": [], "summary": "AI automation"})
+    world.cache.add(vacancy(1, title="Senior Engineer - AI Automation", location="Remote", text=REMOTE), stored)
+    world.observe({"1"})
+    candidate = by_id(world.assess(), 1)
+    assert candidate.assessment.group == rc.B and "skill-gap" in candidate.assessment.rules

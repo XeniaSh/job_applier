@@ -111,7 +111,8 @@ def assess(*, listings, cache, deliveries, chat_id, constraints, companies_by_na
             "requirement_logic_version": 1, "technical_blockers": [], "technical_review_points": []}))
         rules = rc.affected_rules(stored=stored, replay=replay, description=vacancy.description or "",
                                   stored_disposition=stored_selection.get("disposition"),
-                                  current_selection=current.delivery_selection)
+                                  current_selection=current.delivery_selection,
+                                  experience_covered=resolve.covered(stored.gaps, vacancy.description or ""))
         result = rc.pre_checks(title=vacancy.title, protected=protected(*key),
                                repost_of=original[1] if original else None, availability=status, domain_reason=domain)
         item = None
@@ -123,7 +124,8 @@ def assess(*, listings, cache, deliveries, chat_id, constraints, companies_by_na
             result = rc.technical_verdict(
                 stored=stored, replay=replay, rules=rules, title=vacancy.title,
                 score=rc.corrected_score(stored, resolved) if resolved else None,
-                remaining_language_gaps=rc.remaining_language_gaps(stored, replay, language_hits, resolved))
+                remaining_language_gaps=[g for g in rc.remaining_language_gaps(stored, replay, language_hits, resolved)
+                                         if g not in resolve.covered([g], vacancy.description or "")])
             if result.group == rc.A:
                 item = cli._current_target_company_policy(
                     vacancy, evaluation=result.evaluation.model_copy(update={"requirement_logic_version": 2}),
@@ -154,7 +156,12 @@ def assess(*, listings, cache, deliveries, chat_id, constraints, companies_by_na
                         activated_at=None, historical_authorized=True)
                     if not lane.eligible:
                         routed = rc.Assessment(rc.C, f"review lane: {lane.reason}")
-                if routed.group == rc.C:
+                stale_flags = (probe.delivery_selection is not None
+                               and probe.delivery_selection.reason.startswith("Unverified cached restrictions"))
+                if routed.group == rc.C and stale_flags:
+                    # Held only by restriction flags from the stale extraction: the fresh analysis re-derives them.
+                    result.changes.append("routing: cached restriction flags are re-derived by the fresh analysis")
+                elif routed.group == rc.C:
                     result = rc.Assessment(rc.C, f"even a strong result would be held: {routed.reason}", rules)
         out.append(Candidate(vacancy, stored, result, status[1], stored_reason, item))
     return sorted(out, key=lambda c: (c.assessment.group, c.priority()))
@@ -171,7 +178,10 @@ def _language_resolver():
     try:
         profile = load_candidate_skills()
     except SkillsProfileLoadError:
-        return lambda stored, replay, text: {}  # no profile: never invent a corrected score
+        def unavailable(stored, replay, text):  # no profile: never invent a corrected score
+            return {}
+        unavailable.covered = lambda gaps, text: []
+        return unavailable
     aliases = _build_alias_lookup(profile)
     weights = {_canonicalize(k, aliases): max(int(v), DEFAULT_SKILL_WEIGHT) for k, v in profile.skill_weights.items()}
     present = candidate_present_skills(profile)
@@ -193,6 +203,15 @@ def _language_resolver():
                     out[language] = ("optional", weight)
         return out
 
+    def covered(gaps, text) -> list[str]:
+        """Stored gaps that verified experience now covers (names only; levels are never reported)."""
+        if experience is None:
+            return []
+        return [g for g in gaps
+                if experience.assess(_canonicalize(g, aliases), text, lambda n: _canonicalize(n, aliases))[0]
+                in {"yes", "partial"}]
+
+    resolve.covered = covered
     return resolve
 
 
