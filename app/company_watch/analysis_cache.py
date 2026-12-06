@@ -66,6 +66,19 @@ class TargetCompanyAnalysisCache:
         value = entry.get("analyzed_at") if entry else None
         return str(value) if value else None
 
+    def repost_index(self) -> dict[tuple[str, str, str, str, str], set[str]]:
+        """Stored identities by (board, employer, title, location, description hash) for repost detection."""
+        from app.company_watch.reposts import repost_key
+
+        index: dict[tuple[str, str, str, str, str], set[str]] = {}
+        for entry in self._entries.values():
+            source, external_id, digest = entry.get("source"), entry.get("external_id"), entry.get("description_hash")
+            if isinstance(source, str) and external_id is not None and isinstance(digest, str):
+                key = repost_key(source=source, company=entry.get("company"), title=entry.get("title"),
+                                 location=entry.get("location"), description_hash=digest)
+                index.setdefault(key, set()).add(str(external_id))
+        return index
+
     def identities_by_source(self) -> dict[str, set[str]]:
         """Cached vacancy identities per board (for availability tracking)."""
         found: dict[str, set[str]] = {}
