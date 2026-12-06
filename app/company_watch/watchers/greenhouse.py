@@ -136,7 +136,9 @@ class GreenhouseTargetWatcher:
             if not passes_role_prefilter(probe, company):
                 continue
             vacancy = greenhouse_job_to_normalized(item, source=source, company=company.name)
-            if vacancy is not None:
+            # Decided again on the full vacancy: API/Integration titles need description evidence
+            # (title-only rules give the same answer as on the probe).
+            if vacancy is not None and passes_role_prefilter(vacancy, company):
                 collected.append(vacancy)
         if hasattr(self, "_seen_ids"):
             self._seen_ids[source] = frozenset(seen)  # reached only after a successful board response

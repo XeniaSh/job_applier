@@ -83,7 +83,8 @@ class SeniorityClassification:
 
 
 def classify_seniority(title: str) -> SeniorityClassification:
-    normalized = " ".join(title.strip().lower().split())
+    # "Member of Technical Staff" is a job title, not the Staff level: judge the remaining words.
+    normalized = " ".join(re.sub(r"\bmember of (?:the )?technical staff\b", " ", title.strip().lower()).split())
     if not normalized:
         return SeniorityClassification(label=SENIORITY_UNKNOWN, reasons=["title has no explicit seniority"])
     for pattern, label, reason in _RULES:

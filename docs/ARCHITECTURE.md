@@ -42,7 +42,7 @@ The LLM extracts structured vacancy facts and drafts cover letters (LinkedIn `Pr
 - `app/collectors/email_imap_client.py`: IMAP connectivity and mailbox operations for LinkedIn Job Alert emails.
 - `app/collectors/linkedin_email_parser.py`: extracts vacancy cards from LinkedIn alert emails.
 - `app/collectors/greenhouse_collector.py`: shared Greenhouse HTTP helpers (`build_greenhouse_http_client`, `fetch_greenhouse_board_jobs`, `greenhouse_job_to_normalized`) plus a generic collector (`source=greenhouse`, `GREENHOUSE_BOARDS`) delivered through the LinkedIn/current-discovery Telegram destination — this is separate from Target Companies.
-- `app/company_watch/`: Target Companies config loading (`config/target_companies.yaml`), the Greenhouse watcher (reuses the collector's shared HTTP helpers), title prefilter, per-company error isolation, and standalone Lever/Ashby/SmartRecruiters watcher modules (`app/company_watch/watchers/`) that exist but are **not called from `run` or Telegram**. Workday has no watcher.
+- `app/company_watch/`: Target Companies config loading (`config/target_companies.yaml`), the Greenhouse watcher (reuses the collector's shared HTTP helpers), title prefilter ([rules](target-companies-title-filter.md)), per-company error isolation, and standalone Lever/Ashby/SmartRecruiters watcher modules (`app/company_watch/watchers/`) that exist but are **not called from `run` or Telegram**. Workday has no watcher.
 
 ### Analysis
 
