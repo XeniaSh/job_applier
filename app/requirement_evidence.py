@@ -186,7 +186,9 @@ def technical_scope(*, title: str, text: str, mandatory: list[str], present: set
         if outcome == "yes":
             continue
         if outcome == "partial":
-            review.append(f"Mandatory implementation language {skill}: only limited or proof-of-concept experience is verified")
+            review.append(f"Mandatory implementation language {skill}: the required years with {skill} are not verified"
+                          if strength == "years" else
+                          f"Mandatory implementation language {skill}: only limited or proof-of-concept experience is verified")
         elif levels:
             verified = ", ".join(sorted(_LEVEL_TEXT.get(level, level) for level in levels))
             blockers.append(f"Mandatory implementation language needs {_STRENGTH_TEXT.get(strength, 'hands-on')} "

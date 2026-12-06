@@ -28,8 +28,9 @@ logger = logging.getLogger(__name__)
 STRENGTHS = ("awareness", "general", "hands_on", "commercial", "years", "advanced")
 # outcome per (level, requirement strength)
 _TABLE: dict[str, dict[str, str]] = {
-    "commercial": {"awareness": "yes", "general": "yes", "hands_on": "yes", "commercial": "yes", "years": "yes",
-                   "advanced": "partial"},  # advanced expertise is never inferred
+    # Neither advanced expertise nor technology-specific years are inferred from commercial use.
+    "commercial": {"awareness": "yes", "general": "yes", "hands_on": "yes", "commercial": "yes", "years": "partial",
+                   "advanced": "partial"},
     "limited": {"awareness": "yes", "general": "yes", "hands_on": "partial", "commercial": "partial", "years": "no",
                 "advanced": "no"},
     "personal_project": {"awareness": "yes", "general": "yes", "hands_on": "yes", "commercial": "no", "years": "no",
@@ -64,6 +65,13 @@ def _mentions(skill: str, text: str) -> list[str]:
     flags = 0 if skill == "golang" else re.I
     sentences = re.split(r"(?<=[.!?;])\s+|\n+", text or "")
     return [s for s in sentences if re.search(pattern, s, flags)]
+
+
+def required_years(skill: str, text: str) -> int | None:
+    """Largest number of years the vacancy states in sentences naming the skill."""
+    values = [int(m.group(1)) for sentence in _mentions(skill, text)
+              for m in re.finditer(r"\b(\d{1,2})\s*\+?\s*(?:years?|yrs?|лет|года?)\b", sentence, re.I)]
+    return max(values) if values else None
 
 
 def requirement_strength(skill: str, text: str) -> str:

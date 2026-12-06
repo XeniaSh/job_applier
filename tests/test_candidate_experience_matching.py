@@ -79,7 +79,7 @@ def test_requirement_strength_distinguishes_the_five_phrasings(text, strength):
 
 @pytest.mark.parametrize("skill, text, outcome", [
     ("kafka", "Advanced Kafka internals and cluster tuning.", "partial"),  # commercial: no inferred expertise
-    ("hibernate", "5+ years with Hibernate.", "yes"),
+    ("hibernate", "5+ years with Hibernate.", "partial"),  # commercial use is not technology-specific years
     ("python", "Experience with Python.", "yes"),  # personal project
     ("python", "Practical Python development experience.", "yes"),
     ("python", "Commercial Python experience.", "no"),
@@ -254,3 +254,79 @@ def test_delivered_vacancy_is_never_redelivered(tmp_path):
     storage.save_sent(source="target_company:ashby:sample", external_id="1", chat_id="c", message_id=5)
     assert cli._target_company_already_delivered(  # noqa: SLF001
         storage, source="target_company:ashby:sample", external_id="1", chat_id="c")
+
+
+# --- total, domain and technology-specific duration ----------------------------
+
+KOTLIN_PROFILE = CandidateSkillsProfile(strong_skills=["java", "spring boot"], practical_skills=["kotlin"],
+                                        core_skills=["java", "spring boot"], experience_years=5,
+                                        skill_weights={"java": 10, "kotlin": 5})
+
+
+def _years(experience, text: str, mandatory: list[str]):
+    extraction = VacancyExtraction(mandatory_skills=mandatory, role_type="backend engineer", short_summary="Backend")
+    return compare_requirements(extraction, KOTLIN_PROFILE, vacancy_title="Backend Engineer", vacancy_text=text,
+                                experience=experience)
+
+
+def test_total_experience_never_proves_years_with_a_secondary_technology(experience):
+    result = _years(experience, "Java services. 7+ years of Kotlin development.", ["java", "kotlin"])
+    assert "kotlin" in result.partial_mandatory and "kotlin" not in result.matched_mandatory  # unverified, not claimed
+    general = _years(experience, "Java services. Experience with Kotlin.", ["java", "kotlin"])
+    assert "kotlin" in general.matched_mandatory  # plain experience is still matched
+
+
+def test_core_skill_years_count_only_up_to_the_verified_total(experience):
+    assert "java" in _years(experience, "5+ years of Java development.", ["java"]).matched_mandatory
+    longer = _years(experience, "10+ years of Java development.", ["java"])
+    assert "java" in longer.partial_mandatory  # beyond the verified total: unverified
+
+
+def test_verified_commercial_technology_with_years_is_partial_not_satisfied(experience):
+    result = _years(experience, "Java services. 5+ years with Hibernate.", ["java", "hibernate"])
+    assert result.partial_mandatory == ["hibernate"]
+
+
+# --- non-JVM stack terms: only genuine mandatory requirements -------------------
+
+def _stack(experience, *, mandatory, optional=(), title="Backend Engineer", role="backend engineer",
+           summary="Backend services", text="", alternatives=()):
+    extraction = VacancyExtraction(mandatory_skills=list(mandatory), optional_skills=list(optional),
+                                   mandatory_skill_alternatives=[list(a) for a in alternatives],
+                                   role_type=role, short_summary=summary)
+    return compare_requirements(extraction, PROFILE, vacancy_title=title, vacancy_text=text, experience=experience)
+
+
+def test_missing_optional_framework_does_not_reject(experience):
+    result = _stack(experience, mandatory=["java", "kafka"], optional=["django"], summary="Backend with Python and Django",
+                    text="Java and Kafka services. Nice to have: Django.")
+    assert result.decision != Decision.IGNORE
+
+
+def test_framework_mentioned_only_as_an_example_does_not_reject(experience):
+    result = _stack(experience, mandatory=["python", "llm integration", "django"], title="AI Integration Engineer",
+                    role="ai integration engineer",
+                    text="Experience with Python and LLM APIs, using frameworks like Django or similar.")
+    assert result.decision == Decision.POTENTIAL_MATCH and "django" not in result.missing_mandatory
+
+
+def test_one_missing_alternative_with_a_supported_one_does_not_reject(experience):
+    result = _stack(experience, mandatory=["go", "python", "llm integration"], alternatives=[("go", "python")],
+                    title="AI Backend Engineer", role="ai backend engineer",
+                    text="Backend experience in Go or Python. Experience with LLM APIs.")
+    assert result.decision == Decision.POTENTIAL_MATCH and not result.technical_blockers
+
+
+def test_genuine_mandatory_framework_still_rejects(experience):
+    result = _stack(experience, mandatory=["python", "django"], title="Python Developer", role="python developer",
+                    text="Strong Django experience is required. Experience with Python.")
+    assert result.decision == Decision.IGNORE and "django" in result.missing_mandatory
+
+
+def test_academic_programming_is_not_specialist_domain_expertise(experience):
+    ml = _stack(experience, mandatory=["python", "model training"], title="Machine Learning Engineer",
+                role="machine learning engineer", text="Model training and evaluation. Experience with Python.")
+    assert ml.decision == Decision.IGNORE and ml.technical_blockers
+    from app.company_watch.domain_policy import excluded_domain_reason, load_domain_policy
+    policy = load_domain_policy(Path("config/discovery_policy.yaml"))
+    assert excluded_domain_reason(company="Binance", policy=policy)  # trading/crypto exclusion unchanged

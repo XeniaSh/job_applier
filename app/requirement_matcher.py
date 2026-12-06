@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 from app.models import Decision, VacancyExtraction
 from app.skills_profile_loader import CandidateSkillsProfile
-from app.requirement_evidence import resolve_requirement_logic, technical_scope
+from app.requirement_evidence import LANGUAGES, resolve_requirement_logic, technical_scope
 from app.title_rules import (
     domain_mismatch_title_hits,
     genuine_backend_title_hits,
@@ -564,11 +564,9 @@ def compare_requirements(
     # One-way foundation only (see SKILL_IMPLICATIONS): known relational DB experience covers
     # basic SQL, not every dialect. Explicit candidate absence wins; the profile is never rewritten.
     present_skills = candidate_present_skills(candidate_skills)
-    extraction = resolve_requirement_logic(extraction, present_skills, requirement_text)
-    technical_blockers, technical_review_points = technical_scope(
-        title=vacancy_title or "", role_type=extraction.role_type, text=vacancy_text or " ".join(extraction.responsibilities),
-        mandatory=extraction.mandatory_skills, present=present_skills, experience=experience,
-    )
+    absent = {_canonicalize(skill, aliases) for skill in candidate_skills.absent_skills}
+    candidate_years = (int(experience.total_years) if experience is not None and experience.total_years is not None
+                       else candidate_skills.experience_years)
 
     def verified(skill: str) -> str | None:
         """Outcome of the verified experience level for this requirement ("yes"/"partial"/"no"/None)."""
@@ -586,7 +584,28 @@ def compare_requirements(
         ranked = [o for o in outcomes if o is not None]
         return max(ranked, key={"no": 0, "partial": 1, "yes": 2}.get) if ranked else None
 
-    absent = {_canonicalize(skill, aliases) for skill in candidate_skills.absent_skills}
+    def years_unverified(skill: str) -> bool:
+        """A years-based requirement for a specific technology is not proven by total experience.
+
+        Only the profile's core skills (the commercial career itself) count for it, and only up to the
+        verified total; otherwise the requirement is partial (unverified), never claimed.
+        """
+        from app.candidate_experience import required_years, requirement_strength
+        if requirement_strength(skill, requirement_text) != "years":
+            return False
+        need = required_years(skill, requirement_text)
+        return not (skill in core_skills and need is not None and candidate_years is not None and need <= candidate_years)
+
+    # Verified practical languages also satisfy an alternative group ("Go or Python").
+    verified_languages = {lang for lang in LANGUAGES if verified(lang) == "yes"}
+    if "golang" in verified_languages:
+        verified_languages.add("go")
+    extraction = resolve_requirement_logic(extraction, present_skills | verified_languages, requirement_text)
+    technical_blockers, technical_review_points = technical_scope(
+        title=vacancy_title or "", role_type=extraction.role_type, text=vacancy_text or " ".join(extraction.responsibilities),
+        mandatory=extraction.mandatory_skills, present=present_skills, experience=experience,
+    )
+
     partial_mandatory: list[str] = []
 
     matched_mandatory: list[str] = []
@@ -609,6 +628,8 @@ def compare_requirements(
         weight = _weight_for_skill(canonical_skill, canonical_weights)
         total_possible_score += weight
         outcome = "yes" if canonical_skill in present_skills else verified(canonical_skill)
+        if outcome == "yes" and years_unverified(canonical_skill):
+            outcome = "partial"
         if outcome == "yes":
             matched_mandatory.append(canonical_skill)
             matched_score += weight
@@ -694,13 +715,19 @@ def compare_requirements(
     # A non-JVM stack is a mismatch unless verified experience meets the requirement at the strength the
     # vacancy asks for (e.g. practical Python from working projects for "experience with Python", never for
     # "5+ years of commercial Python"). Such roles are capped at POTENTIAL: never a strong JVM match.
-    conflicting = [term for term in NON_JVM_BACKEND_STACK_TERMS if _contains_phrase(evidence_text, term)]
-    stack_supported = bool(conflicting) and all(verified("golang" if t == "go" else t) == "yes" for t in conflicting)
+    # Only genuine requirements count: title, role and mandatory skills after example/alternative parsing,
+    # never optional skills, example lists or the model's summary.
+    required_text = f"{title_text} {role_text} {_normalize_text(' '.join(extraction.mandatory_skills))}"
+    conflicting = [term for term in NON_JVM_BACKEND_STACK_TERMS if _contains_phrase(required_text, term)]
+    stack_supported = all(verified("golang" if t == "go" else t) == "yes" for t in conflicting)
     if python_first and not meaningful_jvm:
-        decision = (_apply_cap(decision, Decision.POTENTIAL_MATCH) if verified("python") == "yes"
-                    and (not conflicting or stack_supported) else Decision.IGNORE)
+        decision = (_apply_cap(decision, Decision.POTENTIAL_MATCH) if verified("python") == "yes" and stack_supported
+                    else Decision.IGNORE)
     if has_conflicting_stack and not has_jvm_evidence:
-        decision = _apply_cap(decision, Decision.POTENTIAL_MATCH) if stack_supported else Decision.IGNORE
+        if conflicting and not stack_supported:
+            decision = Decision.IGNORE
+        else:  # stack terms only optional/examples, or all verified at the required strength
+            decision = _apply_cap(decision, Decision.POTENTIAL_MATCH)
     if any(token in all_constraint_text for token in ("unpaid", "equity-only", "equity only", "без оплаты", "без зарплаты")):
         decision = Decision.IGNORE
     if any(token in role_text for token in ("cto", "technical co-founder", "tech co-founder", "co-founder")) and any(
@@ -714,9 +741,7 @@ def compare_requirements(
 
     experience_gap_years: int | None = None
     required_experience_years = extraction.minimum_experience_years
-    candidate_experience_years = candidate_skills.experience_years
-    if experience is not None and experience.total_years is not None:
-        candidate_experience_years = int(experience.total_years)  # verified employment periods
+    candidate_experience_years = candidate_years  # verified employment periods when available
     experience_gap_capped = False
     if required_experience_years is not None and candidate_experience_years is not None:
         experience_gap_years = required_experience_years - candidate_experience_years
