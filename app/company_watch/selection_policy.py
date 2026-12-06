@@ -24,7 +24,11 @@ class DeliverySelection:
         return asdict(self)
 
 
-def apply_cached_technical_evidence(vacancy, evaluation, *, profile=None):
+_DEFAULT_EXPERIENCE = object()
+
+
+def apply_cached_technical_evidence(vacancy, evaluation, *, profile=None, experience=_DEFAULT_EXPERIENCE):
+    """Legacy (logic < 2) entries replay language scope with the same verified experience as fresh analysis."""
     blockers, review = list(evaluation.technical_blockers), list(evaluation.technical_review_points)
     remove = set()
     if evaluation.requirement_logic_version < 2:
@@ -46,7 +50,10 @@ def apply_cached_technical_evidence(vacancy, evaluation, *, profile=None):
             for key, aliases in profile.aliases.items():
                 if key in present:
                     present.update(a.lower() for a in aliases)
-            found, uncertain, remove = cached_scope(title=vacancy.title, text=vacancy.description, present=present)
+            from app.candidate_experience import load_candidate_experience
+            experience = load_candidate_experience() if experience is _DEFAULT_EXPERIENCE else experience
+            found, uncertain, remove = cached_scope(title=vacancy.title, text=vacancy.description, present=present,
+                                                    experience=experience)
             blockers.extend(found)
             review.extend(uncertain)
             # Legacy gaps that are only spelling variants of a present skill ("rest apis").

@@ -167,6 +167,10 @@ TECHNOLOGY_SYNONYMS = {
     **dict.fromkeys(("jpa", "java persistence api"), "jpa"),
     **dict.fromkeys(("relational databases", "relational database", "rdbms", "relational db", "sql databases"),
                     "relational databases"),
+    # Applied AI wording; RAG, agents and model training stay separate skills.
+    **dict.fromkeys(("llm", "llms", "llm api", "llm apis", "llm integration", "llm integrations", "openai api",
+                     "large language models", "large language model", "llm-based applications"), "llm integration"),
+    **dict.fromkeys(("rag", "retrieval augmented generation", "retrieval-augmented generation"), "rag"),
 }
 # Bare words that are matched only as a whole skill item, never inside a longer phrase.
 _EXACT_ONLY_SYNONYMS = {"rest", "spring", "restful"}
@@ -530,6 +534,10 @@ class DeterministicMatchResult:
     experience_gap_capped: bool = False
     technical_blockers: list[str] = field(default_factory=list)
     technical_review_points: list[str] = field(default_factory=list)
+    partial_mandatory: list[str] = field(default_factory=list)  # limited / proof-of-concept experience
+
+
+_DEFAULT_EXPERIENCE = object()
 
 
 def compare_requirements(
@@ -537,7 +545,13 @@ def compare_requirements(
     candidate_skills: CandidateSkillsProfile,
     vacancy_title: str | None = None,
     vacancy_text: str = "",
+    experience=_DEFAULT_EXPERIENCE,
 ) -> DeterministicMatchResult:
+    """``experience``: verified levels (app.candidate_experience); loaded from the private facts by default,
+    None keeps the skills-profile-only behaviour."""
+    if experience is _DEFAULT_EXPERIENCE:
+        from app.candidate_experience import load_candidate_experience
+        experience = load_candidate_experience()
     requirement_text = vacancy_text or "\n".join(extraction.mandatory_skills)
     extraction = sanitize_extraction(extraction=extraction, candidate_skills=candidate_skills)
     aliases = _build_alias_lookup(candidate_skills)
@@ -553,8 +567,27 @@ def compare_requirements(
     extraction = resolve_requirement_logic(extraction, present_skills, requirement_text)
     technical_blockers, technical_review_points = technical_scope(
         title=vacancy_title or "", role_type=extraction.role_type, text=vacancy_text or " ".join(extraction.responsibilities),
-        mandatory=extraction.mandatory_skills, present=present_skills,
+        mandatory=extraction.mandatory_skills, present=present_skills, experience=experience,
     )
+
+    def verified(skill: str) -> str | None:
+        """Outcome of the verified experience level for this requirement ("yes"/"partial"/"no"/None)."""
+        if experience is None:
+            return None
+        canonical = lambda n: _canonicalize(n, aliases)  # noqa: E731
+        first, strength, _ = experience.assess(skill, requirement_text, canonicalize=canonical)
+        outcomes = [first]
+        # One-way implications also hold for verified levels (Hibernate => JPA, Spring Boot => Spring); the
+        # strength is the one the vacancy states for the required skill.
+        for specific, implied in SKILL_IMPLICATIONS.items():
+            if skill in implied and skill not in absent:
+                outcomes.append(experience.assess(specific, requirement_text, canonicalize=canonical,
+                                                  strength=strength)[0])
+        ranked = [o for o in outcomes if o is not None]
+        return max(ranked, key={"no": 0, "partial": 1, "yes": 2}.get) if ranked else None
+
+    absent = {_canonicalize(skill, aliases) for skill in candidate_skills.absent_skills}
+    partial_mandatory: list[str] = []
 
     matched_mandatory: list[str] = []
     matched_optional: list[str] = []
@@ -575,9 +608,13 @@ def compare_requirements(
         seen_mandatory.add(canonical_skill)
         weight = _weight_for_skill(canonical_skill, canonical_weights)
         total_possible_score += weight
-        if canonical_skill in present_skills:
+        outcome = "yes" if canonical_skill in present_skills else verified(canonical_skill)
+        if outcome == "yes":
             matched_mandatory.append(canonical_skill)
             matched_score += weight
+        elif outcome == "partial":  # limited / proof of concept: partial, never absence
+            partial_mandatory.append(canonical_skill)
+            matched_score += weight * 0.5
         else:
             missing_mandatory.append(canonical_skill)
             mandatory_missing_weights[canonical_skill] = weight
@@ -590,9 +627,10 @@ def compare_requirements(
         weight = _weight_for_skill(canonical_skill, canonical_weights)
         contribution = weight * OPTIONAL_WEIGHT_MULTIPLIER
         total_possible_score += contribution
-        if canonical_skill in present_skills:
+        outcome = "yes" if canonical_skill in present_skills else verified(canonical_skill)
+        if outcome in {"yes", "partial"}:
             matched_optional.append(canonical_skill)
-            matched_score += contribution
+            matched_score += contribution * (1 if outcome == "yes" else 0.5)
         else:
             optional_missing.append(canonical_skill)
             optional_missing_weights[canonical_skill] = weight
@@ -653,10 +691,16 @@ def compare_requirements(
         ("python",),
     )
     meaningful_jvm = any(skill in (set(extraction.mandatory_skills) | set(extraction.optional_skills)) for skill in ("java", "kotlin", "spring boot", "jvm"))
+    # A non-JVM stack is a mismatch unless verified experience meets the requirement at the strength the
+    # vacancy asks for (e.g. practical Python from working projects for "experience with Python", never for
+    # "5+ years of commercial Python"). Such roles are capped at POTENTIAL: never a strong JVM match.
+    conflicting = [term for term in NON_JVM_BACKEND_STACK_TERMS if _contains_phrase(evidence_text, term)]
+    stack_supported = bool(conflicting) and all(verified("golang" if t == "go" else t) == "yes" for t in conflicting)
     if python_first and not meaningful_jvm:
-        decision = Decision.IGNORE
+        decision = (_apply_cap(decision, Decision.POTENTIAL_MATCH) if verified("python") == "yes"
+                    and (not conflicting or stack_supported) else Decision.IGNORE)
     if has_conflicting_stack and not has_jvm_evidence:
-        decision = Decision.IGNORE
+        decision = _apply_cap(decision, Decision.POTENTIAL_MATCH) if stack_supported else Decision.IGNORE
     if any(token in all_constraint_text for token in ("unpaid", "equity-only", "equity only", "без оплаты", "без зарплаты")):
         decision = Decision.IGNORE
     if any(token in role_text for token in ("cto", "technical co-founder", "tech co-founder", "co-founder")) and any(
@@ -671,6 +715,8 @@ def compare_requirements(
     experience_gap_years: int | None = None
     required_experience_years = extraction.minimum_experience_years
     candidate_experience_years = candidate_skills.experience_years
+    if experience is not None and experience.total_years is not None:
+        candidate_experience_years = int(experience.total_years)  # verified employment periods
     experience_gap_capped = False
     if required_experience_years is not None and candidate_experience_years is not None:
         experience_gap_years = required_experience_years - candidate_experience_years
@@ -711,6 +757,7 @@ def compare_requirements(
         matched_mandatory=matched_mandatory,
         matched_optional=matched_optional,
         missing_mandatory=missing_mandatory,
+        partial_mandatory=partial_mandatory,
         optional_missing=optional_missing,
         mandatory_missing_weights=mandatory_missing_weights,
         optional_missing_weights=optional_missing_weights,

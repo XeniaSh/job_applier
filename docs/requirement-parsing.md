@@ -84,3 +84,45 @@ Re-analysis otherwise happens only when the description hash changes.
 4. `--apply --max N` marks at most N entries stale with an audit observation;
    the normal hourly run re-analyses them within the existing 30-per-run and
    10-per-employer limits.
+
+## Verified candidate experience in matching (2026-12-06)
+
+The LLM analysis prompt only extracts vacancy requirements ("do not evaluate
+candidate fit"), so candidate context never enters it: matching is
+deterministic and the prompt size is unchanged. `app/candidate_experience.py`
+reads verified technology levels from the private `candidate_facts.local.yaml`
+(the cover-letter facts; no second inventory, only technology names and
+levels, reloaded when the file changes). Without the file, or if it is
+invalid, matching keeps the skills-profile-only behaviour and logs one short
+diagnostic without contents.
+
+Requirement strength is read from the vacancy sentences naming the skill:
+awareness ("familiar with"), general ("experience with"), hands-on
+("practical", "hands-on", "strong"), commercial ("commercial",
+"professional", "in production"), years ("3+ years") and advanced
+("expert", "ownership", "administration", "architecture", "index design").
+
+| Level | awareness | general | hands-on | commercial | years | advanced |
+|---|---|---|---|---|---|---|
+| commercial | yes | yes | yes | yes | yes | partial |
+| limited | yes | yes | partial | partial | no | no |
+| personal project | yes | yes | yes | no | no | no |
+| academic | yes | yes | yes | no | no | no |
+| proof of concept | yes | partial | partial | no | no | no |
+| familiarity | yes | no | no | no | no | no |
+| nothing verified | gap | gap | gap | gap | gap | gap |
+
+"yes" counts as a matched skill, "partial" as half weight (never absence), "no"
+as a gap. Skills of the public profile keep their previous full match; one-way
+implications (Hibernate => JPA, Spring Boot => Spring) apply to verified levels
+too. A missing implementation language with a verified non-commercial level
+gets a precise blocker ("needs commercial python experience; verified python
+experience: academic, personal project"). The non-JVM stack rules (Python-first
+roles, conflicting stack without JVM evidence) no longer force IGNORE only when
+every conflicting stack term is verified at the strength the vacancy requires;
+such roles are capped at POTENTIAL, never STRONG. Specialist ML (model
+training), data engineering and unverified frameworks remain gaps or blockers.
+The verified total employment duration replaces the profile's experience years
+for minimum-years caps. Fresh analysis and the legacy (logic < 2) cache replay
+use the same experience; logic-v2 cached blockers and stored decisions are not
+recomputed.

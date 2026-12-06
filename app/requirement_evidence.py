@@ -96,7 +96,8 @@ def language_clauses(text: str):
         line = re.split(r",?\s+and/or (?:modern )?frontend", line, flags=re.I)[0]
         if not language_hits(line) or line.casefold().startswith(("title:", "company:", "source url:")):
             continue
-        required = bool(re.search(r"experience|proficien|must|required|hands[- ]on|strong|знани|опыт|обязател|требуется", line, re.I))
+        required = bool(re.search(r"experience|proficien|must|required|hands[- ]on|strong|commercial|"
+                                  r"\b\d{1,2}\s*\+?\s*(?:years?|yrs?)\b|знани|опыт|обязател|требуется|\bлет\b", line, re.I))
         for segment, optional in _optional_segments(line):
             hits = language_hits(segment)
             if not hits:
@@ -169,11 +170,28 @@ def resolve_requirement_logic(extraction: VacancyExtraction, present: set[str], 
                                           "optional_skills": [s for s in dict.fromkeys(optional) if s not in mandatory]})
 
 
-def technical_scope(*, title: str, text: str, mandatory: list[str], present: set[str], role_type: str = "") -> tuple[list[str], list[str]]:
+_STRENGTH_TEXT = {"commercial": "commercial", "years": "several years of", "advanced": "advanced"}
+_LEVEL_TEXT = {"personal_project": "personal project", "proof_of_concept": "proof of concept"}
+
+
+def technical_scope(*, title: str, text: str, mandatory: list[str], present: set[str], role_type: str = "",
+                    experience=None) -> tuple[list[str], list[str]]:
+    """``experience`` (app.candidate_experience.CandidateExperience) adds verified levels to ``present``."""
     blockers, review = [], []
     primary = {language for skill in mandatory for language in language_hits(skill)}
     for skill in sorted(primary):
-        if skill not in present and not (skill == "golang" and "go" in present):
+        if skill in present or (skill == "golang" and "go" in present):
+            continue
+        outcome, strength, levels = experience.assess(skill, text) if experience is not None else (None, "general", ())
+        if outcome == "yes":
+            continue
+        if outcome == "partial":
+            review.append(f"Mandatory implementation language {skill}: only limited or proof-of-concept experience is verified")
+        elif levels:
+            verified = ", ".join(sorted(_LEVEL_TEXT.get(level, level) for level in levels))
+            blockers.append(f"Mandatory implementation language needs {_STRENGTH_TEXT.get(strength, 'hands-on')} "
+                            f"{skill} experience; verified {skill} experience: {verified}")
+        else:
             blockers.append(f"Mandatory implementation language is not evidenced: {skill}")
     role = title + " " + role_type
     security = re.search(r"security operations|cloud security|cybersecurity|security (?:software )?engineer", role, re.I)
@@ -195,7 +213,7 @@ def technical_scope(*, title: str, text: str, mandatory: list[str], present: set
     return blockers, review
 
 
-def cached_scope(*, title: str, text: str, present: set[str]) -> tuple[list[str], list[str], set[str]]:
+def cached_scope(*, title: str, text: str, present: set[str], experience=None) -> tuple[list[str], list[str], set[str]]:
     """Legacy cached scores cannot be exactly recalculated without extraction."""
     mandatory = []
     accepted_alternatives = set()
@@ -212,7 +230,7 @@ def cached_scope(*, title: str, text: str, present: set[str]) -> tuple[list[str]
             mandatory.extend(hits)
     # A separately required language is not erased by a different OR clause.
     accepted_alternatives.difference_update(mandatory)
-    blockers, review = technical_scope(title=title, text=text, mandatory=mandatory, present=present)
+    blockers, review = technical_scope(title=title, text=text, mandatory=mandatory, present=present, experience=experience)
     return blockers, review, accepted_alternatives
 
 
