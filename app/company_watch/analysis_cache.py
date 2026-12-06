@@ -60,6 +60,12 @@ class TargetCompanyAnalysisCache:
             loaded[key] = item
         self._entries = loaded
 
+    def analyzed_at(self, vacancy: NormalizedVacancy) -> str | None:
+        """When the current analysis of this vacancy was stored (None for entries older than this field)."""
+        entry = self._entries.get(_vacancy_key(vacancy))
+        value = entry.get("analyzed_at") if entry else None
+        return str(value) if value else None
+
     def identities_by_source(self) -> dict[str, set[str]]:
         """Cached vacancy identities per board (for availability tracking)."""
         found: dict[str, set[str]] = {}
@@ -95,7 +101,9 @@ class TargetCompanyAnalysisCache:
         recommendation: ApplicationRecommendation,
         seniority: SeniorityClassification,
         delivery_selection: dict | None = None,
+        analyzed: bool = True,
     ) -> None:
+        """``analyzed=False`` (policy refresh): keep the stored analysis time, which old entries lack."""
         desc_hash = vacancy_description_hash(vacancy)
         previous = self._entry_for_identity(vacancy.source, vacancy.external_id)
         observations = list(previous.get("recommendation_observations", [])) if previous else []
@@ -143,6 +151,9 @@ class TargetCompanyAnalysisCache:
             "seniority_reasons": list(seniority.reasons),
             "evaluation": evaluation.model_dump(mode="json"),
             "policy_updated_at": observed_at,
+            # Set only when an analysis is stored (never by policy refreshes): separates newly analysed
+            # vacancies from historical cache entries, which have no value.
+            "analyzed_at": observed_at if analyzed else (previous or {}).get("analyzed_at"),
             # Observation time is not a reconstructed historical decision time.
             "recommendation_observations": observations[-5:],
             "delivery_selection": delivery_selection,
@@ -157,7 +168,8 @@ class TargetCompanyAnalysisCache:
                               and cached.seniority == seniority and cached.delivery_selection == delivery_selection):
             return False
         self.put(vacancy, evaluation=cached.evaluation, feasibility=feasibility,
-                 recommendation=recommendation, seniority=seniority, delivery_selection=delivery_selection)
+                 recommendation=recommendation, seniority=seniority, delivery_selection=delivery_selection,
+                 analyzed=False)
         return True  # caller persists once before delivery, never calls an LLM
 
     def save(self) -> None:

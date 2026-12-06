@@ -138,6 +138,9 @@ class Settings(PrepareFeatureSettings):
     # Independent Target Companies cadence: the job boards are fetched at most
     # once per interval (persisted across restarts), not on every email cycle.
     target_companies_interval_seconds: int = Field(default=3600, ge=300, le=86400)
+    # Daily cap of the Target Companies unknown-sponsorship manual-review lane (STRONG matches in
+    # approved countries only). 0 disables the lane; it counts separately from the LinkedIn quotas.
+    target_companies_review_daily_limit: int = Field(default=0, ge=0, le=20)
     uzum_discovery_config_path: Path = Path("config/uzum_discovery.yaml")
 
     @field_validator(

@@ -44,3 +44,23 @@ assumed.
 
 ROUTINE never confirms eligibility. Fresh analysis and cached entries use the
 same rules: routing is recomputed from the stored description on every run.
+
+## Target Companies unknown-sponsorship review lane (2026-12-07)
+
+`app/company_watch/review_lane.py`, `TARGET_COMPANIES_REVIEW_DAILY_LIMIT`
+(default 0 = disabled). A bounded route for vacancies held back only because
+sponsorship or relocation is not stated ("Non-priority location; ..."):
+STRONG match; no technical blocker or review point; no explicit sponsorship
+refusal, work-rights requirement or restricted scope; no domain exclusion;
+employment country from the vacancy's location (never headquarters) in
+Australia, the United Kingdom, Canada, the EU/EEA, Switzerland, Singapore or
+the United States; OPEN with availability confirmed within 24 hours; never
+delivered, applied or skipped; analysed after the lane's activation time
+(persisted on the first enabled run; historical cache entries have no analysis
+time and never qualify). A separate daily ledger (`tc_review_quota`, same local
+day as the LinkedIn lanes but independent of their quotas) is reserved before
+each send and released when it fails; deferred candidates come back from the
+cache on later days while open. Most recently published, then highest score,
+first. Cards start with "Strong technical match. Visa sponsorship and employment
+eligibility are not confirmed." and keep the normal actions. New Zealand,
+worldwide-remote and explicitly supported vacancies keep their ordinary route.

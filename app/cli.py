@@ -2015,6 +2015,7 @@ def _run_target_companies_cycle(
     dropped_retained = 0
     policy_cache_changed = False
     dropped_unavailable = 0
+    review_pool: list[_TargetCompanyAnalysisItem] = []
     for vacancy in watched_vacancies:
         if (vacancy.source, str(vacancy.external_id)) in unavailable:
             dropped_unavailable += 1  # explicitly closed or past its deadline: no analysis, no delivery
@@ -2043,6 +2044,7 @@ def _run_target_companies_cycle(
         if (cached is not None and current.recommendation.label != RECOMMENDATION_SKIP
                 and current.delivery_selection.disposition == "RETAIN"):
             dropped_retained += 1
+            review_pool.append(current)  # the review lane may still take it (no LLM; cached analysis)
             continue
         if _is_unchanged_cached_skip(vacancy, analysis_cache, constraints=constraints,
                                    companies_by_name=companies_by_name):
@@ -2115,6 +2117,14 @@ def _run_target_companies_cycle(
             provider_funnels[_target_company_form_provider(item.vacancy.source)].sent += 1
         else:
             send_errors += 1
+
+    review_pool.extend(item for item in analyzed_items if item.evaluation is not None
+                       and item.delivery_selection is not None and item.delivery_selection.disposition == "RETAIN")
+    review_counts = _deliver_target_company_review_lane(
+        settings=settings, items=review_pool, deliveries=deliveries, analysis_cache=analysis_cache,
+        telegram_client=target_client, chat_id=target_chat_id, domain_policy=domain_policy)
+    sent += review_counts.get("sent", 0)
+    send_errors += review_counts.get("send_errors", 0)
 
     outcome_counts = _target_company_outcome_counts(
         analyzed_items,
@@ -2225,6 +2235,72 @@ def _update_target_company_availability(deliveries, analysis_cache, watched_vaca
     return counts, unavailable
 
 
+def _deliver_target_company_review_lane(*, settings, items, deliveries, analysis_cache, telegram_client, chat_id,
+                                        domain_policy, now: datetime | None = None) -> dict[str, int]:
+    """Bounded manual-review lane for STRONG matches held back only because sponsorship is not stated.
+
+    Disabled when the daily limit is 0. The activation time is persisted on the first enabled run, so
+    only vacancies analysed after it qualify (historical cache entries never do). A quota slot is
+    reserved before each send and released when the send fails; deferred candidates stay eligible on
+    later days while they remain open. No LLM calls; existing delivery deduplication applies.
+    """
+    from app.company_watch.availability import AvailabilityStore
+    from app.company_watch.manual_review import ManualReviewQuota
+    from app.company_watch.review_lane import ACTIVATION_KEY, QUOTA_KEY, assess_review_lane
+
+    limit = int(getattr(settings, "target_companies_review_daily_limit", 0) or 0)
+    counts = {"eligible": 0, "sent": 0, "deferred": 0, "send_errors": 0}
+    if limit <= 0:
+        return counts
+    stamp = (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
+    activated_at = deliveries.get_state(ACTIVATION_KEY)
+    if not activated_at:
+        deliveries.set_state(ACTIVATION_KEY, stamp)
+        activated_at = stamp
+    availability = AvailabilityStore(deliveries)
+    quota = ManualReviewQuota(deliveries, limit=limit, state_key=QUOTA_KEY,
+                              timezone_name=getattr(settings, "linkedin_manual_review_timezone", "Pacific/Auckland"),
+                              clock=(lambda: now.timestamp()) if now is not None else time.time)
+    candidates, reasons = [], {}
+    seen: set[tuple[str, str]] = set()
+    for item in items:
+        vacancy = item.vacancy
+        key = (vacancy.source, str(vacancy.external_id))
+        if key in seen:
+            continue
+        seen.add(key)
+        assessment = assess_review_lane(
+            vacancy=vacancy, evaluation=item.evaluation, feasibility=item.feasibility,
+            selection=item.delivery_selection, recommendation=item.recommendation,
+            domain_reason=excluded_domain_reason(company=vacancy.company or "", source=vacancy.source,
+                                                 text=vacancy.description or "", policy=domain_policy),
+            history_status=deliveries.get_history_status(vacancy.source, vacancy.external_id),
+            delivered=_target_company_already_delivered(deliveries, source=vacancy.source,
+                                                        external_id=vacancy.external_id, chat_id=chat_id),
+            availability=availability.reconsideration_status(vacancy.source, str(vacancy.external_id), now=now),
+            analyzed_at=analysis_cache.analyzed_at(vacancy), activated_at=activated_at)
+        if assessment.eligible:
+            candidates.append((assessment.rank, item))
+        else:
+            reasons[assessment.reason.split(":")[0]] = reasons.get(assessment.reason.split(":")[0], 0) + 1
+    counts["eligible"] = len(candidates)
+    for _rank, item in sorted(candidates, key=lambda pair: pair[0]):
+        identity = f"{item.vacancy.source}:{item.vacancy.external_id}"
+        if not quota.reserve(identity):
+            counts["deferred"] += 1
+            continue
+        if _deliver_target_company_item(item, deliveries=deliveries, telegram_client=telegram_client, chat_id=chat_id,
+                                        review_lane=True):
+            counts["sent"] += 1
+        else:
+            quota.release(identity)  # failed sends never consume the daily quota
+            counts["send_errors"] += 1
+    _run_log("Target companies review lane: " + " ".join(f"{k}={v}" for k, v in counts.items())
+             + f" limit={limit} remaining={quota.remaining()} not_eligible="
+             + (",".join(f"{k}:{v}" for k, v in sorted(reasons.items())) or "0"), component="main")
+    return counts
+
+
 def _should_send_target_company_item(item: _TargetCompanyAnalysisItem) -> bool:
     if item.evaluation is None or item.evaluation.decision == Decision.IGNORE or item.recommendation is None:
         return False
@@ -2265,10 +2341,19 @@ def _deliver_target_company_item(
     deliveries: TelegramDeliveryStorage,
     telegram_client: TelegramClient,
     chat_id: str,
+    review_lane: bool = False,
 ) -> bool:
+    """``review_lane``: an eligible manual-review card (checked by the caller); never a technical IGNORE."""
+    from app.company_watch.review_lane import REVIEW_NOTE, REVIEW_ROUTE
+
     vacancy = item.vacancy
     evaluation = item.evaluation
-    if evaluation is None or not _should_send_target_company_item(item):
+    if evaluation is None:
+        return False
+    if review_lane:
+        if evaluation.decision == Decision.IGNORE or evaluation.technical_blockers:
+            return False
+    elif not _should_send_target_company_item(item):
         return False
     if _target_company_already_delivered(deliveries, source=vacancy.source,
                                         external_id=vacancy.external_id, chat_id=chat_id):
@@ -2296,6 +2381,8 @@ def _deliver_target_company_item(
                 "description_hash": vacancy_description_hash(vacancy)}, ensure_ascii=False))
     evaluation = _resolved_resume_evaluation(evaluation)
     warnings, info_items = card_display_sections(evaluation, feasibility=item.feasibility)
+    if review_lane:
+        warnings = [REVIEW_NOTE, *(w for w in warnings if w != REVIEW_NOTE)]  # first: the formatter keeps three
     if is_wise_smartrecruiters_source(vacancy.source):
         # Prepended: the formatter keeps only the first 3 warnings / 5 infos.
         wise_correction = detect_wise_sponsorship_correction(vacancy.to_analysis_text())
@@ -2321,7 +2408,8 @@ def _deliver_target_company_item(
         warnings=warnings,
         info_items=info_items,
         recommended_resume=evaluation.resume_variant or evaluation.recommended_resume.value,
-        employment_route=("Manual confirmation required" if item.recommendation is None
+        employment_route=(REVIEW_ROUTE if review_lane else
+                          "Manual confirmation required" if item.recommendation is None
                           or item.recommendation.label == RECOMMENDATION_CHECK_MANUALLY
                           else "Support stated in posting; verify personal eligibility"),
         content_completeness=vacancy.content_completeness or "FULL",
