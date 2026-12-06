@@ -293,6 +293,20 @@ only today's lane slot. Unresolved claims are not counted as delivered in `appli
 Next: a read-only Target Companies title census (authorized) to measure title-filter false
 negatives before any filter change; then observe real application outcomes.
 
+## P1 — Target Companies title-filter recall (2026-12-07)
+
+Installed (see [title prefilter](docs/target-companies-title-filter.md)): census-confirmed
+families for every employer (Software Developer, Software Development Engineer except in Test,
+Application Developer/Engineer, Product Engineer, Member of Technical Staff, plain "Engineer"
+titles with optional seniority/level/team, applied-AI engineer titles), never Lead titles or
+specialist/customer-facing/other-occupation engineering; contextual department words (support,
+finance, people, marketing, HR, talent, legal); API/Integration titles only with backend-integration
+and without customer-facing description evidence; Member of Technical Staff is not the Staff level.
+Census replay (9,842 listings): accepted 978 -> 1,049 (+71, none removed); expected one-off
+analysis ~71 vacancies (~$0.21) through normal hourly discovery within the existing budgets
+(30 per cycle, 10 per employer). Pending: first cycles analysing the newly admitted vacancies.
+Next priority: observe real application outcomes (Outcome button) rather than expanding features.
+
 ## P1 backlog — Target Companies unknown-sponsorship review lane (approved in principle 2026-12-06)
 
 Not implemented or activated. Separate daily cap of 5, independent of the
