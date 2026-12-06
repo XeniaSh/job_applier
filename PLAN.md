@@ -193,6 +193,24 @@ descriptions only in explicit compensation wording ("B2B SaaS" or "monthly activ
 users" no longer count); short manual replies keep the flexible reading. Live
 acceptance during normal applications is user-run.
 
+## P1 — Verified candidate experience in vacancy matching (2026-12-06)
+
+Installed (see [requirement parsing](docs/requirement-parsing.md)): deterministic
+matching reads verified technology levels from the private candidate facts
+(the cover-letter source; the LLM analysis prompt never sees candidate data and
+is unchanged). Requirement strength (awareness, general, hands-on, commercial,
+years, advanced) decides yes / partial / no per level: practical personal or
+academic experience counts unless commercial, years or advanced experience is
+required; limited and proof of concept are partial; familiarity only
+satisfies awareness; nothing verified stays a gap. Technology-specific years
+are never inferred from total experience (only core skills, up to the verified
+total). Non-JVM stack rules count only genuine mandatory requirements; roles
+accepted through verified experience are capped at POTENTIAL. Missing or
+invalid facts keep the previous behaviour. No thresholds, geography, quotas or
+caches changed. Read-only evaluation: 134 legacy cached replays change blockers
+but stay SKIP; 22 logic-v2 identities (plus 18 from the parser fix, partly
+overlapping) are an upper-bound candidate set for the targeted reconsideration.
+
 ## P1 backlog — Candidate experience levels in vacancy matching (recorded 2026-12-06)
 
 Not implemented. The commercial-only matching proposal was not accepted. The
