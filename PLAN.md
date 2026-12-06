@@ -153,7 +153,9 @@ evidence. Conflicting-stack rejections name the technologies or say the stack
 is unknown. Thresholds, geography, routing, quotas and delivery unchanged; no
 cache entries were invalidated and nothing is re-sent. Items 1-3 of the
 backlog below are resolved for new analyses and legacy (logic < 2) cache
-replays.
+replays. Follow-up fix (2026-12-06): "e.g."/"i.e." no longer end a sentence, so
+"(e.g. Java, Python)" stays an example list (a cached Wise ML platform vacancy had
+been moved from RETAIN to SKIP by a false Python blocker; never delivered).
 
 Remaining limitations:
 - logic-v2 cached blockers, stored IGNORE decisions, gaps, scores and reason
