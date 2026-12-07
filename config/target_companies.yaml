@@ -611,11 +611,14 @@ companies:
     java_backend_relevance: high
     role_keywords: [java, backend, distributed systems, search, elasticsearch, observability, cloud]
     role_title_keywords: [backend, back-end, java, jvm, kotlin, server, platform engineer, software engineer]
-    ats: greenhouse
-    watcher_type: greenhouse
+    # Target Companies discovery disabled (2026-12-08): watcher_type manual and no ats, so no watcher runs.
+    # Board is Greenhouse; restore ats/watcher_type greenhouse to re-enable.
+    watcher_type: manual
     career_url: https://www.elastic.co/careers/
     job_board_url: https://job-boards.greenhouse.io/elastic
     notes:
+      - Disabled in Target Companies discovery; Elastic vacancies from other sources are unaffected.
+      - Many roles require hands-on distributed storage, low-level indexing and storage performance work.
       - Strong Java/distributed systems target; remote/hybrid options vary by role.
       - Check sponsorship on every role.
 
