@@ -546,9 +546,15 @@ def compare_requirements(
     vacancy_title: str | None = None,
     vacancy_text: str = "",
     experience=_DEFAULT_EXPERIENCE,
+    research: bool = False,
 ) -> DeterministicMatchResult:
     """``experience``: verified levels (app.candidate_experience); loaded from the private facts by default,
-    None keeps the skills-profile-only behaviour."""
+    None keeps the skills-profile-only behaviour.
+
+    ``research``: a research/scientific software vacancy (app.research_roles). Java/JVM evidence is not
+    required and the Java core-skill cap does not apply; every verified-level rule still does (academic or
+    personal-project experience never satisfies commercial, years or advanced requirements, and unverified
+    mandatory languages or specialisations stay gaps or blockers)."""
     if experience is _DEFAULT_EXPERIENCE:
         from app.candidate_experience import load_candidate_experience
         experience = load_candidate_experience()
@@ -679,8 +685,8 @@ def compare_requirements(
     has_conflicting_stack = _contains_any(evidence_text, NON_JVM_BACKEND_STACK_TERMS)
     has_backend_signal = _contains_any(evidence_text, BACKEND_SIGNAL_TERMS)
 
-    # Strong requires explicit positive JVM evidence.
-    if decision == Decision.STRONG_MATCH and not has_jvm_evidence:
+    # Strong requires explicit positive JVM evidence (not for research software roles).
+    if decision == Decision.STRONG_MATCH and not has_jvm_evidence and not research:
         decision = Decision.POTENTIAL_MATCH
     # Missing Java/JVM evidence is uncertainty, not rejection.
     if (decision == Decision.IGNORE and not has_conflicting_stack and has_backend_signal and has_jvm_evidence
@@ -690,7 +696,7 @@ def compare_requirements(
 
     if "spring boot" in seen_mandatory and "spring boot" not in matched_all:
         decision = _apply_cap(decision, Decision.POTENTIAL_MATCH)
-    if core_skills:
+    if core_skills and not research:
         missing_core = [skill for skill in core_skills if skill in seen_mandatory and skill not in matched_all]
         if len(missing_core) == len([skill for skill in core_skills if skill in seen_mandatory]):
             decision = _apply_cap(decision, Decision.POTENTIAL_MATCH)
@@ -721,12 +727,14 @@ def compare_requirements(
     conflicting = [term for term in NON_JVM_BACKEND_STACK_TERMS if _contains_phrase(required_text, term)]
     stack_supported = all(verified("golang" if t == "go" else t) == "yes" for t in conflicting)
     if python_first and not meaningful_jvm:
-        decision = (_apply_cap(decision, Decision.POTENTIAL_MATCH) if verified("python") == "yes" and stack_supported
-                    else Decision.IGNORE)
+        if not (verified("python") == "yes" and stack_supported):
+            decision = Decision.IGNORE
+        elif not research:  # research roles keep the score-based decision when Python is verified at that strength
+            decision = _apply_cap(decision, Decision.POTENTIAL_MATCH)
     if has_conflicting_stack and not has_jvm_evidence:
         if conflicting and not stack_supported:
             decision = Decision.IGNORE
-        else:  # stack terms only optional/examples, or all verified at the required strength
+        elif not research:  # stack terms only optional/examples, or all verified at the required strength
             decision = _apply_cap(decision, Decision.POTENTIAL_MATCH)
     if any(token in all_constraint_text for token in ("unpaid", "equity-only", "equity only", "без оплаты", "без зарплаты")):
         decision = Decision.IGNORE

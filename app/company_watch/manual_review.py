@@ -286,6 +286,58 @@ def assess_nz_review(*, vacancy, evaluation, feasibility, selection, recommendat
                                   remote_note=note)
 
 
+RESEARCH_REVIEW = "RESEARCH_REVIEW"
+RESEARCH_QUOTA_STATE_KEY = "linkedin_research_review_quota"
+RESEARCH_REVIEW_ROUTE = "CHECK_MANUALLY — research software direction; sponsorship and qualifications unconfirmed."
+RESEARCH_REVIEW_INFO = ("Research software lane (separate daily quota). A university or research institute does not "
+                        "establish visa sponsorship; check eligibility and qualification requirements.")
+
+
+def assess_research_review(*, vacancy, evaluation, feasibility, selection, recommendation,
+                           domain_reason: str | None = None) -> ManualReviewAssessment:
+    """Whether an analysed, undelivered LinkedIn research-software card may use the research lane.
+
+    Runs after the ordinary route, the general manual-review lane and the NZ lane (see docs): it only ever
+    sees identities none of them delivered. Domain, language, technical, qualification (review points),
+    seniority (academic grades excluded) and confirmed employment exclusions apply; nothing is claimed.
+    """
+    from app.research_roles import classify_research_role, research_seniority
+    from app.resume_policy import ResumePolicyInput, decide_resume_variant
+
+    if vacancy.source != MANUAL_REVIEW_SOURCE:
+        return ManualReviewAssessment(False, "NOT_APPLICABLE", "not a LinkedIn card")
+    complete = (vacancy.content_completeness or "FULL").upper().strip() == "FULL"
+    role = classify_research_role(vacancy.title, vacancy.description if complete else "")
+    if not role.is_research:
+        return ManualReviewAssessment(False, "NOT_APPLICABLE", role.reason)
+    if domain_reason:
+        return ManualReviewAssessment(False, "SKIP", f"domain exclusion: {domain_reason}")
+    language = mandatory_language_requirement(vacancy.title, vacancy.description)
+    if language is not None:
+        return ManualReviewAssessment(False, "SKIP", f"language exclusion: {language.reason}")
+    if evaluation.decision == Decision.IGNORE or evaluation.technical_blockers:
+        blocker = (evaluation.technical_blockers or [evaluation.decision_reason or "technical decision is IGNORE"])[0]
+        return ManualReviewAssessment(False, "SKIP", f"technical exclusion: {blocker}")
+    if evaluation.technical_review_points:
+        return ManualReviewAssessment(False, "RETAIN", f"held: {evaluation.technical_review_points[0]}")
+    seniority = research_seniority(vacancy.title)
+    if seniority.label in {"INTERN", "JUNIOR", "LEAD_MANAGER"}:
+        return ManualReviewAssessment(False, "SKIP", f"seniority exclusion: {seniority.label}")
+    if recommendation is not None and recommendation.label == "SKIP":
+        return ManualReviewAssessment(False, "SKIP", "recommendation exclusion: "
+                                      + ("; ".join(recommendation.reasons) or "recommendation policy"))
+    if selection.employment_evidence == "RESTRICTED" or feasibility.visa_sponsorship == "no":
+        return ManualReviewAssessment(False, "RETAIN", f"confirmed employment incompatibility: {selection.reason}")
+    nz = decide_resume_variant(ResumePolicyInput(location=vacancy.location)).is_nz
+    strong = evaluation.decision == Decision.STRONG_MATCH
+    note = (f"{'NZ location' if nz else 'Location'} ({vacancy.location or 'unknown'}); sponsorship and work rights "
+            "are unconfirmed." + ("" if role.kind != "uncertain" else " Research relevance is unconfirmed (title only)."))
+    rank = (0 if nz else 1, 0 if strong else 1, {"title": 0, "description": 1}.get(role.kind, 2),
+            1 if is_known_intermediary(vacancy.company) else 0)
+    return ManualReviewAssessment(True, RESEARCH_REVIEW, f"{role.reason} ({'STRONG' if strong else 'POTENTIAL'})",
+                                  rank=rank, remote_note=note)
+
+
 class StateStore(Protocol):
     def get_state(self, key: str) -> str | None: ...
     def set_state(self, key: str, value: str) -> None: ...

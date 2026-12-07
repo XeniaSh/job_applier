@@ -144,7 +144,7 @@ def load_resume_profiles(
         seen_ids.add(profile_id)
         profile = profiles[-1]
         if (profile.market not in {"international", "nz", "ru"}
-                or profile.specialization not in {"java", "fintech", "ai"}
+                or profile.specialization not in {"java", "fintech", "ai", "research"}
                 or profile.language not in {"en", "ru"}):
             raise ResumeProfilesLoadError(f"Resume profile '{profile_id}' requires valid market, specialization and language metadata.")
 

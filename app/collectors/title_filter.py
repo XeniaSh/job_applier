@@ -70,8 +70,32 @@ def is_mixed_senior_staff(title: str) -> bool:
             and bool(jvm_title_hits(normalized) or re.search(r"\bbackend\b|back-end|бэкенд|бекенд", normalized)))
 
 
+_RESEARCH_EXCLUDED = re.compile(r"\b(?:principal|distinguished|head\s+of|director|manager|intern(?:ship)?|graduate|junior|"
+                                r"lecturer|professor|teacher|recruit\w*|sales)\b", re.IGNORECASE)
+
+
+def _research_title_decision(title: str, normalized: str) -> TitleFilterDecision | None:
+    """Research-software titles: Python, Support, Associate, Fellow or Staff never reject them (academic grades
+    and research-computing support are normal there); principal/management/intern/junior wording still does."""
+    from app.research_roles import research_title
+
+    if not research_title(title):
+        return None
+    excluded = _RESEARCH_EXCLUDED.search(normalized)
+    if excluded:
+        return TitleFilterDecision(accepted=False, reason="Research title outside the target level/role",
+                                   normalized_title=normalized, positive_rules=["research_software_title"],
+                                   negative_rules=[excluded.group(0)], decision="REJECT")
+    return TitleFilterDecision(accepted=True, reason="Research/scientific software title",
+                               normalized_title=normalized, positive_rules=["research_software_title"],
+                               negative_rules=[], decision="PASS")
+
+
 def evaluate_title(title: str) -> TitleFilterDecision:
     normalized = normalize_title(title)
+    research = _research_title_decision(title, normalized)
+    if research is not None:
+        return research
     seniority_hits = matched_whole_words(normalized, ABOVE_SENIORITY_MARKERS)
     if seniority_hits and not is_mixed_senior_staff(title):
         return TitleFilterDecision(

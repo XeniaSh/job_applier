@@ -69,6 +69,8 @@ class Education:
     en: str
     ru: str
     keywords: tuple[str, ...]
+    level: str | None = None  # optional, e.g. "specialist_diploma"; formal equivalence is never inferred
+    fields: tuple[str, ...] = ()  # optional verified degree fields (used for "degree in X" requirements)
 
 
 @dataclass(frozen=True)
@@ -113,6 +115,12 @@ class CandidateFacts:
         if self.career_start is None:
             return None
         return round((today - self.career_start).days / 365.25, 2)
+
+    def degree(self) -> tuple[str | None, tuple[str, ...]]:
+        """(level, fields) of the verified degrees, for academic qualification requirements."""
+        levels = [e.level for e in self.education if e.level]
+        fields = tuple(dict.fromkeys(f for e in self.education for f in e.fields))
+        return (levels[0] if levels else None), fields
 
     def known_technologies(self) -> set[str]:
         """Unrestricted (commercial) technologies; restricted levels come from technology_levels()."""
@@ -240,7 +248,9 @@ def load_candidate_facts(path: Path = DEFAULT_FACTS_PATH) -> CandidateFacts | No
         do_not_claim = tuple((str(d["statement"]), tuple(str(x) for x in d.get("patterns") or ()))
                              for d in data.get("do_not_claim") or ())
         education = tuple(Education(en=str(e["en"]), ru=str(e["ru"]),
-                                    keywords=tuple(str(k) for k in e.get("keywords") or ()))
+                                    keywords=tuple(str(k) for k in e.get("keywords") or ()),
+                                    level=str(e["level"]) if e.get("level") else None,
+                                    fields=tuple(str(f) for f in e.get("fields") or ()))
                           for e in data.get("education") or ())
         lead = data.get("acting_technical_lead", False)
         lead_years = None

@@ -83,11 +83,17 @@ from app.company_watch.manual_review import (
     NZ_REVIEW_ROUTE,
     MANUAL_REVIEW_SOURCE,
     QUOTA_STATE_KEY,
+    RESEARCH_QUOTA_STATE_KEY,
+    RESEARCH_REVIEW,
+    RESEARCH_REVIEW_INFO,
+    RESEARCH_REVIEW_ROUTE,
     ManualReviewQuota,
     adjust_incomplete_evaluation,
     assess_manual_review,
     assess_nz_review,
+    assess_research_review,
 )
+from app.research_roles import research_seniority
 from app.company_watch.hh_route import (
     HH_CHECK_MANUALLY,
     HH_INFO,
@@ -3942,7 +3948,15 @@ def run_pipeline(
                         )
                     except Exception as exc:  # noqa: BLE001 - never blocks the cycle or other sources
                         _run_log(f"NZ review failed: {type(exc).__name__}", component="main")
-                    _log_delivery_decisions(pipeline_result, manual_report, nz_report)
+                    research_report = None
+                    try:  # last: only identities no earlier route or lane delivered (docs/research-software.md)
+                        research_report = _run_linkedin_manual_review(
+                            settings=settings, deliveries=deliveries, telegram_client=telegram_client,
+                            chat_id=_telegram_destination_chat_id(settings), lane="research",
+                        )
+                    except Exception as exc:  # noqa: BLE001 - never blocks the cycle or other sources
+                        _run_log(f"Research review failed: {type(exc).__name__}", component="main")
+                    _log_delivery_decisions(pipeline_result, manual_report, nz_report, research_report)
                     for pending_source in sorted(_PENDING_SOURCES):
                         pending_counts = pending_store.counts(pending_source)
                         if pending_counts.total:
@@ -5291,7 +5305,11 @@ def _run_linkedin_manual_review(
     the prepare cache for a later bounded reconsideration.
     """
     nz_lane = lane == "nz"
-    if nz_lane:
+    research_lane = lane == "research"
+    if research_lane:
+        limit = int(getattr(settings, "linkedin_research_review_daily_limit", 0) or 0)
+        carryover_setting, state_key, sent_kind = None, RESEARCH_QUOTA_STATE_KEY, RESEARCH_REVIEW
+    elif nz_lane:
         limit = int(getattr(settings, "linkedin_nz_review_daily_limit", 0) or 0)
         carryover_setting, state_key, sent_kind = None, NZ_QUOTA_STATE_KEY, NZ_REVIEW
     else:
@@ -5347,8 +5365,9 @@ def _run_linkedin_manual_review(
         selection = select_delivery(vacancy, evaluation, feasibility, company=company)
         recommendation = recommend_application(decision=evaluation.decision, feasibility=feasibility,
             constraints=constraints, company=company, location=vacancy.location,
-            seniority=classify_seniority(vacancy.title))
-        assessment = (assess_nz_review if nz_lane else assess_manual_review)(
+            seniority=research_seniority(vacancy.title) if research_lane else classify_seniority(vacancy.title))
+        assessment = (assess_research_review if research_lane else assess_nz_review if nz_lane
+                      else assess_manual_review)(
             vacancy=vacancy, evaluation=evaluation, feasibility=feasibility, selection=selection,
             recommendation=recommendation,
             domain_reason=excluded_domain_reason(company=vacancy.company or "", source=vacancy.source,
@@ -5372,18 +5391,23 @@ def _run_linkedin_manual_review(
             storage_source=MANUAL_REVIEW_SOURCE, storage_external_id=external_id,
             analysis_result=evaluation, feasibility=feasibility, recommendation=recommendation,
             delivery_selection=DeliverySelection(sent_kind, "MATCH", "UNKNOWN",
-                                                 ("NZ priority lane: " if nz_lane else "Limited manual review: ")
-                                                 + assessment.reason),
+                                                 ("Research lane: " if research_lane else "NZ priority lane: "
+                                                  if nz_lane else "Limited manual review: ") + assessment.reason),
             telegram_eligible=True, manual_review=True, manual_review_note=assessment.remote_note,
         )
         if nz_lane:
             item.manual_review_route, item.manual_review_info = NZ_REVIEW_ROUTE, NZ_REVIEW_INFO
+        elif research_lane:
+            item.manual_review_route, item.manual_review_info = RESEARCH_REVIEW_ROUTE, RESEARCH_REVIEW_INFO
         candidates.append((assessment.rank, -recency, item, assessment.reason, fresh, first_seen_at))
 
     # Fresh cards first (they may use every remaining slot), then carry-overs
     # up to the carry-over cap. Unused slots stay unused: only eligible cards
     # are candidates, so nothing irrelevant is sent to fill the quota.
-    candidates.sort(key=lambda entry: (0 if entry[4] else 1, entry[0], entry[1]))
+    if research_lane:  # NZ research vacancies first, then fresh before carry-over
+        candidates.sort(key=lambda entry: (entry[0][0], 0 if entry[4] else 1, entry[0][1:], entry[1]))
+    else:
+        candidates.sort(key=lambda entry: (0 if entry[4] else 1, entry[0], entry[1]))
     remaining = quota.remaining()
     carryover_remaining = quota.remaining_carryover()
     for _, _, item, reason, fresh, first_seen_at in candidates:
@@ -5394,7 +5418,8 @@ def _run_linkedin_manual_review(
 
         if remaining <= 0:
             report.outcomes.append(outcome("QUOTA_EXHAUSTED",
-                f"daily {'NZ-lane' if nz_lane else 'manual-review'} quota {limit} reached for {report.day}; "
+                f"daily {'research-lane' if research_lane else 'NZ-lane' if nz_lane else 'manual-review'} quota "
+                f"{limit} reached for {report.day}; "
                 f"kept for later: {reason}"))
             continue
         if not fresh and carryover_remaining <= 0:
@@ -5445,7 +5470,8 @@ def _final_delivery_decision(item: PipelineItem, manual: _ManualReviewOutcome | 
         return "ROUTINE", f"sent: {selection.reason}"
     if item.telegram_already_delivered:
         return "ALREADY_DELIVERED", "identity was delivered earlier; not re-sent"
-    if manual is not None and manual.outcome in {MANUAL_REVIEW, NZ_REVIEW, "QUOTA_EXHAUSTED", "SEND_FAILED"}:
+    if manual is not None and manual.outcome in {MANUAL_REVIEW, NZ_REVIEW, RESEARCH_REVIEW, "QUOTA_EXHAUSTED",
+                                                 "SEND_FAILED"}:
         return manual.outcome, manual.reason
     if selection.disposition == "ROUTINE":
         return "BELOW_MIN_MATCH", f"routine route but {item.analysis_result.decision.value} is below the delivery threshold"
@@ -5458,12 +5484,14 @@ def _final_delivery_decision(item: PipelineItem, manual: _ManualReviewOutcome | 
 
 
 def _log_delivery_decisions(pipeline: PipelineResult, manual: _ManualReviewReport | None,
-                            nz: _ManualReviewReport | None = None) -> None:
+                            nz: _ManualReviewReport | None = None,
+                            research: _ManualReviewReport | None = None) -> None:
     manual_by_id = manual.by_id() if manual is not None else {}
-    if nz is not None:
-        # An NZ-lane outcome explains NZ POTENTIAL cards the general lane only marks as ROUTINE.
-        manual_by_id.update({k: v for k, v in nz.by_id().items()
-                             if v.outcome in {NZ_REVIEW, "QUOTA_EXHAUSTED", "SEND_FAILED"}})
+    for lane_report, kind in ((nz, NZ_REVIEW), (research, RESEARCH_REVIEW)):
+        if lane_report is not None:
+            # A later lane's outcome explains cards the general lane only marks as ROUTINE/RETAIN.
+            manual_by_id.update({k: v for k, v in lane_report.by_id().items()
+                                 if v.outcome in {kind, "QUOTA_EXHAUSTED", "SEND_FAILED"}})
     for item in pipeline.items:
         if item.vacancy is None or item.duplicate or item.preanalysis_outcome in {None, "already_seen", "invalid_identity"}:
             continue
@@ -5474,7 +5502,8 @@ def _log_delivery_decisions(pipeline: PipelineResult, manual: _ManualReviewRepor
             _run_log(f'DELIVERY {identity} decision={decision} title="{_quote_log_text(item.vacancy.title)}" '
                      f'reason="{_quote_log_text(reason)}"', component="main")
     cycle_ids = {i.vacancy.external_id for i in pipeline.items if i.vacancy is not None}
-    for label, report, kind in (("Manual review", manual, MANUAL_REVIEW), ("NZ review", nz, NZ_REVIEW)):
+    for label, report, kind in (("Manual review", manual, MANUAL_REVIEW), ("NZ review", nz, NZ_REVIEW),
+                                ("Research review", research, RESEARCH_REVIEW)):
         if report is None or not report.enabled:
             continue
         for outcome in report.outcomes:

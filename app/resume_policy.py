@@ -570,7 +570,11 @@ def decide_resume_variant(signals: ResumePolicyInput, *, profiles: Sequence[Prof
     is_nz, nz_reason, location_warning = _decide_nz(signals.location)
     market = "nz" if is_nz else "ru" if _russian_application(signals) else "international"
     specialization = "ai" if is_ai else "fintech" if _financial_role(signals) else "java"
-    variant, warning, note = _profile_for_dimensions(specialization, market, profiles)
+    if _research_role(signals):
+        specialization = "research"
+        variant, warning, note = _research_profile(market, profiles, is_ai=is_ai)
+    else:
+        variant, warning, note = _profile_for_dimensions(specialization, market, profiles)
     return ResumeVariantDecision(
         variant=variant,
         is_ai=is_ai,
@@ -630,6 +634,38 @@ def _profile_for_dimensions(specialization: str, market: str, profiles, preferre
                         "(closest available).")
     variant = ResumeVariant(variant_id) if variant_id in RESUME_VARIANT_IDS else ProfileId(variant_id)
     return variant, warning, note
+
+
+RESEARCH_PROFILE_IDS = {"international": "research_software", "nz": "research_software_nz"}
+
+
+def _research_role(signals: ResumePolicyInput) -> bool:
+    from app.research_roles import classify_research_role
+
+    if not signals.title:
+        return False
+    return classify_research_role(signals.title, signals.description).is_research
+
+
+def _research_profile(market: str, profiles, *, is_ai: bool):
+    """research_software / research_software_nz when registered; otherwise the Java resume of the market
+    (the AI resume for predominantly AI roles), always with a visible fallback note. No Russian research
+    profile is planned: Russian applications use the fallback."""
+    wanted = RESEARCH_PROFILE_IDS.get(market)
+    if profiles is not None and wanted:
+        language = "ru" if market == "ru" else "en"
+        matches = [p for p in profiles if p.specialization == "research" and p.market == market
+                   and p.language == language]
+        if len(matches) == 1:
+            return ProfileId(matches[0].id), None, None
+        if len(matches) > 1:
+            return (ProfileId(matches[0].id), "Multiple research/" + market + " profiles are configured; "
+                    "select a profile manually.", None)
+    base = "ai" if is_ai else "java"
+    variant, warning, note = _profile_for_dimensions(base, market, profiles)
+    fallback = (f"No {wanted} resume is registered; using {variant.value} (research fallback)." if wanted else
+                f"No research resume is planned for this market; using {variant.value} (research fallback).")
+    return variant, warning, " ".join(filter(None, (fallback, note)))
 
 
 def _russian_application(signals: ResumePolicyInput) -> bool:

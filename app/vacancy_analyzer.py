@@ -10,6 +10,7 @@ from app.models import (
     VacancyEvaluation,
     VacancyExtraction,
 )
+from app.research_roles import classify_research_role
 from app.requirement_matcher import (
     CONFLICTING_STACK_TERMS,
     JVM_EVIDENCE_TERMS,
@@ -103,13 +104,19 @@ class VacancyAnalyzer:
         skills = self._skills_loader()
         prompt = self._prompt_loader()
         title_text = title_from_text or ""
+        # Research software direction: the description decides ambiguous titles only when it is complete;
+        # a title-only card keeps the uncertainty instead of inventing requirements.
+        research_role = classify_research_role(title_text, vacancy if completeness == "FULL" else "")
         extraction = self._llm_client.extract_vacancy(prompt=prompt, vacancy=vacancy)
         comparison = compare_requirements(
             extraction=extraction,
             candidate_skills=skills,
             vacancy_title=title_text,
             vacancy_text=vacancy,
+            research=research_role.is_research,
         )
+        research_review_points, research_info = (_research_qualifications(vacancy, completeness)
+                                                 if research_role.is_research else ([], []))
 
         decision = comparison.decision
         gaps = _select_gaps_for_output(
@@ -141,10 +148,10 @@ class VacancyAnalyzer:
 
         title_text = title_from_text or extraction.role_type
         alert_query = _extract_alert_query(vacancy)
-        incomplete_title_class = _classify_incomplete_title(
+        incomplete_title_class = ("research" if research_role.is_research else _classify_incomplete_title(
             title=title_from_text or title_text,
             alert_query=alert_query,
-        )
+        ))
         # Only trust explicit Title: line for seniority upgrades on incomplete cards.
         title_allows_strong = (
             incomplete_title_class == "jvm_explicit_backend" and title_from_text is not None
@@ -286,6 +293,12 @@ class VacancyAnalyzer:
             lead_signal=lead_signal,
             location_nuance=location_nuance,
         )
+        if research_role.is_research:
+            info_items = [RESEARCH_DIRECTION_INFO if research_role.kind != "uncertain" else RESEARCH_UNCERTAIN_INFO,
+                          *research_info, *info_items]
+        review_points = [*comparison.technical_review_points, *research_review_points]
+        if research_review_points and decision != Decision.IGNORE and not comparison.technical_blockers:
+            decision_reason = research_review_points[0]
 
         return VacancyEvaluation(
             decision=decision,
@@ -294,7 +307,7 @@ class VacancyAnalyzer:
             matched_points=_clean_and_limit(comparison.matched_mandatory, limit=5),
             gaps=gaps,
             nuances=nuances,
-            info_items=_dedupe_preserve_case(info_items, limit=5),
+            info_items=_dedupe_preserve_case(info_items, limit=6 if research_role.is_research else 5),
             match_percentage=match_percentage,
             matched_score=matched_score,
             total_possible_score=total_possible_score,
@@ -308,7 +321,7 @@ class VacancyAnalyzer:
             resume_location_warning=resume_decision.location_warning,
             warning_signals=warning_signals,
             technical_blockers=comparison.technical_blockers,
-            technical_review_points=comparison.technical_review_points,
+            technical_review_points=review_points,
             requirement_logic_version=2,
             visa_sponsorship=extraction.visa_sponsorship,
             relocation_support=extraction.relocation_support,
@@ -1003,6 +1016,31 @@ def _has_explicit_jvm_evidence(extraction: VacancyExtraction, *, title_text: str
     all_skills = [*extraction.mandatory_skills, *extraction.optional_skills]
     combined = f"{title_text} {' '.join(all_skills)}".strip()
     return bool(jvm_title_hits(combined.lower()))
+
+
+RESEARCH_DIRECTION_INFO = "Research software direction"
+RESEARCH_UNCERTAIN_INFO = "Possible research software role; description unavailable, relevance unconfirmed"
+RESEARCH_SPONSORSHIP_INFO = "University or research employment does not establish visa sponsorship"
+
+
+def _research_qualifications(vacancy: str, completeness: str) -> tuple[list[str], list[str]]:
+    """(review points, card notes) for academic qualification requirements; the degree comes from private facts."""
+    notes = [RESEARCH_SPONSORSHIP_INFO]
+    if completeness != "FULL":
+        return [], notes
+    import os
+    from pathlib import Path
+
+    from app.candidate_facts import DEFAULT_FACTS_PATH, CandidateFactsError, load_candidate_facts
+    from app.research_roles import assess_qualifications
+
+    try:  # same source and override as experience matching (app.candidate_experience)
+        facts = load_candidate_facts(Path(os.environ.get("CANDIDATE_FACTS_PATH") or DEFAULT_FACTS_PATH))
+    except (CandidateFactsError, OSError, ValueError):
+        facts = None
+    level, fields = facts.degree() if facts is not None else (None, ())
+    assessment = assess_qualifications(vacancy, degree_level=level, degree_fields=fields)
+    return ([assessment.hold_reason] if assessment.hold_reason else []), [*assessment.notes, *notes]
 
 
 def _classify_incomplete_title(*, title: str, alert_query: str | None) -> str:

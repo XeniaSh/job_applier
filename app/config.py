@@ -103,6 +103,8 @@ class Settings(PrepareFeatureSettings):
     # Separate NZ priority CHECK_MANUALLY lane for incomplete NZ POTENTIAL cards
     # with credible software-engineering titles (stack unknown). 0 disables it.
     linkedin_nz_review_daily_limit: int = Field(default=0, ge=0, le=50)
+    # Research software lane: separate ledger; runs after the general and NZ lanes (docs/research-software.md).
+    linkedin_research_review_daily_limit: int = Field(default=3, ge=0, le=20)
     linkedin_manual_review_timezone: str = "Pacific/Auckland"
     linkedin_manual_review_lookback_days: int = Field(default=7, ge=1, le=30)
     # HH saved-search email discovery (same IMAP account as LinkedIn email,
