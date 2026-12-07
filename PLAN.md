@@ -320,6 +320,26 @@ from employment statements only; product slogans, visions, perks and relocation 
 Roblox, Lyft, Stripe, Okta, Wise wording) and country-scoped remote no longer count; Supabase and
 Canonical global statements still do. LLM-extracted remote types are unchanged.
 
+## P1 — Research software engineering direction (2026-12-07)
+
+Installed (see [research software](docs/research-software.md)): research/scientific software titles
+and ambiguous research titles with software-engineering descriptions (title-only cards stay
+uncertain and POTENTIAL); academic grades are not commercial seniority; research matching needs no
+Java/JVM evidence and may be STRONG, while verified levels still apply (academic Python is never
+commercial or years-based; unverified C++/MPI/CUDA/HPC stay gaps); mandatory PhD without an
+equivalent route is held, preferred/equivalent PhD and Master's equivalence are noted, never
+claimed; `research_software` / `research_software_nz` resume specialisation with java/ai fallback
+(no PDFs registered yet); separate research lane, 3 cards/day (`linkedin_research_review_quota`),
+after the ordinary route, the general manual-review lane and the NZ lane (NZ first; one card and one
+quota per vacancy). Private facts gained academic skills and the degree level/field (VPS and Mac
+copies synchronized). The user creates the LinkedIn research alerts separately.
+
+Next research discovery tasks (not implemented):
+1. Society-RSE job RSS (`https://society-rse.org/?feed=job_feed`).
+2. jobs.ac.uk email alerts.
+3. EURAXESS email alerts.
+4. Additional sources based on observed results.
+
 ## P1 backlog — Target Companies unknown-sponsorship review lane (approved in principle 2026-12-06)
 
 Not implemented or activated. Separate daily cap of 5, independent of the
