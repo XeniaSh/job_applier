@@ -60,16 +60,35 @@ _RELOCATION_YES_MARKERS = (
     "relocation is provided",
     "full relocation",
 )
-_REMOTE_WORLDWIDE_MARKERS = (
-    "remote worldwide",
-    "worldwide remote",
-    "work from anywhere",
-    "anywhere in the world",
-    "globally remote",
-    "remote-first globally",
-    "remote globally",
-    "remote contractors worldwide",
-)
+# "work from anywhere" / "anywhere in the world" also appear in product slogans ("teams work together from
+# anywhere in the world"), company visions, perks ("work from anywhere for up to 4 weeks") and relocation
+# offers. They count as worldwide remote employment only in a sentence about where this role is done.
+_STRONG_WORLDWIDE = re.compile(r"\b(?:remote worldwide|worldwide remote|globally remote|remote[- ]first globally|"
+                               r"remote globally|remote contractors worldwide|(?:we )?hir(?:e|ing) globally)\b")
+_WEAK_WORLDWIDE = re.compile(r"\b(?:work from (?:\(almost\) )?anywhere|anywhere in the world)\b")
+_ROLE_LOCATION_CUE = re.compile(r"\b(?:this (?:role|position|job)|you (?:can|may|will) (?:\w+ ){0,3}(?:work|be based|live)|"
+                                r"(?:be )?based anywhere|located anywhere|remote|hire|hiring|candidates|applicants)\b")
+_NOT_EMPLOYMENT_CONTEXT = re.compile(r"\b(?:for up to|weeks?|days?|per year|a year|empowers?|vision|mission|platform|"
+                                     r"customers?|users?|entrepreneurs?|businesses|community|relocat\w*|endpoints?|"
+                                     r"allowance|membership|devices?)\b")
+# "remote worldwide ... in the US" / "work from anywhere within Canada" is country-limited, never worldwide.
+_SCOPED = re.compile(r"\b(?:in|within|across|from) (?:the )?(?:us|u\.s\.?|usa|united states|uk|united kingdom|canada|"
+                     r"europe|eu|emea|apac|latam|americas|[a-z]+ (?:time ?zones?|hours))\b")
+
+
+def worldwide_remote_evidence(text: str) -> bool:
+    """Explicit worldwide remote employment in the posting text (lower-cased)."""
+    for sentence in re.split(r"(?<=[.!?;])\s+|\n+", text or ""):
+        strong, weak = _STRONG_WORLDWIDE.search(sentence), _WEAK_WORLDWIDE.search(sentence)
+        if not strong and not weak:
+            continue
+        if _SCOPED.search(sentence[(strong or weak).end():]):
+            continue
+        if strong or (_ROLE_LOCATION_CUE.search(sentence) and not _NOT_EMPLOYMENT_CONTEXT.search(sentence)):
+            return True
+    return False
+
+
 _WORK_AUTH_REQUIRED_MARKERS = (
     "must be authorized to work",
     "must have authorization to work",
@@ -336,7 +355,8 @@ def assess_application_feasibility(
             or (bool(restrictions) and _normalize_remote(remote_type) == "country_limited"
                 and bool(re.search(r"\bremote\b|удал[её]н", combined)))
             or bool(re.search(r"\bremote (?:worldwide|contractors?|work|role|within|only|from)\b|"
-                              r"\bwork (?:remotely|from anywhere)\b|удал[её]н\w* работ", combined))
+                              r"\bwork remotely\b|удал[её]н\w* работ", combined))
+            or worldwide_remote_evidence(combined)
         )
 
     label, warnings = _classify(
@@ -505,7 +525,7 @@ def _merge_remote(extracted: str, text: str, *, geographically_restricted: bool 
         return "country_limited"
     if extracted_norm in {"country_limited", "hybrid", "onsite"}:
         return extracted_norm
-    if extracted_norm == "worldwide" or any(marker in text for marker in _REMOTE_WORLDWIDE_MARKERS):
+    if extracted_norm == "worldwide" or worldwide_remote_evidence(text):
         return "worldwide"
     if extracted_norm != "unknown":
         return extracted_norm
