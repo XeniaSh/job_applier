@@ -2020,8 +2020,10 @@ def _run_target_companies_cycle(
     dropped_unavailable = 0
     dropped_repost = 0
     review_pool: list[_TargetCompanyAnalysisItem] = []
-    from app.company_watch.reposts import find_protected_original
+    from app.company_watch.reposts import equivalence_index, find_protected_equivalent, find_protected_original
     repost_index = analysis_cache.repost_index()
+    current_equivalents = equivalence_index(watched_vacancies)  # current listings only; nothing persisted
+    dropped_equivalent = 0
 
     def is_protected(source: str, external_id: str) -> bool:
         return (_target_company_already_delivered(deliveries, source=source, external_id=external_id,
@@ -2057,6 +2059,13 @@ def _run_target_companies_cycle(
             # Same board, employer, title, location and exact description as a vacancy already delivered,
             # applied to or skipped: a repost under a new id. No analysis, no delivery, no review lane.
             dropped_repost += 1
+            continue
+        if find_protected_equivalent(vacancy, current_equivalents, is_protected=is_protected,
+                                     protected_original=lambda other: find_protected_original(other, repost_index,
+                                                                                              is_protected)):
+            # Same role under an equivalent title ("Software Developer" = "Software Engineer") with the same
+            # substantive description as a current listing already delivered/applied/skipped (or its repost).
+            dropped_equivalent += 1
             continue
         if (cached is not None and current.recommendation.label != RECOMMENDATION_SKIP
                 and current.delivery_selection.disposition == "RETAIN"):
@@ -2184,7 +2193,8 @@ def _run_target_companies_cycle(
         component="main",
     )
     _run_log("Target companies availability: " + " ".join(f"{k}={v}" for k, v in availability_counts.items())
-             + f" dropped_unavailable={dropped_unavailable} dropped_repost={dropped_repost}", component="main")
+             + f" dropped_unavailable={dropped_unavailable} dropped_repost={dropped_repost}"
+             + f" dropped_equivalent={dropped_equivalent}", component="main")
     for provider_name in ("greenhouse", "lever", "ashby", "smartrecruiters"):
         _log_provider_funnel(provider_name, provider_funnels[provider_name])
     if datacom_companies:

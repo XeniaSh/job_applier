@@ -95,3 +95,17 @@ chat, `resolve-target-delivery <source>:<id> --delivered [--message-id N]` recor
 delivery lock (an in-flight send is never shown or resolved). `--not-delivered` releases the vacancy's
 review-lane slot only from today's ledger; an earlier day's ledger is never changed. Unresolved claims
 never set the history `sent_at`, so they are not counted as delivered in `application-stats`.
+
+## Repost and cross-title duplicate safeguard (Target Companies)
+
+Before analysis, a listing is dropped when it is the same vacancy as one already delivered, applied
+to or skipped: (1) exact repost: same board, employer, normalized title, location and exact stored
+description hash; (2) cross-title equivalent, current listings only: same board, employer and
+location, equivalent title ("Software Developer" = "Software Engineer", "Sr." = "Senior",
+punctuation ignored; team, specialization, seniority and level words must match) and the same
+description after removing only explicit recruitment/application-process lines ("Interested? Find
+out more", "apply for just one role", EEO statements, `#LI-` tags). A line that also mentions
+numbers, compensation, seniority, years, location, remote work, sponsorship or eligibility is kept.
+The twin must be delivered/applied/skipped or a confirmed exact repost of such a vacancy. Nothing new
+is persisted; matching works only while such a twin is still listed. Requisition ids or similarity
+scores are never used; the cycle log reports `dropped_equivalent=`.
