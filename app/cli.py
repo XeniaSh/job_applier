@@ -2090,7 +2090,9 @@ def _run_target_companies_cycle(
         None,
         per_company_limit=analyze_limit_per_company is not None,
     )
-    def current_priority(vacancy: NormalizedVacancy) -> tuple[int, int]:
+    def current_priority(vacancy: NormalizedVacancy) -> tuple[int, int, int]:
+        """Analysis scheduling only: New Zealand employment locations first, whether or not sponsorship is
+        stated; then the existing employment priority (delivery ordering is unchanged)."""
         cached = analysis_cache.get(vacancy)
         assessment = None
         if cached is not None:
@@ -2098,9 +2100,9 @@ def _run_target_companies_cycle(
                 vacancy, evaluation=cached.evaluation, constraints=constraints,
                 companies_by_name=companies_by_name,
             ).feasibility
-        return employment_priority(
+        return (_target_company_nz_analysis_rank(vacancy), *employment_priority(
             vacancy, company=companies_by_name.get((vacancy.company or "").casefold()), feasibility=assessment,
-        )
+        ))
 
     to_analyze = _select_target_company_analysis_vacancies(
         candidates,
@@ -2789,6 +2791,13 @@ def _target_company_vacancy_freshness_rank(vacancy: NormalizedVacancy) -> tuple[
     return (0, -parsed.timestamp())
 
 
+def _target_company_nz_analysis_rank(vacancy: NormalizedVacancy) -> int:
+    """0 for a New Zealand employment location (the vacancy's own location, never headquarters), else 1."""
+    from app.resume_policy import ResumePolicyInput, decide_resume_variant
+
+    return 0 if decide_resume_variant(ResumePolicyInput(location=vacancy.location)).is_nz else 1
+
+
 def _select_target_company_analysis_vacancies(
     vacancies: list[NormalizedVacancy],
     *,
@@ -2797,7 +2806,7 @@ def _select_target_company_analysis_vacancies(
     selection_order: str = "source",
     deprioritize: Callable[[NormalizedVacancy], bool] | None = None,
     prefer_freshness: bool = False,
-    priority_key: Callable[[NormalizedVacancy], tuple[int, int]] | None = None,
+    priority_key: Callable[[NormalizedVacancy], tuple[int, ...]] | None = None,
 ) -> list[NormalizedVacancy]:
     """Pick vacancies to analyze under the global and per-company caps.
 
