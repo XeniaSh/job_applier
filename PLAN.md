@@ -307,6 +307,19 @@ analysis ~71 vacancies (~$0.21) through normal hourly discovery within the exist
 (30 per cycle, 10 per employer). Pending: first cycles analysing the newly admitted vacancies.
 Next priority: observe real application outcomes (Outcome button) rather than expanding features.
 
+## P1 — Cross-title duplicates, NZ-first analysis and worldwide-remote evidence (2026-12-07)
+
+Installed: (1) cross-title duplicate suppression for current listings (equivalent titles:
+Software Developer = Software Engineer, Sr. = Senior; same board, employer, location and
+description after removing only explicit recruiter boilerplate; twin delivered/applied/skipped
+or its exact repost; nothing persisted; log `dropped_equivalent`). Confirmed case: Wise for Banks
+Developer II = delivered Engineer II; Cash Management Developer (Senior I band) stays distinct.
+(2) Analysis selection ranks the vacancy's own NZ employment location first regardless of
+sponsorship (budgets, fairness and delivery ordering unchanged). (3) Worldwide remote is derived
+from employment statements only; product slogans, visions, perks and relocation offers (Figma,
+Roblox, Lyft, Stripe, Okta, Wise wording) and country-scoped remote no longer count; Supabase and
+Canonical global statements still do. LLM-extracted remote types are unchanged.
+
 ## P1 backlog — Target Companies unknown-sponsorship review lane (approved in principle 2026-12-06)
 
 Not implemented or activated. Separate daily cap of 5, independent of the
