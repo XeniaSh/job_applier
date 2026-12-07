@@ -241,6 +241,14 @@ language first), consistently on cards, Get resume and Cover letter, also for
 cached recommendations; the cover letter language stays independent; unknown
 ids and missing PDFs still require manual choice; Other profile unchanged.
 
+## Target Companies: Elastic disabled (2026-12-08)
+
+Installed: Elastic's entry in `config/target_companies.yaml` is `watcher_type: manual` without `ats`,
+so no watcher collects it (roles frequently require hands-on distributed storage, low-level indexing and
+storage performance work). History, application records and deduplication state are kept; Elastic
+vacancies from LinkedIn/HH or other sources are not blacklisted. Re-enable by restoring
+`ats`/`watcher_type: greenhouse`.
+
 ## P1 — Target Companies review lane and repost safeguard (2026-12-07)
 
 Installed and activated with `TARGET_COMPANIES_REVIEW_DAILY_LIMIT=5` (see
