@@ -71,6 +71,24 @@ failures in the local development environment (browser autofill and missing
 local `resume_profiles.yaml`), identical before and after this change. See
 [policy and configuration](docs/linkedin-manual-review.md).
 
+## P1 — Standalone cover letters on Claude Sonnet 5.5 (2026-12-09)
+
+Installed: standalone cover letters use `COVER_LETTER_LLM_MODEL`
+(production: `anthropic/claude-sonnet-5.5` via OpenRouter; unset falls back to
+`LLM_MODEL`). Vacancy analysis, resume selection, salary estimates and ATS
+Prepare stay on `LLM_MODEL`. Claude requests use low reasoning effort
+(reasoning is mandatory on OpenRouter for this model), no temperature, 2,048
+output tokens and a strict JSON schema with `require_parameters`; one bounded
+rewrite, same model, no fallback. Reasoning tokens, cost and finish reason are
+logged. The standalone prompt was rewritten for natural, concrete letters and
+no longer receives the profile's short-letter/greeting section. Factual
+validator corrections: scope-specific durations, strict "more than N",
+calendar years, employer names, natural closings, precise missing-skill
+rewrite hint. Final evaluation (3 requests, $0.093): all complete, valid
+JSON, 0 reasoning tokens, about $0.03 per letter. Live acceptance (real
+letters in Telegram, Regenerate, PDF/DOCX of new letters) is user-run. See
+[model selection](docs/standalone-cover-letter.md#model-selection-and-request-settings-2026-12-09).
+
 ## P1 — Application convenience: cover letter files and salary estimates (2026-12-04)
 
 Installed: standalone cover letters export as PDF/DOCX from the stored letter
