@@ -88,6 +88,12 @@ def test_tailored_banking_letter_uses_verified_facts_and_keeps_paragraphs():
     ("more than 8 years", True), ("8+ years", True), ("более девяти лет", False), ("около десяти лет", False),
     ("six years", False), ("восемь лет", True), ("около пяти лет опыта в страховой сфере", True),
     ("10 years in insurance", False),
+    # "More than N" is strictly more; a duration next to one verified scope is that scope's duration.
+    ("более пяти лет в страховой сфере", False), ("over five years in insurance", False),
+    ("более семи лет в страховой сфере", False),  # true only as total experience, not for insurance
+    ("пять лет в страховой сфере", True), ("4+ years in insurance", True), ("over four years in insurance", True),
+    ("более восьми лет коммерческой разработки, из них пять лет в страховой сфере", True),
+    ("over eight years of commercial experience, including five years in insurance", True),
 ])
 def test_experience_wording_is_checked_against_verified_experience(phrase, ok):
     from app.llm_client import _validate_experience_wording

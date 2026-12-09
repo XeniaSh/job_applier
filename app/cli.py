@@ -8303,7 +8303,7 @@ def _send_salary_estimate(*, client, storage, source: str, external_id: str, cha
 def _generate_standalone_cover_letter(*, vacancy_text: str, analysis: VacancyEvaluation, profile_id: str,
                                       language: str, location: str | None):
     """Explicit user request only: one tailored-letter LLM request (one rewrite on validation failure)."""
-    from app.application.cover_letter_generation import generate_cover_letter_text
+    from app.application.cover_letter_generation import generate_cover_letter_text, standalone_profile_text
     from app.candidate_facts import load_candidate_facts
     from app.llm_client import StandaloneLetterContext
     from app.profile_loader import load_candidate_profile_context
@@ -8316,8 +8316,9 @@ def _generate_standalone_cover_letter(*, vacancy_text: str, analysis: VacancyEva
     today = datetime.now(timezone.utc).date()
     standalone = facts.letter_context(today) if facts else StandaloneLetterContext()
     return generate_cover_letter_text(
-        llm_client=LLMClient(api_url=settings.llm_api_url, api_key=settings.llm_api_key, model=settings.llm_model),
-        candidate_profile=profile.text, vacancy_text=vacancy_text, analysis=analysis,
+        llm_client=LLMClient(api_url=settings.llm_api_url, api_key=settings.llm_api_key,
+                             model=settings.standalone_cover_letter_model),
+        candidate_profile=standalone_profile_text(profile.text), vacancy_text=vacancy_text, analysis=analysis,
         recommended_resume=profile_id, preferred_language=profile.preferred_language,
         grammatical_gender=profile.grammatical_gender, location=location, required_language=language,
         standalone=standalone,

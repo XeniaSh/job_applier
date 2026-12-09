@@ -245,3 +245,46 @@ planned or experimental work from being presented as implemented.
 The tracked `candidate_profile.md` is not changed for the standalone style:
 the standalone prompt's 120–200 / 60–110 word rules override its short-letter
 preference, and ATS Prepare keeps the short summary.
+
+## Model selection and request settings (2026-12-09)
+
+Standalone letters can use their own model: `COVER_LETTER_LLM_MODEL` (for
+example `anthropic/claude-sonnet-5.5`). Unset or empty, they use `LLM_MODEL`
+as before. Vacancy analysis, resume selection, salary estimates and ATS Prepare
+always use `LLM_MODEL`.
+
+Request settings depend on the model (`standalone_letter_request_options`):
+
+- `anthropic/*` through OpenRouter: `reasoning: {effort: "low"}` (reasoning is
+  mandatory for these endpoints; `enabled: false` is rejected with HTTP 400),
+  no `temperature` (not a supported parameter), `max_tokens` 2048, a strict
+  JSON schema (`language`, `cover_letter`, `used_resume`) and
+  `provider.require_parameters` so only providers that enforce the schema
+  are used. No model fallback is requested.
+- other models keep the previous settings (temperature 0.3, 1,100 tokens,
+  `json_object`).
+
+The retry bound is unchanged: at most one rewrite after a failed validation,
+with the same model. The `END cover_letter` log line also records reasoning
+tokens, the provider-reported cost and the finish reason when the provider
+returns them.
+
+The candidate profile's "Cover letter style" section (short Prepare letters,
+greeting) is left out of the standalone request, so it no longer contradicts
+the standalone prompt. The prompt was rewritten for natural writing: start
+with concrete work, choose two or three facts that match the role (AI,
+banking, research), keep one fact as one (no plural migrations), keep
+technologies with the employer they are listed for, use "over N years" only
+when strictly more than N, never attach total experience to a technology or
+domain, no explanations of relevance after each fact, and no missing-skill
+disclaimers.
+
+Validator corrections (factual, not stylistic): a duration in the same clause
+as one verified scope ("more than five years in insurance") is checked against
+that scope only, not total experience; "more than N" requires strictly more
+than N (acting leadership stays a verified minimum); calendar years such as
+«2022 года» are not read as durations; the employer's name (for example
+ClickHouse) is not a technology claim unless the sentence claims experience
+with it; "how my experience fits…" is no longer a prompt leak in standalone
+letters; a disclaimer that names an unverified technology is still rejected,
+with a hint to delete the whole statement.

@@ -136,6 +136,7 @@ class LLMClient:
             payload_fields["career_facts"] = standalone.facts_payload
         user_payload = json.dumps(payload_fields, ensure_ascii=False)
 
+        options = standalone_letter_request_options(self._model) if standalone is not None else None
         for attempt in range(1, 3):
             vacancy_payload = user_payload
             if attempt > 1 and isinstance(last_error, CoverLetterValidationError):
@@ -151,9 +152,10 @@ class LLMClient:
                 raw_content = self._request_content(
                     prompt=prompt,
                     vacancy=vacancy_payload,
-                    temperature=0.2 if standalone is None else 0.3,
-                    max_tokens=500 if standalone is None else 1100,
+                    temperature=0.2 if options is None else options.temperature,
+                    max_tokens=500 if options is None else options.max_tokens,
                     operation=operation,
+                    extra_payload=None if options is None else options.extra_payload,
                 )
                 payload = json.loads(raw_content)
                 result = CoverLetterResult.model_validate(payload)
@@ -258,10 +260,12 @@ class LLMClient:
         prompt: str,
         vacancy: str,
         *,
-        temperature: float = 0.0,
+        temperature: float | None = 0.0,
         max_tokens: int = 1200,
         operation: str = "llm",
+        extra_payload: dict[str, Any] | None = None,
     ) -> str:
+        """``temperature=None`` omits it; ``extra_payload`` adds or replaces top-level request fields."""
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
@@ -285,6 +289,10 @@ class LLMClient:
                 },
             ],
         }
+        if temperature is None:
+            del payload["temperature"]
+        if extra_payload:
+            payload.update(extra_payload)
 
         endpoint = f"{self._api_url}/chat/completions"
         logger.info("START %s", operation)
@@ -331,14 +339,18 @@ class LLMClient:
                 "error": error_label or None,
             }
             self.last_timing_events.append(event)
+            # Reasoning tokens, provider-reported cost and finish reason only when the provider returns them.
+            extras = "".join(f" {key}={usage[key]}" for key in ("reasoning_tokens", "cost", "finish_reason")
+                             if usage.get(key) is not None)
             logger.info(
-                "END %s +%dms model=%s prompt_tokens=%s completion_tokens=%s total_tokens=%s%s",
+                "END %s +%dms model=%s prompt_tokens=%s completion_tokens=%s total_tokens=%s%s%s",
                 operation,
                 elapsed_ms,
                 self._model,
                 usage.get("prompt_tokens", "n/a"),
                 usage.get("completion_tokens", "n/a"),
                 usage.get("total_tokens", "n/a"),
+                extras,
                 f" error={error_label}" if error_label else "",
             )
 
@@ -399,18 +411,27 @@ class LLMClient:
         return content.strip()
 
 
-def _usage_from_response(response: httpx.Response) -> dict[str, int | None]:
+def _usage_from_response(response: httpx.Response) -> dict[str, Any]:
     try:
         data = response.json()
     except ValueError:
         return {}
-    usage = data.get("usage")
+    usage = data.get("usage") if isinstance(data, dict) else None
     if not isinstance(usage, dict):
         return {}
+    details = usage.get("completion_tokens_details")
+    cost = usage.get("cost")
+    try:
+        finish_reason = data["choices"][0].get("finish_reason")
+    except (KeyError, IndexError, TypeError, AttributeError):
+        finish_reason = None
     return {
         "prompt_tokens": _as_optional_int(usage.get("prompt_tokens")),
         "completion_tokens": _as_optional_int(usage.get("completion_tokens")),
         "total_tokens": _as_optional_int(usage.get("total_tokens")),
+        "reasoning_tokens": _as_optional_int(details.get("reasoning_tokens")) if isinstance(details, dict) else None,
+        "cost": round(float(cost), 6) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None,
+        "finish_reason": finish_reason if isinstance(finish_reason, str) else None,
     }
 
 
@@ -454,6 +475,9 @@ _FORBIDDEN_PROMPT_LEAKS = (
     "final self-check",
     "return json only",
 )
+# The standalone prompt has no "how my experience ..." wording, so a natural closing such as
+# "how my experience fits the role" is not a prompt leak there (Prepare keeps the stricter list).
+_STANDALONE_PROMPT_LEAKS = tuple(p for p in _FORBIDDEN_PROMPT_LEAKS if p != "how my experience")
 _FORBIDDEN_TEMPLATE_STARTERS = (
     "this opportunity aligns",
     "this opportunity",
@@ -806,6 +830,54 @@ class StandaloneLetterContext:
     forbidden_patterns: tuple[str, ...] = ()  # verified "do not claim" statements (regex)
 
 
+@dataclass(frozen=True)
+class LetterRequestOptions:
+    """Request settings for one standalone-letter model (``temperature=None`` omits it)."""
+
+    temperature: float | None
+    max_tokens: int
+    extra_payload: dict = field(default_factory=dict)
+
+
+_LETTER_JSON_SCHEMA = {
+    "name": "cover_letter",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["language", "cover_letter", "used_resume"],
+        "properties": {
+            "language": {"type": "string", "enum": ["ru", "en"]},
+            "cover_letter": {"type": "string"},
+            "used_resume": {"type": "string"},
+        },
+    },
+}
+
+
+def standalone_letter_request_options(model: str) -> LetterRequestOptions:
+    """Model-specific settings for standalone letters; other operations keep their own settings.
+
+    Claude through OpenRouter: reasoning is mandatory there (``enabled: false`` is
+    rejected), so the lowest effort keeps it minimal; temperature is not a
+    supported parameter. A strict JSON schema with ``require_parameters`` routes
+    only to providers that enforce it, so the letter cannot come back as plain
+    text. The output limit leaves room for a full Russian letter. Same model
+    only: no provider-side model fallback is requested.
+    """
+    if model.startswith("anthropic/"):
+        return LetterRequestOptions(
+            temperature=None,
+            max_tokens=2048,
+            extra_payload={
+                "reasoning": {"effort": "low"},
+                "response_format": {"type": "json_schema", "json_schema": _LETTER_JSON_SCHEMA},
+                "provider": {"require_parameters": True},
+            },
+        )
+    return LetterRequestOptions(temperature=0.3, max_tokens=1100)
+
+
 _NUMBER_WORDS = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
     "eleven": 11, "twelve": 12, "fifteen": 15,
@@ -820,7 +892,7 @@ _QUALIFIERS = {
 }
 _YEARS_CLAIM = re.compile(
     r"(?P<q>more than|over|around|approximately|about|roughly|nearly|almost|более|свыше|больше|около|примерно|"
-    r"порядка|почти)?\s*(?P<n>\d{1,2}|" + "|".join(sorted(_NUMBER_WORDS, key=len, reverse=True)) + r")"
+    r"порядка|почти)?\s*(?<![\d.,])(?P<n>\d{1,2}|" + "|".join(sorted(_NUMBER_WORDS, key=len, reverse=True)) + r")"
     r"(?P<plus>\+)?\s*(?:years?|лет|года|год)\b",
     re.IGNORECASE)
 _STANDALONE_TECHNOLOGIES = (
@@ -907,6 +979,19 @@ def experience_claims(text: str) -> list[tuple[str, int, bool, str]]:
     return claims
 
 
+_CLAUSE_BREAK = re.compile(r"[,.;:!?()\n—–]|\bиз них\b|\bincluding\b|\bвключая\b|\bof which\b", re.IGNORECASE)
+
+
+def _claim_clauses(text: str) -> list[str]:
+    """Lower-cased clause around each "N years" claim (same order as ``experience_claims``)."""
+    clauses = []
+    for match in _YEARS_CLAIM.finditer(text):
+        before = [m.end() for m in _CLAUSE_BREAK.finditer(text, 0, match.start())]
+        after = _CLAUSE_BREAK.search(text, match.end())
+        clauses.append(text[(before[-1] if before else 0):(after.start() if after else len(text))].lower())
+    return clauses
+
+
 _PROJECT_SCOPE = re.compile(r"\bproject|\brole\b|\bteam\b|\bposition\b|\bat (?:a|the|my)\b|проект|команд|роли|"
                             r"позици|должност|компани", re.IGNORECASE)
 _EDUCATION_RU = re.compile(r"диплом|окончил\w*|высше\w* образовани|магистр|бакалавр|аспирант|кандидат\w* наук|"
@@ -941,11 +1026,20 @@ def _validate_education(letter: str, keywords: tuple[str, ...]) -> None:
 
 
 def _claim_consistent(kind: str, years: int, plus: bool, actual: float) -> bool:
-    if kind == "more" or plus:
-        return years <= actual and years >= actual - 2
+    if kind == "more":  # "more than five years" is false for exactly five
+        return actual - 2 <= years < actual
+    if plus:  # "5+ years" includes five
+        return actual - 2 <= years <= actual
     if kind == "about":
         return abs(years - actual) <= 0.75
     return abs(years - actual) <= 0.5
+
+
+def _scope_claim_consistent(kind: str, years: int, plus: bool, scope: tuple) -> bool:
+    # Acting leadership is stored as a verified minimum ("for more than a year"), not an exact span.
+    if scope[0] == "acting_technical_lead" and (kind == "more" or plus):
+        return years <= scope[1]
+    return _claim_consistent(kind, years, plus, scope[1])
 
 
 def _validate_experience_wording(letter: str, *, candidate_profile: str, context: StandaloneLetterContext) -> None:
@@ -957,10 +1051,16 @@ def _validate_experience_wording(letter: str, *, candidate_profile: str, context
     must not exceed the longest verified employment span.
     """
     total = context.total_years if context.total_years is not None else _profile_years(candidate_profile)
-    for kind, years, plus, around in experience_claims(letter):
-        scopes = [d for d in context.domain_years if any(k and k.lower() in around for k in (d[0], *d[2]))]
-        if any(_claim_consistent(kind, years, plus, scope[1]) for scope in scopes):
+    for (kind, years, plus, around), clause in zip(experience_claims(letter), _claim_clauses(letter)):
+        scopes = [d for d in context.domain_years if any(k and k.lower() in clause for k in (d[0], *d[2]))]
+        if any(_scope_claim_consistent(kind, years, plus, scope) for scope in scopes):
             continue
+        # A duration in the same clause as one verified scope ("more than five years in insurance") is that
+        # scope's duration, never total experience; several scopes together may describe the total.
+        if scopes and len({scope[0] for scope in scopes}) == 1:
+            raise CoverLetterValidationError(
+                f"Experience wording does not match the verified {scopes[0][0]} experience "
+                f"({scopes[0][1]:.1f} years).")
         if total is not None and _claim_consistent(kind, years, plus, total):
             continue
         if _PROJECT_SCOPE.search(around):
@@ -974,13 +1074,39 @@ def _validate_experience_wording(letter: str, *, candidate_profile: str, context
             f"Experience wording does not match the verified experience (about {total:.1f} years).")
 
 
-def _validate_technologies(letter: str, *, candidate_profile: str, context: StandaloneLetterContext) -> None:
+_NEGATION = re.compile(r"(?<!\w)(?:не|нет|без|no|not|never|without|haven't|hasn't|didn't)(?!\w)", re.IGNORECASE)
+_EXPERIENCE_CLAIM = re.compile(r"experience|expertise|familiar|опыт|знаком|владе", re.IGNORECASE)
+
+
+def _without_employer_mentions(letter: str, employer: str | None) -> str:
+    """Drop the employer's name (for example ClickHouse) from sentences that claim no experience with it."""
+    name = (employer or "").strip()
+    if len(name) < 3:
+        return letter
+    pattern = re.compile(rf"(?<![\w.]){re.escape(name)}(?![\w])", re.IGNORECASE)
+    kept = []
+    for sentence in _sentences(letter):
+        if pattern.search(sentence) and not (_HANDS_ON.search(sentence) or _EXPERIENCE_CLAIM.search(sentence)):
+            sentence = pattern.sub(" ", sentence)
+        kept.append(sentence)
+    return "\n".join(kept)
+
+
+def _vacancy_employer(vacancy_text: str) -> str | None:
+    match = re.search(r"(?im)^company:[ \t]*(.+?)[ \t]*$", vacancy_text or "")
+    return match.group(1) if match else None
+
+
+def _validate_technologies(letter: str, *, candidate_profile: str, context: StandaloneLetterContext,
+                           employer: str | None = None) -> None:
     """Commercial technologies are unrestricted; restricted levels need their context; others are rejected.
 
     With a facts file the facts are the only source (the profile may name
     technologies in "never claim" lists); without one the profile text is used.
-    A vacancy mention is never evidence of candidate experience.
+    A vacancy mention is never evidence of candidate experience. The employer's
+    name is not a technology claim unless the sentence claims experience with it.
     """
+    letter = _without_employer_mentions(letter, employer)
     lower = letter.lower()
     known = set(context.technologies)
     if context.facts_payload is None:
@@ -995,6 +1121,10 @@ def _validate_technologies(letter: str, *, candidate_profile: str, context: Stan
             continue
         levels = context.technology_levels.get(term)
         if not levels:
+            # Still rejected either way; a denial ("I have not worked with RAG") only gets a precise reason.
+            if any(re.search(pattern, s.lower()) and _NEGATION.search(s) for s in _sentences(letter)):
+                raise CoverLetterValidationError(
+                    f"Letter mentions a skill the candidate lacks ('{term}'); remove that statement.")
             raise CoverLetterValidationError(f"Technology '{term}' is not verified for the candidate.")
         for sentence in _sentences(letter):
             if not re.search(pattern, sentence.lower()):
@@ -1034,7 +1164,7 @@ def _validate_standalone_cover_letter(*, result: CoverLetterResult, vacancy_text
         raise CoverLetterValidationError(f"Cover-letter language must be {expected}, got {language}.")
     if language == "en" and re.search(r"[а-яё]", lower):
         raise CoverLetterValidationError("English letter contains Russian text; translate the job title.")
-    for phrase in (*_FORBIDDEN_PROMPT_LEAKS, *_FORBIDDEN_OVERSTATEMENT, *_FILLER):
+    for phrase in (*_STANDALONE_PROMPT_LEAKS, *_FORBIDDEN_OVERSTATEMENT, *_FILLER):
         if phrase in lower:
             raise CoverLetterValidationError(f"Generic or prompt phrase detected: {phrase}")
     if _GREETING.search(letter):
@@ -1059,7 +1189,8 @@ def _validate_standalone_cover_letter(*, result: CoverLetterResult, vacancy_text
     for term in _FORBIDDEN_OWNERSHIP_TERMS:
         if term in lower:
             raise CoverLetterValidationError(f"Forbidden ownership phrase detected: {term}")
-    _validate_technologies(letter, candidate_profile=candidate_profile, context=context)
+    _validate_technologies(letter, candidate_profile=candidate_profile, context=context,
+                           employer=_vacancy_employer(vacancy_text))
     for url in re.findall(r"(?:https?://)?(?:www\.)?github\.com/[\w./-]+|https?://\S+", letter):
         cleaned = url.rstrip(".,;)").removeprefix("https://").removeprefix("http://").removeprefix("www.")
         if not any(cleaned == link.removeprefix("https://").removeprefix("http://").removeprefix("www.")
@@ -1090,6 +1221,9 @@ def _standalone_retry_hint(error: str, grammatical_gender: str) -> str:
         return ("State total experience only as career_facts.total_experience_years supports (for example "
                 "\"over N years\" / «более N лет» when N is below it, or \"around N years\" / «около N лет»), and "
                 "domain years only as listed in domain_experience. ")
+    if "skill the candidate lacks" in lower:
+        return ("Delete the whole statement about skills or experience the candidate does not have; write only "
+                "about verified work. ")
     if "not verified for the candidate" in lower:
         return "Remove that technology: name only career_facts.verified_technologies or profile technologies. "
     if "russian text" in lower:
@@ -1100,7 +1234,7 @@ def _standalone_retry_hint(error: str, grammatical_gender: str) -> str:
         return "Remove the greeting or salutation; start directly with relevant experience or a concrete fact. "
     if "adverbial participle" in lower:
         return ("Rewrite without any деепричастия or деепричастные обороты: use finite verbs, for example "
-                "«У меня более семи лет опыта…» instead of «Имея более семи лет опыта…». ")
+                "«Я участвовала в миграции…» instead of «Участвуя в миграции…». ")
     if "bureaucratic" in lower:
         return "Use plain, direct wording: no bureaucratic phrases, compliments, enthusiasm or missing-skill remarks. "
     if "copies text" in lower:

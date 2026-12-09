@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 
 from app.cover_letter_profiles import apply_cover_letter_profile, resolve_cover_letter_profile
 from app.llm_client import LLMClient, StandaloneLetterContext
@@ -8,6 +9,16 @@ from app.models import CoverLetterResult, VacancyEvaluation
 from app.prompt_loader import load_cover_letter_prompt
 
 logger = logging.getLogger(__name__)
+
+# The profile's "Cover letter style" section describes short ATS Prepare letters
+# (length, greeting); the standalone prompt has its own style rules, so the
+# section is left out instead of being contradicted.
+_PROFILE_LETTER_STYLE = re.compile(r"(?ims)^##[ \t]+cover letter style[ \t]*\n.*?(?=^##?[ \t]|\Z)")
+
+
+def standalone_profile_text(candidate_profile: str) -> str:
+    """Candidate profile for standalone letters, without the Prepare letter-style section."""
+    return _PROFILE_LETTER_STYLE.sub("", candidate_profile)
 
 
 def generate_cover_letter_text(

@@ -78,6 +78,9 @@ class Settings(PrepareFeatureSettings):
     llm_api_url: str
     llm_api_key: str
     llm_model: str
+    # Standalone (user-requested) cover letters only; unset or empty uses LLM_MODEL.
+    # Vacancy analysis, salary estimates and ATS Prepare always use LLM_MODEL.
+    cover_letter_llm_model: str | None = None
     hh_user_agent: str = "job-vacancy-analyzer/0.1 contact@example.com"
     linkedin_email_imap_host: str = "imap.gmail.com"
     linkedin_email_imap_port: int = 993
@@ -154,6 +157,11 @@ class Settings(PrepareFeatureSettings):
         if not math.isfinite(value) or value <= 0:
             raise ValueError("timeout must be a positive finite number of seconds")
         return value
+
+    @property
+    def standalone_cover_letter_model(self) -> str:
+        """COVER_LETTER_LLM_MODEL when set, otherwise LLM_MODEL (backward compatible)."""
+        return (self.cover_letter_llm_model or "").strip() or self.llm_model
 
     @field_validator("linkedin_manual_review_timezone")
     @classmethod
