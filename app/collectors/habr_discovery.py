@@ -1,4 +1,5 @@
 """Small Habr source adapter using existing technical cache and policy mechanisms."""
+from collections import Counter
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 import json
@@ -10,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 import yaml
 
 from app.collectors.habr_details import HabrDetailClient
-from app.collectors.habr_rss import HabrRSSConfig, canonical_habr_url, collect_rss, evaluate_record
+from app.collectors.habr_rss import PREFILTER_TRACKS, HabrRSSConfig, canonical_habr_url, collect_rss, evaluate_record
 from app.collectors.vacancy_collector import NormalizedVacancy
 from app.company_watch.analysis_cache import TargetCompanyAnalysisCache
 from app.company_watch.application_recommendation import ApplicationRecommendation, recommend_application
@@ -31,6 +32,9 @@ class HabrDiscoveryConfig(BaseModel):
     max_detail_requests: int = Field(default=5, ge=0, le=20)
     initial_backlog_limit: int = Field(default=3, ge=1, le=20)
     batch_limit: int = Field(default=5, ge=1, le=20)
+    # CHECK_MANUALLY cards for relevant POTENTIAL matches per local day (0 disables the lane). Only
+    # vacancies analysed after the lane is first enabled qualify; the historical cache never does.
+    potential_review_daily_limit: int = Field(default=0, ge=0, le=5)
     state_dir: Path = Path("data/habr")
 
 
@@ -102,10 +106,32 @@ def habr_policy(vacancy, evaluation, constraints) -> HabrPolicy:
     return HabrPolicy(assessment, recommendation, seniority, tuple(notices))
 
 
+# Pool statuses. "potential" awaits a manual-review slot; "potential_hold" is a POTENTIAL result outside
+# the lane (lane disabled or analysed before activation); "delivered" is in the shared delivery history.
+PENDING_STATUSES = frozenset({"new", "strong", "potential"})
+POTENTIAL_ACTIVATION_KEY = "potential_review_activated_at"
+POTENTIAL_QUOTA_KEY = "habr_potential_review_quota"
+POTENTIAL_REVIEW_ROUTE = "CHECK_MANUALLY — POTENTIAL match, below the STRONG threshold: review the gaps before applying"
+POTENTIAL_REVIEW_INFO = ("Habr POTENTIAL review (separate daily limit): the technical fit is partial; "
+                         "requirements and employment conditions need manual confirmation.")
+
+
+def potential_review_note(evaluation) -> str:
+    """The analysis's own gaps and open technical questions; nothing is inferred here."""
+    points = list(dict.fromkeys([*evaluation.gaps, *evaluation.technical_review_points]))[:4]
+    if not points:
+        return "Gaps: the analysis did not itemise them; check the requirements in the posting."
+    return "Gaps and uncertainties: " + "; ".join(points)
+
+
 class HabrDiscovery:
     def __init__(self, config: HabrDiscoveryConfig, *, was_sent, log=lambda _: None, clock=time.time,
-                 rss_fetch=collect_rss, detail_factory=HabrDetailClient, constraints=None, eligible_decision=None):
+                 rss_fetch=collect_rss, detail_factory=HabrDetailClient, constraints=None, eligible_decision=None,
+                 review_quota=None):
         self.config, self.was_sent, self.log, self.clock = config, was_sent, log, clock
+        # Shared ManualReviewQuota (reserve before send, release on failure); None disables the lane.
+        self.review_quota = review_quota if config.potential_review_daily_limit > 0 else None
+        self.outcome: Counter = Counter()  # per-cycle analysis counters for the outcome log line
         self.rss_fetch, self.detail_factory = rss_fetch, detail_factory
         self.eligible_decision = eligible_decision or (lambda decision: decision == "STRONG_MATCH")
         self.constraints = constraints if constraints is not None else load_candidate_constraints()
@@ -139,14 +165,17 @@ class HabrDiscovery:
         cached = self.analysis_cache.get(self._key(vacancy))
         if cached:
             evaluation = cached.evaluation
+            self.outcome["cache_hits"] += 1
             self.log("Habr analysis: cache_hit=1")
         else:
             try:
                 evaluation = analyzer.analyze(vacancy.to_analysis_text(), content_completeness=vacancy.content_completeness or "PARTIAL")
             except Exception:
+                self.outcome["errors"] += 1
                 self.state.setdefault("analysis_retry_after", {})[vacancy.external_id] = self.clock() + self.config.interval_seconds
                 self._save()
                 raise
+            self.outcome["newly_analyzed"] += 1
         evaluation = apply_cached_technical_evidence(vacancy, evaluation)
         policy = habr_policy(vacancy, evaluation, self.constraints)
         selection = select_delivery(vacancy, evaluation, policy.feasibility, recommendation=policy.recommendation)
@@ -160,24 +189,57 @@ class HabrDiscovery:
             self.analysis_cache.save()
         return evaluation, policy
 
-    def _resolved(self, vacancy):
+    def review_eligible(self, vacancy, decision: str) -> bool:
+        """A POTENTIAL result that may use the bounded Habr manual-review lane (no new LLM request).
+
+        The global threshold is unchanged: when it already admits POTENTIAL, the ordinary path delivers.
+        Only analyses stored after the lane's activation qualify, so enabling it never sends the backlog.
+        """
+        if self.review_quota is None or decision != "POTENTIAL_MATCH" or self.eligible_decision(decision):
+            return False
+        activated = _parse_time(self.state.get(POTENTIAL_ACTIVATION_KEY))
+        analyzed = _parse_time(self.analysis_cache.analyzed_at(self._key(vacancy)))
+        return bool(activated and analyzed and analyzed >= activated)
+
+    def review_has_room(self, vacancy) -> bool:
+        """True when a slot is free today or this vacancy already holds one (retry after a failed send)."""
+        if self.review_quota is None:
+            return False
+        return f"{vacancy.source}:{vacancy.external_id}" in self.review_quota.used() or self.review_quota.remaining() > 0
+
+    def _status(self, vacancy) -> str:
         if self.was_sent(vacancy):
-            return True
+            return "delivered"
         cached = self.analysis_cache.get(self._key(vacancy))
         if not cached:
-            return False
+            return "new"
         evaluation = apply_cached_technical_evidence(vacancy, cached.evaluation)
         policy = habr_policy(vacancy, evaluation, self.constraints)
         selection = select_delivery(vacancy, evaluation, policy.feasibility, recommendation=policy.recommendation)
         if self.analysis_cache.refresh_policy(self._key(vacancy), feasibility=policy.feasibility,
                 recommendation=policy.recommendation, seniority=policy.seniority, delivery_selection=selection.to_record()):
             self.analysis_cache.save()
-        return (not self.eligible_decision(evaluation.decision.value) or policy.recommendation.label == "SKIP"
-                or selection.disposition != "ROUTINE")
+        decision = evaluation.decision.value
+        if policy.recommendation.label == "SKIP" or selection.disposition != "ROUTINE":
+            return "rejected"
+        if self.eligible_decision(decision):
+            return "strong"
+        if self.review_eligible(vacancy, decision):
+            return "potential"
+        return "potential_hold" if decision == "POTENTIAL_MATCH" else "rejected"
+
+    def _resolved(self, vacancy):
+        return self._status(vacancy) not in PENDING_STATUSES
 
     def collect(self) -> list[NormalizedVacancy]:
         now = self.clock()
+        self.outcome = Counter()
         policy = load_domain_policy()
+        if self.review_quota is not None and POTENTIAL_ACTIVATION_KEY not in self.state:
+            # Persisted once: analyses stored before this moment never use the lane. Wall-clock time, the
+            # same base as the analysis cache's analyzed_at.
+            self.state[POTENTIAL_ACTIVATION_KEY] = datetime.now(timezone.utc).isoformat()
+            self._save()
         due = "last_attempt" not in self.state or now - self.state["last_attempt"] >= self.config.interval_seconds
         if due:
             result = self.rss_fetch(self.config.rss)
@@ -185,16 +247,25 @@ class HabrDiscovery:
             # Failures keep the old pool for retry/delivery without new LLM work.
             if any(feed.pages for feed in result.feeds):
                 candidates = []
+                tracks, rejected = Counter(), Counter()
+                stale = already_delivered = 0
                 for record in result.records:
                     row = evaluate_record(record, policy=policy, now=datetime.fromtimestamp(now, timezone.utc),
                                           max_age_days=self.config.rss.max_age_days)
-                    if row["fresh"] and row["jvm_candidate"] and not self.was_sent(record.vacancy):
+                    if not row["fresh"]:
+                        stale += 1
+                    elif not row["analysis_candidate"]:
+                        rejected[row["prefilter_reason"]] += 1
+                    elif self.was_sent(record.vacancy):
+                        already_delivered += 1
+                    else:
+                        tracks[row["prefilter_track"]] += 1
                         candidates.append(record.vacancy)
                 candidates.sort(key=lambda v: (employment_priority(v), -(datetime.fromisoformat(v.published_at).timestamp())))
                 details = self.detail_factory(self.config.state_dir / "details.json", timeout=self.config.rss.timeout_seconds,
                     ttl_seconds=self.config.detail_ttl_seconds, min_interval_seconds=self.config.detail_request_interval_seconds)
-                pool = []
-                complete = partial = unavailable = expired = 0
+                pool, awaiting_detail = [], []
+                complete = partial = unavailable = expired = domain_excluded = 0
                 for vacancy in candidates[:100]:
                     detail = details.fetch(vacancy.url, allow_network=details.requests < self.config.max_detail_requests)
                     if detail.expired:
@@ -202,30 +273,61 @@ class HabrDiscovery:
                         continue
                     complete += detail.completeness == "FULL"
                     partial += detail.completeness == "PARTIAL"
-                    unavailable += detail.completeness == "UNAVAILABLE"
+                    unavailable += detail.completeness == "UNAVAILABLE" and detail.status != "budget_limit"
                     description = "RSS summary:\n" + vacancy.description
                     if detail.text:
                         description += "\nPublished vacancy description:\n" + detail.text
                     enriched = replace(vacancy, description=description,
                                        content_completeness="FULL" if detail.completeness == "FULL" else "PARTIAL")
-                    if not excluded_domain_reason(company=enriched.company or "", source="habr", text=description, policy=policy):
-                        pool.append(enriched)
+                    if excluded_domain_reason(company=enriched.company or "", source="habr", text=description, policy=policy):
+                        domain_excluded += 1
+                        continue
+                    pool.append(enriched)
+                    if detail.status == "budget_limit":
+                        # Not fetched yet only because of this poll's request budget: wait for a later poll
+                        # instead of spending an analysis on the RSS summary and a second one after the upgrade.
+                        awaiting_detail.append(vacancy.external_id)
                 self.state["pool"] = [asdict(v) for v in pool]
+                self.state["awaiting_detail"] = awaiting_detail
                 if "bootstrap_ids" not in self.state:
                     self.state["bootstrap_ids"] = [v.external_id for v in pool]
-                pending = [v for v in pool if not self._resolved(v)]
+                statuses = {v.external_id: self._status(v) for v in pool}
+                pending = [v for v in pool if statuses[v.external_id] in {"new", "strong"}
+                           and v.external_id not in awaiting_detail]
+                # Review candidates go last and only up to today's free slots, so they never displace
+                # new or STRONG vacancies from the batch.
+                room = self.review_quota.remaining() if self.review_quota is not None else 0
+                review_deferred = 0
+                for v in pool:
+                    if statuses[v.external_id] == "potential" and v.external_id not in awaiting_detail:
+                        held = f"habr:{v.external_id}" in self.review_quota.used()
+                        if held or room > 0:
+                            pending.append(v)
+                            room -= 0 if held else 1
+                        else:
+                            review_deferred += 1  # stays cached; considered again at a later poll
+                self.state["review_deferred"] = review_deferred
                 limit = min(self.config.batch_limit, self.config.initial_backlog_limit) if any(
                     v.external_id in self.state["bootstrap_ids"] for v in pending) else self.config.batch_limit
                 self.state["batch_ids"] = [v.external_id for v in pending[:limit]]
                 errors = sum(f.stop not in {"empty", "page_limit", "repeated_page"} for f in result.feeds)
-                self.log(f"Habr collect: raw={sum(f.raw for f in result.feeds)} unique={len(result.records)} "
-                         f"candidate={len(candidates)} full={complete} partial={partial} unavailable={unavailable} "
-                         f"expired={expired} detail_requests={details.requests} cache_hits={details.cache_hits} feed_errors={errors}")
+                counts = Counter(statuses.values())
+                self.log(f"Habr collect: raw={sum(f.raw for f in result.feeds)} unique={len(result.records)} stale={stale} "
+                         f"accepted={sum(tracks.values())} " + " ".join(f"accepted_{t}={tracks[t]}" for t in PREFILTER_TRACKS)
+                         + f" rejected={sum(rejected.values())} rejected_by=" + _reasons(rejected)
+                         + f" already_delivered={already_delivered} candidate={len(candidates)} full={complete} partial={partial} "
+                         f"unavailable={unavailable} expired={expired} domain_excluded={domain_excluded} "
+                         f"awaiting_detail={len(awaiting_detail)} cached_strong={counts['strong']} "
+                         f"cached_potential_review={counts['potential']} cached_potential_hold={counts['potential_hold']} "
+                         f"cached_rejected={counts['rejected']} uncached={counts['new']} "
+                         f"detail_requests={details.requests} cache_hits={details.cache_hits} feed_errors={errors}")
             else:
                 codes = ",".join(f.stop + ":" + str(f.status) for f in result.feeds)
                 self.log("Habr collect: rss_unavailable=" + codes)
             self._save()
         selected = []
+        cycle = Counter()
+        review_room = self.review_quota.remaining() if self.review_quota is not None else 0
         for data in self.state.get("pool", []):
             vacancy = NormalizedVacancy(**data)
             identity = canonical_habr_url(vacancy.url)
@@ -237,8 +339,34 @@ class HabrDiscovery:
             published = datetime.fromisoformat(vacancy.published_at) if vacancy.published_at else None
             if not published or not 0 <= now - published.timestamp() <= self.config.rss.max_age_days * 86400:
                 continue
-            if self._resolved(vacancy):
+            status = self._status(vacancy)
+            if status not in PENDING_STATUSES:
                 continue
+            if status == "potential":
+                held = f"habr:{vacancy.external_id}" in self.review_quota.used()
+                if not held and review_room <= 0:
+                    cycle["deferred_by_limit"] += 1  # stays cached; eligible again when a slot is free
+                    continue
+                review_room -= 0 if held else 1
+            cycle[status] += 1
             selected.append(vacancy)
-        self.log(f"Habr batch: selected={len(selected)} poll_due={int(due)} initial_limit={self.config.initial_backlog_limit}")
+        self.log(f"Habr batch: selected={len(selected)} new={cycle['new']} cached_strong={cycle['strong']} "
+                 f"review={cycle['potential']} deferred_by_limit={cycle['deferred_by_limit'] + self.state.get('review_deferred', 0)} "
+                 f"awaiting_detail={len(self.state.get('awaiting_detail', []))} poll_due={int(due)} "
+                 f"initial_limit={self.config.initial_backlog_limit}")
+        self.outcome["deferred_by_limit"] = cycle["deferred_by_limit"] + self.state.get("review_deferred", 0)
         return selected
+
+
+def _reasons(counts: Counter) -> str:
+    return ",".join(f"{reason}:{count}" for reason, count in sorted(counts.items())) or "0"
+
+
+def _parse_time(value) -> datetime | None:
+    try:
+        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00")) if value else None
+    except ValueError:
+        return None
+    if moment is not None and moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment

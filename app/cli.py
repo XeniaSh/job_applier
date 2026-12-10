@@ -27,7 +27,15 @@ from pydantic import ValidationError
 from app.collectors.hh_client import HHClient
 from app.collectors.hh_collector import DEFAULT_HH_QUERIES, HHCollector, HHCollectReport
 from app.collectors.greenhouse_collector import GreenhouseCollectionError, GreenhouseCollector
-from app.collectors.habr_discovery import HabrDiscovery, HabrPolicy, load_habr_config
+from app.collectors.habr_discovery import (
+    POTENTIAL_QUOTA_KEY as HABR_POTENTIAL_QUOTA_KEY,
+    POTENTIAL_REVIEW_INFO as HABR_POTENTIAL_REVIEW_INFO,
+    POTENTIAL_REVIEW_ROUTE as HABR_POTENTIAL_REVIEW_ROUTE,
+    HabrDiscovery,
+    HabrPolicy,
+    load_habr_config,
+    potential_review_note as habr_potential_review_note,
+)
 from app.collectors.uzum_discovery import UzumDiscovery, load_uzum_config
 from app.company_watch.watchers.datacom import (
     DATACOM_SOURCE, DatacomTargetWatcher, DatacomWatchResult,
@@ -552,7 +560,13 @@ def _build_runtime_collectors(
         try:
             if deliveries is None:
                 raise ValueError("Habr requires shared delivery history")
-            habr = HabrDiscovery(load_habr_config(settings.habr_discovery_config_path),
+            from app.company_watch.manual_review import ManualReviewQuota
+
+            habr_config = load_habr_config(settings.habr_discovery_config_path)
+            habr = HabrDiscovery(habr_config,
+                review_quota=ManualReviewQuota(deliveries, limit=habr_config.potential_review_daily_limit,
+                    state_key=HABR_POTENTIAL_QUOTA_KEY,
+                    timezone_name=getattr(settings, "linkedin_manual_review_timezone", "Pacific/Auckland")),
                 was_sent=lambda vacancy: (
                     deliveries.get_message_ref(source="habr", external_id=vacancy.external_id,
                         chat_id=_telegram_destination_chat_id(settings)) is not None
@@ -3931,6 +3945,7 @@ def run_pipeline(
                         chat_id=_telegram_destination_chat_id(settings),
                     )
                     telegram_ms = max(0, int((time.monotonic() - telegram_start) * 1000))
+                    _log_habr_outcome(pipeline_result)
                     _settle_pending_items(pipeline=pipeline_result, pending_store=pending_store)
                     manual_report = None
                     try:
@@ -5017,6 +5032,12 @@ def _analyze_pipeline_items(
             item.preanalysis_outcome = "new"
             continue
 
+        if item.habr_discovery is not None:
+            # Habr records already passed the Habr-only prefilter in collect() (JVM, applied AI and
+            # generic titles with JVM evidence); the shared title gate would drop its AI track.
+            item.preanalysis_outcome = "new"
+            continue
+
         title_gate = evaluate_title(vacancy.title)
         item.prefilter_reason = title_gate.reason
         item.prefilter_normalized_title = title_gate.normalized_title
@@ -5124,6 +5145,18 @@ def _analyze_pipeline_items(
             item.telegram_eligible = False
         if item.delivery_selection.disposition != "ROUTINE":
             item.telegram_eligible = False
+        if (item.habr_discovery is not None and not item.telegram_eligible
+                and item.delivery_selection.disposition == "ROUTINE"
+                and (recommendation is None or recommendation.label != RECOMMENDATION_SKIP)
+                and item.habr_discovery.review_eligible(vacancy, evaluation.decision.value)
+                and item.habr_discovery.review_has_room(vacancy)):
+            # Bounded Habr POTENTIAL lane: global threshold and hard eligibility rules unchanged.
+            item.telegram_eligible = True
+            item.manual_review = True
+            item.manual_review_route = HABR_POTENTIAL_REVIEW_ROUTE
+            item.manual_review_info = HABR_POTENTIAL_REVIEW_INFO
+            item.manual_review_note = habr_potential_review_note(evaluation)
+            item.review_quota = item.habr_discovery.review_quota
 
 
 # Sources whose collectors persist a durable backlog before advancing their checkpoints.
@@ -5731,6 +5764,12 @@ def _deliver_pipeline_items(
         if already_delivered:
             item.telegram_already_delivered = True
             continue
+        # A bounded review lane reserves its daily slot before the send and releases it on failure,
+        # so a crash can only under-use the limit (ordinary cards have no quota).
+        quota_identity = f"{delivery_source}:{delivery_external_id}"
+        if item.review_quota is not None and not item.review_quota.reserve(quota_identity):
+            item.review_deferred = True
+            continue
         # Atomic send ownership shared with deliver-stored-vacancy: whoever claims
         # first sends; the other sees a delivery row and skips. A caller that
         # already holds the claim passes it in owned_claims.
@@ -5738,6 +5777,8 @@ def _deliver_pipeline_items(
         claimed_here = False
         if callable(claim) and (delivery_source, delivery_external_id, str(chat_id)) not in owned_claims:
             if not claim(source=delivery_source, external_id=delivery_external_id, chat_id=chat_id):
+                if item.review_quota is not None:
+                    item.review_quota.release(quota_identity)
                 item.telegram_already_delivered = True
                 continue
             claimed_here = True
@@ -5774,6 +5815,8 @@ def _deliver_pipeline_items(
                 # Unchanged retry semantics: a failed send is retried by a later cycle.
                 deliveries.release_send_claim(source=delivery_source, external_id=delivery_external_id,
                                               chat_id=chat_id)
+            if item.review_quota is not None:
+                item.review_quota.release(quota_identity)  # a definite failure never consumes the limit
             item.error = str(exc)
             item.error_stage = "telegram"
             logger.error(
@@ -5801,6 +5844,40 @@ def _deliver_pipeline_items(
         if sent_since_poll >= poll_every_n_sent:
             poll_callbacks()
             sent_since_poll = 0
+
+
+def _habr_outcome_line(pipeline: PipelineResult) -> str | None:
+    """Per-cycle Habr selection and delivery outcome (counts only; no descriptions or candidate data)."""
+    items = [item for item in pipeline.items if item.habr_discovery is not None and item.vacancy is not None]
+    if not items:
+        return None
+    adapter = items[0].habr_discovery
+    decisions: dict[str, int] = {}
+    for item in items:
+        if item.analysis_result is not None:
+            key = item.analysis_result.decision.value
+            decisions[key] = decisions.get(key, 0) + 1
+    counts = {
+        "items": len(items),
+        "newly_analyzed": adapter.outcome.get("newly_analyzed", 0),
+        "cache_hits": adapter.outcome.get("cache_hits", 0),
+        "strong": decisions.get("STRONG_MATCH", 0),
+        "potential": decisions.get("POTENTIAL_MATCH", 0),
+        "rejected": decisions.get("IGNORE", 0),
+        "review_selected": sum(item.review_quota is not None for item in items),
+        "delivered": sum(item.telegram_delivered for item in items),
+        "delivered_review": sum(item.telegram_delivered and item.review_quota is not None for item in items),
+        "already_delivered": sum(item.telegram_already_delivered for item in items),
+        "deferred_by_limit": adapter.outcome.get("deferred_by_limit", 0) + sum(item.review_deferred for item in items),
+        "errors": sum(item.error is not None for item in items),
+    }
+    return "Habr outcome: " + " ".join(f"{key}={value}" for key, value in counts.items())
+
+
+def _log_habr_outcome(pipeline: PipelineResult) -> None:
+    line = _habr_outcome_line(pipeline)
+    if line:
+        _run_log(line, component="habr")
 
 
 def _pipeline_verbose_outcomes(pipeline: PipelineResult) -> list[str]:
@@ -8699,6 +8776,8 @@ class PipelineItem:
     manual_review_note: str = ""
     manual_review_route: str = MANUAL_REVIEW_ROUTE
     manual_review_info: str = MANUAL_REVIEW_INFO
+    review_quota: object | None = None  # ManualReviewQuota of a bounded review lane (Habr POTENTIAL)
+    review_deferred: bool = False
 
     @property
     def title(self) -> str:

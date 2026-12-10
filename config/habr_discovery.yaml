@@ -1,6 +1,9 @@
 # Read only when HABR_DISCOVERY_ENABLED=true. Default activation is false.
 rss:
-  queries: [Java, Kotlin, JVM backend, AI backend]
+  # Habr search matches the whole posting. Java/Kotlin cover JVM and generic titles with Java tags;
+  # LLM and "AI Engineer" cover applied AI roles. "JVM backend"/"AI backend" added no unique relevant
+  # vacancy (2026-12-10 comparison) and mostly returned unrelated roles.
+  queries: [Java, Kotlin, LLM, AI Engineer]
   remote_only: true
   max_pages: 2
   timeout_seconds: 15
@@ -14,4 +17,7 @@ max_detail_requests: 5
 # Persisted first-feed cohort: at most this many per polling interval, including restarts/retries.
 initial_backlog_limit: 3
 batch_limit: 5
+# CHECK_MANUALLY cards for relevant POTENTIAL matches per local day; 0 disables. Only analyses stored
+# after the lane is first enabled qualify (no historical backlog).
+potential_review_daily_limit: 2
 state_dir: data/habr

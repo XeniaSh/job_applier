@@ -237,6 +237,98 @@ def collect_rss(config: HabrRSSConfig, *, client: httpx.Client | None = None) ->
     return result
 
 
+# Habr-only admission to analysis. The shared title filter (other sources) is unchanged; these
+# patterns only decide which public RSS records are worth one analysis, never suitability.
+_ROLE_WORD = re.compile(r"\b(?:engineer|developer|programmer)\b|разработчик\w*|инженер\w*|программист\w*", re.I)
+# Applied AI wording in a title: AI/ИИ/LLM/GenAI next to any role word ("AI Engineer",
+# "Python Developer — LLM / AI services", "Разработчик AI-сервисов", "ИИ-разработчик").
+_AI_TITLE = re.compile(r"(?<![\w-])(?:ai|ии|llm|llms|genai|gen ai|generative ai)(?![\w])|искусственн\w* интеллект", re.I)
+# Title focus that stays excluded for applied AI: research, data science, vision, annotation, MLOps, data engineering.
+_AI_EXCLUDED_TITLE = re.compile(
+    r"research\w*|исследовател\w*|data scien\w*|computer vision|компьютерн\w* зрени\w*|(?<![\w-])(?:cv|vlm)(?![\w])|"
+    r"annotat\w*|разметк\w*|разметчик\w*|асессор\w*|аннотатор\w*|mlops|data engineer\w*|инженер\w* данных", re.I)
+# ML wording that makes an AI title ambiguous; the posting must then show applied LLM work.
+_ML_TITLE = re.compile(r"(?<![\w-])(?:ml|nlp|dl)(?![\w])|machine learning|deep learning|машинн\w* обучени\w*", re.I)
+_APPLIED_AI = re.compile(
+    r"llm|openai|anthropic|claude|gpt|langchain|langgraph|llamaindex|(?<![\w-])rag(?![\w])|retrieval|"
+    r"agent|агент|prompt|промпт|n8n|automation|автоматизац|fastapi|backend|бэкенд|бекенд|интеграц|integration|"
+    r"(?<![\w-])api(?![\w])|structured output|function calling|tool calling|(?<![\w-])mcp(?![\w])|vector|векторн", re.I)
+_ML_FOCUS = re.compile(
+    r"pytorch|tensorflow|(?<![\w-])jax(?![\w])|cuda|обучени\w* моделей|model training|training models|fine.?tun\w*|"
+    r"дообучени\w*|computer vision|компьютерн\w* зрени\w*|opencv|yolo|(?<![\w-])vlm(?![\w])|diffusion|kaggle|"
+    r"scikit|sklearn|статистик\w*|statistic\w*", re.I)
+# Generic engineering titles that may hide a JVM role; only description/skill-tag evidence admits them.
+_GENERIC_TITLE = re.compile(
+    r"software (?:engineer|developer)|software development engineer|\bback.?end\b|бэкенд\w*|бекенд\w*|"
+    r"разработчик\w* серверной части|full.?stack|фулл?стек\w*", re.I)
+_JVM_EVIDENCE = re.compile(r"(?<![\w-])(?:java|kotlin|jvm|spring)(?![\w-]*script)(?![\w])", re.I)
+_INCOMPATIBLE_LANGUAGE = re.compile(
+    r"\.net\b|(?<![\w-])c#|c\+\+|(?<![\w-])(?:golang|go|php|ruby|rust|delphi|scala|node(?:\.?js)?|1[сc]|laravel|django)(?![\w])", re.I)
+_PYTHON = re.compile(r"(?<![\w-])python(?![\w])", re.I)
+_INFRA_SECURITY = re.compile(
+    r"devops|devsecops|(?<![\w-])sre(?![\w])|appsec|security|безопасност\w*|администратор\w*|(?<![\w-])admin\w*|"
+    r"инженер\w* по эксплуатации|сетев\w* инженер|network engineer", re.I)
+_NON_ENGINEERING = re.compile(
+    r"аналитик\w*|analyst|менеджер\w*|manager|дизайнер\w*|designer|маркетолог\w*|marketing|strategist|"
+    r"specialist|рекрутер\w*|recruiter|product owner|scrum|архитектор\w*|architect", re.I)
+_QA_TITLE = re.compile(r"\b(?:qa|qaa|aqa|sdet)\b|тестиров|тестирован|автоматизаци[яи] тест|test automation|tester", re.I)
+_FRONTEND_MOBILE_TITLE = re.compile(r"\b(?:android|ios|mobile|frontend|front-end|javascript|flutter|react)\b|мобильн\w*|фронтенд\w*", re.I)
+
+PREFILTER_TRACKS = ("jvm", "ai", "generic_jvm")
+
+
+def habr_prefilter(*, title: str, description: str, jvm_admitted: bool, domain: bool, junior: bool,
+                   title_reason: str, title_accepted: bool = True) -> tuple[str | None, str]:
+    """(track, broad reason). ``track`` is jvm / ai / generic_jvm when one analysis is justified, else None.
+
+    jvm keeps the existing Java/Kotlin-title admission unchanged. ai admits applied AI engineering titles
+    without Java or "backend" in the title; ml/research/vision/annotation focus and incompatible core
+    languages stay out. generic_jvm admits Software Engineer/Backend/Full-stack titles only with Java/Kotlin
+    evidence in the posting text or skill tags; the analysis, not the tag, decides compatibility.
+    """
+    if jvm_admitted:
+        return "jvm", "jvm_title"
+    if domain:
+        return None, "domain"
+    if junior:
+        return None, "seniority"
+    if _QA_TITLE.search(title):
+        return None, "qa"
+    if _FRONTEND_MOBILE_TITLE.search(title):
+        return None, "frontend_mobile"
+    if title_reason == "Above target seniority":
+        return None, "seniority"
+    if title_reason in {"Education/teaching role", "Non-engineering role"}:
+        return None, "non_engineering"
+    if jvm_title_hits(title.casefold()):
+        return None, "jvm_title_rule"  # a Java title rejected by the existing JVM rules stays rejected
+    if _INFRA_SECURITY.search(title):
+        return None, "infrastructure_security"
+    role = bool(_ROLE_WORD.search(title))
+    if _AI_TITLE.search(title) and role:
+        if _AI_EXCLUDED_TITLE.search(title):
+            return None, "ml_research"
+        if _INCOMPATIBLE_LANGUAGE.search(title):
+            return None, "incompatible_language"
+        applied, ml_focus = bool(_APPLIED_AI.search(description)), bool(_ML_FOCUS.search(description))
+        if (_ML_TITLE.search(title) and not applied) or (ml_focus and not applied):
+            return None, "ml_research"
+        return "ai", "ai_title"
+    if _NON_ENGINEERING.search(title):
+        return None, "non_engineering"
+    if _INCOMPATIBLE_LANGUAGE.search(title) or _PYTHON.search(title):
+        return None, "incompatible_language"
+    if _ML_TITLE.search(title) or _AI_EXCLUDED_TITLE.search(title):
+        return None, "ml_research"
+    if _GENERIC_TITLE.search(title):
+        if not title_accepted:
+            return None, "title_rule"
+        if _JVM_EVIDENCE.search(description):
+            return "generic_jvm", "generic_title_jvm_evidence"
+        return None, "no_jvm_evidence"
+    return None, "no_relevant_signal"
+
+
 def evaluate_record(record: HabrRecord, *, policy: DomainPolicy, now: datetime, max_age_days: int) -> dict:
     v = record.vacancy
     title = evaluate_title(v.title)
@@ -257,6 +349,9 @@ def evaluate_record(record: HabrRecord, *, policy: DomainPolicy, now: datetime, 
     # audit discrepancy, not proof that it is unsuitable under the revised goals.
     explicitly_unsuitable = bool(domain or negatives or junior or (unsuitable and not ai_review))
     relevant = bool((jvm or ai) and not unsuitable)
+    track, prefilter_reason = habr_prefilter(title=v.title, description=v.description, jvm_admitted=relevant and jvm,
+                                             domain=bool(domain), junior=junior, title_reason=title.reason,
+                                             title_accepted=title.accepted)
     # Use shared conservative eligibility. Russian worldwide wording is normalized
     # only when explicit and unnegated; geographic conflicts still win in the shared gate.
     worldwide = bool(re.search(r"(?:из любой (?:страны|точки мира)|по всему миру)", v.description, re.I))
@@ -278,6 +373,7 @@ def evaluate_record(record: HabrRecord, *, policy: DomainPolicy, now: datetime, 
         "seniority": seniority, "fresh": fresh, "age_days": round(age, 1) if age is not None else None,
         "grades": list(record.grades), "ai_backend_review_candidate": ai_review,
         "jvm_candidate": relevant and jvm, "ai_backend_candidate": relevant and ai,
+        "analysis_candidate": track is not None, "prefilter_track": track, "prefilter_reason": prefilter_reason,
         "explicit_international_remote": international,
         "abroad_only_restriction": bool(outside_limits),
         "remote_geography_restricted": bool(record.remote_conditions and restricted),

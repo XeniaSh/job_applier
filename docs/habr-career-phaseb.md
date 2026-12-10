@@ -169,6 +169,48 @@ small audit-only label for substantive AI-backend roles with mandatory non-JVM
 stack gaps, with the two public cases as controls; it must not automatically admit
 Python/ML jobs or switch resumes/claim missing commercial experience.
 
+## Coverage expansion and POTENTIAL review (2026-12-10)
+
+A read-only production audit found collection, pagination, enrichment, freshness and
+deduplication working; the lack of Habr cards came from a Java-title-only admission
+and from POTENTIAL results having no delivery path. Changes:
+
+- **Queries** are `Java, Kotlin, LLM, AI Engineer`. Habr search matches the whole
+  posting; on the 2026-12-10 feed `JVM backend` and `AI backend` added no unique
+  relevant vacancy (100 mostly unrelated items each), while `LLM` (37 items) and
+  `AI Engineer` covered every applied AI role. Pages, interval and freshness are unchanged.
+- **Habr-only prefilter** (`habr_prefilter`, shared `evaluate_title` untouched for other
+  sources) admits three tracks to one analysis: the unchanged Java/Kotlin title rule;
+  applied AI engineering titles (AI/LLM/ИИ next to a role word, e.g. "AI Engineer",
+  "Python Developer — LLM / AI services", "Разработчик AI-сервисов") without Java or
+  "backend"; and generic Software Engineer/Developer, Backend and Full-stack titles only
+  with Java/Kotlin evidence in the posting or skill tags. Research, data science,
+  computer vision, annotation, MLOps and data-engineering titles, AI titles whose tags
+  show model-training focus without applied LLM work, incompatible core languages,
+  unrelated Python backend, QA, frontend/mobile, infrastructure/security, non-engineering
+  and junior/lead grades stay out. The prefilter only decides whether one analysis is
+  justified; the analysis and existing matching decide suitability (Python-first roles
+  stay capped at POTENTIAL or rejected when the required Python level is not verified).
+- **Detail budget**: a pool vacancy not fetched only because of the per-poll budget waits
+  for a later poll instead of being analysed from the RSS summary and again after the upgrade.
+- **POTENTIAL review lane** (`potential_review_daily_limit`, default 0, 2 in the shipped
+  YAML): relevant POTENTIAL results whose route is ROUTINE and whose recommendation is not
+  SKIP are delivered as CHECK_MANUALLY cards labelled "POTENTIAL match, below the STRONG
+  threshold" with the analysis's own gaps and open questions. The global STRONG threshold
+  and all other sources are unchanged. The existing `ManualReviewQuota` (key
+  `habr_potential_review_quota`, manual-review timezone) reserves a slot before the send
+  and releases it on a definite failure or a lost send claim. Only analyses stored after
+  the lane is first enabled qualify (`potential_review_activated_at` in the Habr state), so
+  enabling it never sends the historical cache. Deferred results stay cached and are
+  delivered later without another LLM request; shared delivery history prevents a second
+  card when a result later changes from POTENTIAL to STRONG.
+- **Diagnostics**: `Habr collect:` reports fetched/unique/stale, accepted per track,
+  rejected by broad reason, already delivered, awaiting detail, cached STRONG / POTENTIAL
+  awaiting review / POTENTIAL outside the lane / rejected, and uncached. `Habr batch:`
+  reports new, cached STRONG, review and deferred-by-limit selections. `Habr outcome:`
+  (per cycle with Habr items) reports newly analysed, cache hits, decisions, review
+  selections, delivered, already delivered, deferred and errors. Counts only.
+
 ## Configuration, installation and future activation
 
 `HABR_DISCOVERY_ENABLED=false` keeps every collection/cache/network path inactive.

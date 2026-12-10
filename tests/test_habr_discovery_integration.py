@@ -213,8 +213,10 @@ def test_existing_minimum_match_change_reconsiders_cached_potential_without_llm(
 def test_detail_budget_and_interval_do_not_fetch_all_candidates(tmp_path):
     adapter = service(tmp_path, items=[vacancy(str(1000000001 + i)) for i in range(6)], max_detail_requests=1)
     first = adapter.collect()
-    assert len(first) == 3
-    assert sum(v.content_completeness == "FULL" for v in first) == 1
+    # Vacancies not fetched only because of the per-poll budget wait for a later poll instead of
+    # being analysed from the RSS summary (and analysed again after the upgrade).
+    assert [v.content_completeness for v in first] == ["FULL"]
+    assert len(adapter.state["awaiting_detail"]) == 5
     adapter.collect()
     assert len(adapter.rss_calls) == 1
 
