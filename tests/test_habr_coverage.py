@@ -327,3 +327,45 @@ def test_collect_diagnostics_count_prefilter_cache_and_delivery_states(tmp_path,
     # Both POTENTIAL results were delivered for review (limit 2): delivered is distinct from awaiting review.
     assert "already_delivered=2" in second and "cached_potential_review=0" in second
     assert not any("selected=1" in line for line in logs if line.startswith("Habr batch:"))
+
+
+class BudgetDetails(FakeDetails):
+    def fetch(self, url, *, allow_network=True):
+        if not allow_network:
+            return HabrDetail(status="budget_limit")
+        return super().fetch(url)
+
+
+def test_detail_wait_is_bounded_so_a_vacancy_is_never_starved(tmp_path, storage, monkeypatch):
+    clock = Clock()
+    adapter = service(tmp_path, storage, items=[vacancy()], clock=clock, max_detail_requests=0)
+    adapter.detail_factory = BudgetDetails
+    for _ in range(3):
+        assert not adapter.collect() and adapter.state["awaiting_detail"] == ["1000000001"]
+        clock.now += 3601
+    selected = adapter.collect()  # after three polls: RSS-summary fallback, as before the wait existed
+    assert [v.content_completeness for v in selected] == ["PARTIAL"]
+    assert adapter.state["awaiting_detail"] == []
+
+
+def test_activation_quota_and_cached_potential_survive_restart(tmp_path, storage, monkeypatch):
+    clock = Clock()
+    items = [vacancy("1000000001"), vacancy("1000000002")]
+    first = service(tmp_path, storage, items=items, clock=clock, limit=1, initial_backlog_limit=5)
+    analyzer = Analyzer(evaluation())
+    _, cards = cycle(first, analyzer, storage, monkeypatch)
+    assert len(cards) == 1 and analyzer.calls == 2
+    activated = first.state[POTENTIAL_ACTIVATION_KEY]
+    clock.now += 3601
+    restarted = service(tmp_path, storage, items=items, clock=clock, limit=1, initial_backlog_limit=5)
+    no_llm = Analyzer(None)
+    no_llm.analyze = lambda *a, **k: pytest.fail("cached results must survive a restart")
+    _, cards = cycle(restarted, no_llm, storage, monkeypatch)
+    assert not cards  # today's single slot is still used after the restart
+    assert restarted.state[POTENTIAL_ACTIVATION_KEY] == activated
+    clock.now += 86400
+    _, cards = cycle(restarted, no_llm, storage, monkeypatch)
+    assert [c.external_id for c in cards] == ["1000000002"]  # the delivered one is never sent again
+    clock.now += 86400
+    _, cards = cycle(restarted, no_llm, storage, monkeypatch)
+    assert not cards

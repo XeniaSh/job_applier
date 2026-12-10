@@ -44,7 +44,16 @@ _TABLE: dict[str, dict[str, str]] = {
 }
 _RANK = {"yes": 2, "partial": 1, "no": 0}
 
-_YEARS = re.compile(r"\b\d{1,2}\s*\+?\s*(?:years?|yrs?|лет|года?)\b", re.I)
+# Spelled-out counts ("не менее трёх лет", "three years") are year requirements like digits.
+_NUMBER_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "один": 1, "одного": 1, "два": 2, "двух": 2, "три": 3, "трёх": 3, "трех": 3, "четыре": 4, "четырёх": 4,
+    "четырех": 4, "пять": 5, "пяти": 5, "шесть": 6, "шести": 6, "семь": 7, "семи": 7, "восемь": 8, "восьми": 8,
+    "девять": 9, "девяти": 9, "десять": 10, "десяти": 10,
+}
+_COUNT = r"(\d{1,2}|" + "|".join(sorted(_NUMBER_WORDS, key=len, reverse=True)) + r")"
+_YEARS_COUNT = re.compile(rf"(?<![\w-]){_COUNT}\s*\+?\s*(?:years?|yrs?|лет|года?)\b", re.I)
+_YEARS = _YEARS_COUNT
 _ADVANCED = re.compile(
     r"\b(?:expert\w*|deep (?:knowledge|expertise|experience|understanding)|advanced|in-depth|mastery|"
     r"(?:production )?ownership|own(?:ing)? (?:the |our )?\w*\s*(?:services|platform|infrastructure)|architect\w*|"
@@ -67,10 +76,13 @@ def _mentions(skill: str, text: str) -> list[str]:
     return [s for s in sentences if re.search(pattern, s, flags)]
 
 
+def _count_value(token: str) -> int:
+    return int(token) if token.isdigit() else _NUMBER_WORDS[token.casefold()]
+
+
 def required_years(skill: str, text: str) -> int | None:
     """Largest number of years the vacancy states in sentences naming the skill."""
-    values = [int(m.group(1)) for sentence in _mentions(skill, text)
-              for m in re.finditer(r"\b(\d{1,2})\s*\+?\s*(?:years?|yrs?|лет|года?)\b", sentence, re.I)]
+    values = [_count_value(m.group(1)) for sentence in _mentions(skill, text) for m in _YEARS_COUNT.finditer(sentence)]
     return max(values) if values else None
 
 

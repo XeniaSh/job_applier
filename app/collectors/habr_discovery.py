@@ -110,6 +110,7 @@ def habr_policy(vacancy, evaluation, constraints) -> HabrPolicy:
 # the lane (lane disabled or analysed before activation); "delivered" is in the shared delivery history.
 PENDING_STATUSES = frozenset({"new", "strong", "potential"})
 POTENTIAL_ACTIVATION_KEY = "potential_review_activated_at"
+DETAIL_WAIT_POLLS = 3  # polls a vacancy may wait for its detail page before the RSS-summary fallback
 POTENTIAL_QUOTA_KEY = "habr_potential_review_quota"
 POTENTIAL_REVIEW_ROUTE = "CHECK_MANUALLY — POTENTIAL match, below the STRONG threshold: review the gaps before applying"
 POTENTIAL_REVIEW_INFO = ("Habr POTENTIAL review (separate daily limit): the technical fit is partial; "
@@ -265,6 +266,7 @@ class HabrDiscovery:
                 details = self.detail_factory(self.config.state_dir / "details.json", timeout=self.config.rss.timeout_seconds,
                     ttl_seconds=self.config.detail_ttl_seconds, min_interval_seconds=self.config.detail_request_interval_seconds)
                 pool, awaiting_detail = [], []
+                waiting_since = dict(self.state.get("awaiting_detail_since", {}))
                 complete = partial = unavailable = expired = domain_excluded = 0
                 for vacancy in candidates[:100]:
                     detail = details.fetch(vacancy.url, allow_network=details.requests < self.config.max_detail_requests)
@@ -286,7 +288,15 @@ class HabrDiscovery:
                     if detail.status == "budget_limit":
                         # Not fetched yet only because of this poll's request budget: wait for a later poll
                         # instead of spending an analysis on the RSS summary and a second one after the upgrade.
-                        awaiting_detail.append(vacancy.external_id)
+                        # Bounded: after DETAIL_WAIT_POLLS polls it is analysed from the RSS summary, so
+                        # repeatedly refreshed higher-priority details can never starve it.
+                        since = waiting_since.setdefault(vacancy.external_id, now)
+                        if now - since < DETAIL_WAIT_POLLS * self.config.interval_seconds:
+                            awaiting_detail.append(vacancy.external_id)
+                    else:
+                        waiting_since.pop(vacancy.external_id, None)
+                pool_ids = {v.external_id for v in pool}
+                self.state["awaiting_detail_since"] = {k: t for k, t in waiting_since.items() if k in pool_ids}
                 self.state["pool"] = [asdict(v) for v in pool]
                 self.state["awaiting_detail"] = awaiting_detail
                 if "bootstrap_ids" not in self.state:

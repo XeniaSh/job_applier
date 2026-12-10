@@ -10,6 +10,7 @@ from app.candidate_experience import (
     CandidateExperience,
     experience_from_facts,
     load_candidate_experience,
+    required_years,
     requirement_strength,
 )
 from app.candidate_facts import load_candidate_facts
@@ -331,3 +332,31 @@ def test_academic_programming_is_not_specialist_domain_expertise(experience):
     from app.company_watch.domain_policy import excluded_domain_reason, load_domain_policy
     policy = load_domain_policy(Path("config/discovery_policy.yaml"))
     assert excluded_domain_reason(company="Binance", policy=policy)  # trading/crypto exclusion unchanged
+
+
+# --- spelled-out year requirements (Python-based applied AI roles) ---------------------------
+
+@pytest.mark.parametrize("text", [
+    "Опыт разработки на Python не менее трёх лет.",
+    "At least three years of Python experience.",
+    "Python, промышленная разработка от трёх лет (FastAPI, asyncio).",
+])
+def test_spelled_out_or_industrial_python_years_stay_a_blocker(experience, text):
+    result = compare(experience, text, ["python"], title="AI Engineer", role="ai engineer",
+                     summary="Python LLM services")
+    assert result.decision == Decision.IGNORE
+    assert any(blocker.endswith("python experience; not verified at that level") for blocker in result.technical_blockers)
+
+
+def test_general_engineering_years_are_not_a_python_years_requirement(experience):
+    text = "Опыт коммерческой разработки от трёх лет. Знание Python и LLM API."
+    assert requirement_strength("python", text) == "general"
+    result = compare(experience, text, ["python", "LLM APIs"], title="AI Engineer", role="ai engineer",
+                     summary="Python LLM workflow automation")
+    assert result.technical_blockers == [] and result.decision == Decision.POTENTIAL_MATCH
+
+
+def test_spelled_out_years_count_like_digits():
+    assert required_years("java", "Опыт работы с Java не менее пяти лет.") == 5
+    assert required_years("java", "Five years of Java.") == 5
+    assert required_years("java", "С 2022 года работаем на Java.") is None
