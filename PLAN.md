@@ -71,6 +71,22 @@ failures in the local development environment (browser autofill and missing
 local `resume_profiles.yaml`), identical before and after this change. See
 [policy and configuration](docs/linkedin-manual-review.md).
 
+## P1 — Habr Career coverage and POTENTIAL review (2026-12-10)
+
+Installed after a read-only audit (collection, pagination, enrichment, freshness and
+dedup worked; supply was filtered to Java titles and POTENTIAL had no path). Queries are
+`Java, Kotlin, LLM, AI Engineer` (remote only). A Habr-only prefilter admits Java/Kotlin
+titles, applied AI engineering titles without Java/"backend", and generic Software/Backend/
+Full-stack titles with Java/Kotlin evidence; research, data science, vision, annotation,
+incompatible languages, unrelated Python, QA, mobile, infrastructure and junior/lead stay
+out; other sources keep the shared title filter. Relevant Habr POTENTIAL matches get
+CHECK_MANUALLY cards (2 per day, existing `ManualReviewQuota`, reserve-before-send; only
+analyses after activation, cached results without new LLM calls, no redelivery). Mandatory
+multi-year/commercial Python stays a blocker, including spelled-out years; practical Python
+satisfies a plain requirement. Detail-page waits are bounded to three polls. Poll, batch and
+outcome logs give prefilter, cache, review, delivery and deferral counts. See
+[Habr Phase B](docs/habr-career-phaseb.md#coverage-expansion-and-potential-review-2026-12-10).
+
 ## P1 — Standalone cover letters on Claude Sonnet 5.5 (2026-12-09)
 
 Installed: standalone cover letters use `COVER_LETTER_LLM_MODEL`
