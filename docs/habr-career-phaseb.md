@@ -293,3 +293,11 @@ never followed (robots.txt disallows `/vacancies/*/external_response`). For such
 
 The analysis text and cache key are unchanged, so cached analyses are re-resolved without an LLM call.
 The Telegram interface language is separate and unchanged.
+
+Language precedence for the standalone cover letter (`default_language`/`selected_language`): the user's
+language choice; an explicit employer requirement (stored vacancy, then pasted text); a verified resolved
+application language; a complete stored original vacancy; for an uncertain fallback, pasted text counts only
+when its language differs from the listing's (a re-pasted translation is not new evidence); then the pasted
+description, a partial description, Russian for HH, title/company. Other profile and the language switch are
+unchanged; PDF/DOCX use the stored letter version's language. Get resume and Prepare use the stored
+evaluation's resume; Prepare's cover-letter file uses its resolved application language.

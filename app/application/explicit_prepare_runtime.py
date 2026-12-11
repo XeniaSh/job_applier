@@ -23,6 +23,7 @@ def build_prepare_application_service(
     on_ready: Callable[[AutofillResult], None] | None = None,
     wait_for_review: Callable[[], None] | None = None,
     resume_variant_override: str | None = None,
+    application_language: str | None = None,
 ) -> PrepareApplicationService:
     """Wire the production AutofillService.
 
@@ -38,6 +39,8 @@ def build_prepare_application_service(
 
     llm_client = _optional_llm_client()
     candidate_name, cover_letter_language, cover_letter_pdf_font_path = _cover_letter_document_settings()
+    if application_language in {"ru", "en"}:
+        cover_letter_language = application_language  # the vacancy's resolved application language wins
     # Loaded eagerly (never swallowed): an invalid/missing resume_profiles.yaml
     # must fail this call, not silently fall back to the legacy candidate
     # profile default resume once AutofillService.run resolves a vacancy.

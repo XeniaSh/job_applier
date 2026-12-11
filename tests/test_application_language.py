@@ -10,7 +10,7 @@ from app.application_language import apply_application_language, resolve_applica
 from app.collectors.habr_details import HabrDetail, HabrDetailClient, parse_detail
 from app.models import VacancyEvaluation
 from app.resume_policy import ResumePolicyInput, decide_resume_variant, localize_resume_variant
-from app.telegram.cover_letter_actions import CoverLetterVacancy, default_language
+from app.telegram.cover_letter_actions import CoverLetterVacancy, default_language, selected_language
 from app.telegram.formatter import card_display_sections
 from app.storage.telegram_delivery import TelegramDeliveryStorage
 from tests.test_habr_coverage import Analyzer, Clock, FakeDetails, cycle, evaluation, service, vacancy
@@ -153,8 +153,11 @@ def test_habr_external_application_card_uses_the_english_resume_and_shows_the_un
     adapter = service(tmp_path, storage, items=[vacancy(title="Senior Java Developer")], clock=clock)
     adapter.detail_factory = ExternalDetails
     analyzer = Analyzer(evaluation("STRONG_MATCH", resume_variant="java_backend_ru"))
-    _, cards = cycle(adapter, analyzer, storage, monkeypatch)
+    result, cards = cycle(adapter, analyzer, storage, monkeypatch)
     assert len(cards) == 1 and cards[0].recommended_resume == "java_backend"
+    # Get resume and Cover letter read the stored evaluation (_upsert_history_item) of this same item.
+    stored = result.items[0].analysis_result
+    assert (stored.resume_variant, stored.application_language) == ("java_backend", "en")
     assert any("not verified" in warning for warning in cards[0].warnings)
     # Cached result on a later poll: the same resolution without another LLM call.
     cached = adapter.analysis_cache.get(adapter._key(_pooled(adapter)))
@@ -177,7 +180,74 @@ def test_card_warning_and_cover_letter_default_follow_the_resolved_language():
                                 location=None, description=RU_LISTING, complete=True, evaluation=resolved,
                                 recommended_profile="java_backend")
     assert default_language(letter, None) == "en"
-    assert default_language(letter, "Описание вакансии на русском языке для письма.") == "ru"  # pasted text wins
+    # A re-pasted Russian translation of the listing is not new evidence against the English resolution.
+    assert default_language(letter, RU_LISTING) == "en"
     plain = CoverLetterVacancy(source="hh-email", external_id="2", title="Java", company=None, location=None,
                                description="", complete=False, evaluation=evaluation(), recommended_profile=None)
     assert default_language(plain, None) == "ru"  # unchanged without a resolved language
+
+
+# --- letter language precedence ---------------------------------------------------------------------
+
+def letter(description="", *, complete=True, evaluation_=None, source="habr"):
+    return CoverLetterVacancy(source=source, external_id="1", title="Software Engineer", company="Example",
+                              location=None, description=description, complete=complete, evaluation=evaluation_,
+                              recommended_profile="java_backend")
+
+
+def uncertain(language):
+    country = "США" if language == "en" else "Россия"
+    return apply_application_language(evaluation(resume_variant="java_backend_ru"), text=RU_LISTING,
+                                      external_application=True, posting_country=country)
+
+
+def test_an_explicit_user_language_choice_always_wins():
+    vacancy = letter(RU_LISTING + " Резюме на русском.", evaluation_=uncertain("en"))
+    assert selected_language(vacancy, EN_LISTING, "en") == "en"
+    assert selected_language(letter(EN_LISTING), RU_LISTING, "ru") == "ru"
+    assert selected_language(letter(EN_LISTING), None, None) == "en"
+
+
+def test_an_explicit_employer_requirement_beats_a_pasted_translation():
+    vacancy = letter(EN_LISTING + " Please send your CV in English.", complete=False)
+    assert default_language(vacancy, RU_LISTING) == "en"
+    # A requirement stated only in the pasted vacancy text is still the employer's requirement.
+    assert default_language(letter(RU_LISTING, complete=False), RU_LISTING + " Application in English.") == "en"
+
+
+def test_a_verified_language_or_complete_original_vacancy_beats_a_pasted_description():
+    verified = evaluation(application_language="en")  # resolved without an uncertainty note
+    assert default_language(letter(RU_LISTING, evaluation_=verified), RU_LISTING) == "en"
+    assert default_language(letter(EN_LISTING, complete=True), RU_LISTING) == "en"
+
+
+def test_pasted_original_content_improves_only_an_uncertain_fallback():
+    listing_fallback = uncertain("ru")
+    assert listing_fallback.application_language == "ru" and listing_fallback.application_language_note
+    assert default_language(letter(RU_LISTING, evaluation_=listing_fallback), EN_LISTING) == "en"
+    assert default_language(letter(RU_LISTING, evaluation_=listing_fallback), RU_LISTING) == "ru"
+    assert default_language(letter(RU_LISTING, evaluation_=uncertain("en")), RU_LISTING) == "en"
+
+
+def test_partial_descriptions_and_hh_defaults_are_unchanged():
+    assert default_language(letter("Short snippet.", complete=False), RU_LISTING) == "ru"
+    assert default_language(letter("", complete=False, source="hh-email"), None) == "ru"
+    assert default_language(letter(EN_LISTING, complete=False), None) == "en"
+
+
+def test_prepare_uses_the_resolved_application_language_for_the_cover_letter_file(monkeypatch):
+    from app.application import explicit_prepare_runtime as runtime
+    captured = {}
+
+    class Service:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr("app.application.autofill.service.AutofillService", Service)
+    monkeypatch.setattr(runtime, "_load_resume_profiles", lambda: None)
+    monkeypatch.setattr(runtime, "_optional_llm_client", lambda: None)
+    monkeypatch.setattr(runtime, "_cover_letter_document_settings", lambda: ("", "en", None))
+    runtime.build_prepare_application_service(None, application_language="ru")
+    assert captured["cover_letter_language"] == "ru"
+    runtime.build_prepare_application_service(None)
+    assert captured["cover_letter_language"] == "en"

@@ -6804,6 +6804,8 @@ def _dispatch_target_company_application_prepare(
                         return
                     if cached_evaluation.resume_variant:
                         resume_options["resume_variant_override"] = cached_evaluation.resume_variant
+                    if cached_evaluation.application_language:
+                        resume_options["application_language"] = cached_evaluation.application_language
                 service = build_prepare_application_service(
                     storage,
                     on_ready=on_ready,

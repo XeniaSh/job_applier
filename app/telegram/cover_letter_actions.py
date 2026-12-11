@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Callable
 
 from app.models import VacancyEvaluation
+from app.application_language import explicit_application_language
 from app.resume_policy import normalize_resume_variant_id
 from app.resume_profiles import ResumeProfilesLoadError, load_resume_profiles, resolve_configured_resume_variant
 from app.telegram.client import (
@@ -93,18 +94,43 @@ def detect_language(text: str) -> str:
 
 
 def default_language(vacancy: CoverLetterVacancy, supplied: str | None) -> str:
-    """The pasted description's language; else the resolved application language (which may differ from an
-    aggregator listing's language); else Russian for HH and Russian descriptions, English for English ones."""
-    if supplied and supplied.strip():
-        return detect_language(supplied)
-    resolved = getattr(vacancy.evaluation, "application_language", "") if vacancy.evaluation is not None else ""
+    """Letter language when the user has not chosen one (a user choice always wins: see selected_language).
+
+    1. an explicit employer application-language requirement (stored vacancy, then pasted text);
+    2. a verified resolved application language;
+    3. the verified original vacancy: a complete stored description;
+    4. an uncertain fallback (e.g. a possibly translated aggregator listing): pasted text improves it only
+       when its language differs from the listing's, so a re-pasted translation is not new evidence;
+    5. the pasted description, a partial stored description, Russian for HH, then title and company.
+    """
+    stored = vacancy.description.strip()
+    pasted = (supplied or "").strip()
+    for text in (stored, pasted):
+        explicit = explicit_application_language(text) if text else None
+        if explicit:
+            return explicit
+    evaluation = vacancy.evaluation
+    resolved = getattr(evaluation, "application_language", "") if evaluation is not None else ""
     if resolved in {"ru", "en"}:
+        if not getattr(evaluation, "application_language_note", None):
+            return resolved
+        if pasted and (not stored or detect_language(pasted) != detect_language(stored)):
+            return detect_language(pasted)
         return resolved
-    if vacancy.description.strip():
-        return detect_language(vacancy.description)
+    if stored and vacancy.complete:
+        return detect_language(stored)
+    if pasted:
+        return detect_language(pasted)
+    if stored:
+        return detect_language(stored)
     if vacancy.source == "hh-email":
         return "ru"  # HH applications are Russian-language by default
     return detect_language(" ".join(filter(None, [vacancy.title, vacancy.company])))
+
+
+def selected_language(vacancy: CoverLetterVacancy, supplied: str | None, chosen: str | None) -> str:
+    """The user's explicit language choice, else the resolved default."""
+    return chosen if chosen in {"ru", "en"} else default_language(vacancy, supplied)
 
 
 def _thread_runner(job: Callable[[], None]) -> None:
@@ -546,7 +572,7 @@ class CoverLetterHandler:
                 return False
             _IN_FLIGHT.add(key)
         supplied = state.get("description")
-        language = state.get("language") or default_language(vacancy, supplied)
+        language = selected_language(vacancy, supplied, state.get("language"))
         profile_id = profile.id
 
         def job() -> None:
