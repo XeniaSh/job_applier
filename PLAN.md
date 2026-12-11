@@ -71,6 +71,23 @@ failures in the local development environment (browser autofill and missing
 local `resume_profiles.yaml`), identical before and after this change. See
 [policy and configuration](docs/linkedin-manual-review.md).
 
+## P1 — Applied AI framework gaps and application language (2026-12-11)
+
+Installed: in applied AI engineering roles an unverified FastAPI/Django/Flask is an ordinary gap
+(POTENTIAL at most, never claimed) when Python meets the required strength; commercial or multi-year
+Python, ML/model training and other stacks stay blockers, ordinary Python backend roles are unchanged.
+Flattened bullet lists are split into separate requirement clauses (an open alternative in one item no
+longer made a mandatory years-of-Python requirement optional). The application language follows the
+employer's application, not the aggregator listing (`app/application_language.py`): explicit
+requirement, verified original posting/form, original content, then the listing as an unverified
+fallback. Habr "Откликнуться у компании" pages record the external application and posting country (the
+robots-disallowed redirect is never followed); a Russian listing for a job outside Russian-language
+countries assumes English, unverified and shown on the card; the resume switches between Russian and
+international resumes of the same specialization. Cover-letter precedence: user choice, explicit
+requirement, verified language, complete original vacancy, then pasted text (which improves only an
+uncertain fallback). Get resume and Prepare follow the stored evaluation. See
+[Habr Phase B](docs/habr-career-phaseb.md#application-language-2026-12-11).
+
 ## P1 — Habr Career coverage and POTENTIAL review (2026-12-10)
 
 Installed after a read-only audit (collection, pagination, enrichment, freshness and
