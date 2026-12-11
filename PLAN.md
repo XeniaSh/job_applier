@@ -71,6 +71,21 @@ failures in the local development environment (browser autofill and missing
 local `resume_profiles.yaml`), identical before and after this change. See
 [policy and configuration](docs/linkedin-manual-review.md).
 
+## P1 — Salary estimates without LLM guesses; sourced benchmarks (2026-12-12)
+
+Installed: the 💰 Salary action never calls an LLM. Order: the employer's stated salary (a single figure
+or an open-ended range is never widened), then a verified benchmark, otherwise "reliable salary data is
+unavailable" with no figure. Guesses cached by earlier versions are never read (not cleared). Unstated
+seniority stays unknown and assumptions are labelled. Benchmarks record pay components, publication
+versus observation dates, an ungraded level (never equated to Middle), a general software-development
+family used only as a labelled fallback, and an optional confidence cap. A benchmark whose source does
+not state gross/net (Habr Career, Russia) is market data for information only, without a copyable
+figure. Permanent salaries are never converted into contractor, day or hourly rates. Added: Robert
+Half 2026 NZ (Software Developer, Senior Software Developer, AI Engineer) and AU (Java Developer, Senior
+Java Developer, AI Engineer) gross base salaries; Habr Career Russia Middle applied AI engineer (low
+confidence); Russian Java entries re-observed with the Russia filter. Kazakhstan, Uzbekistan and
+contractor rates stay without estimates. See [salary estimates](docs/salary-estimates.md).
+
 ## P1 — Applied AI framework gaps and application language (2026-12-11)
 
 Installed: in applied AI engineering roles an unverified FastAPI/Django/Flask is an ordinary gap
