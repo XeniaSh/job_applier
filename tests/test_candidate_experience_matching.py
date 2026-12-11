@@ -148,6 +148,57 @@ def test_unverified_framework_in_a_python_role_is_still_a_mismatch(experience):
     assert result.decision == Decision.IGNORE and "fastapi" in result.missing_mandatory
 
 
+@pytest.mark.parametrize("framework", ["django", "flask"])
+def test_unverified_framework_in_an_ordinary_python_backend_role_stays_a_mismatch(experience, framework):
+    result = compare(experience, f"Experience with Python and {framework}.", ["python", framework],
+                     title="Python Developer", role="python backend developer", summary="Web services")
+    assert result.decision == Decision.IGNORE
+
+
+# --- applied AI roles: Python web frameworks are learnable gaps -------------------------------
+
+AI_TEXT = ("AI Engineer: build LLM applications and agents. Уверенное владение Python и практический опыт "
+           "backend-разработки. Опыт с FastAPI или сопоставимым Python-фреймворком.")
+
+
+@pytest.mark.parametrize("framework", ["fastapi", "django", "flask"])
+def test_unverified_framework_in_an_applied_ai_role_is_an_ordinary_gap(experience, framework):
+    result = compare(experience, AI_TEXT.replace("FastAPI", framework), ["python", framework, "LLM APIs"],
+                     title="AI Engineer (LLM / Agents)", role="ai engineer", summary="LLM agents and integrations")
+    assert result.decision == Decision.POTENTIAL_MATCH and not result.technical_blockers
+    assert framework in result.missing_mandatory and framework not in result.matched_mandatory  # never claimed
+    assert "python" in result.matched_mandatory
+
+
+@pytest.mark.parametrize("text", [
+    "AI Engineer. От 3 лет коммерческого опыта разработки на Python. Опыт с FastAPI.",
+    "AI Engineer. Commercial Python experience with FastAPI services.",
+    "AI Engineer. At least three years of Python experience; FastAPI.",
+])
+def test_commercial_or_multi_year_python_still_blocks_applied_ai_roles(experience, text):
+    result = compare(experience, text, ["python", "fastapi"], title="Senior AI Engineer (Python / LLM)",
+                     role="ai engineer", summary="LLM agents")
+    assert result.decision == Decision.IGNORE and result.technical_blockers
+
+
+def test_general_commercial_engineering_years_do_not_block_an_applied_ai_role(experience):
+    text = "Опыт коммерческой разработки от 3 лет. " + AI_TEXT
+    assert requirement_strength("python", text) == "hands_on"  # the years sentence does not name Python
+    result = compare(experience, text, ["python", "fastapi", "LLM APIs"], title="AI Engineer", role="ai engineer",
+                     summary="LLM applications")
+    assert result.decision == Decision.POTENTIAL_MATCH and not result.technical_blockers
+
+
+def test_specialist_or_non_framework_conflicts_are_not_relaxed(experience):
+    ml = compare(experience, "Machine Learning Engineer for LLM training. Experience with Python and FastAPI.",
+                 ["python", "fastapi"], title="ML Engineer (LLM)", role="machine learning engineer",
+                 summary="Model training")
+    assert ml.decision == Decision.IGNORE
+    go = compare(experience, "AI Engineer. Experience with Python, FastAPI and Go.", ["python", "fastapi", "go"],
+                 title="AI Engineer", role="ai engineer", summary="LLM agents")
+    assert go.decision == Decision.IGNORE
+
+
 def test_go_only_role_stays_rejected(experience):
     result = compare(experience, "You must have 5+ years of production experience with Go.", ["go"],
                      title="Backend Engineer (Go)", role="go backend engineer", summary="Go services")

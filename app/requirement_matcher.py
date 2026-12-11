@@ -94,6 +94,24 @@ NON_JVM_BACKEND_STACK_TERMS = (
     "php",
     "laravel",
 )
+# Python web frameworks: in an applied AI engineering role (LLM applications, agents, AI automation)
+# an unverified framework is a learnable gap when Python itself is verified at the required level; in
+# any other role it stays a stack mismatch.
+PYTHON_WEB_FRAMEWORKS = frozenset({"fastapi", "django", "flask"})
+_APPLIED_AI_ROLE = re.compile(
+    r"(?<![\w-])(?:llm|llms|genai|rag|ai|ии)(?![\w])|(?<![\w-])(?:ai|ии)-|generative ai|ai agents?|ии.агент\w*|"
+    r"агентн\w+ систем\w*|искусственн\w* интеллект\w*", re.IGNORECASE)
+_SPECIALIST_AI_ROLE = re.compile(
+    r"machine learning|(?<![\w-])(?:ml|mlops|nlp|cv)(?![\w])|data scien\w*|research\w*|исследовател\w*|"
+    r"computer vision|компьютерн\w* зрени\w*|model training|обучени\w* моделей", re.IGNORECASE)
+
+
+def is_applied_ai_role(*texts: str) -> bool:
+    """Applied AI engineering (LLM applications, agents, AI automation), not ML research or data science."""
+    joined = " ".join(texts)
+    return bool(_APPLIED_AI_ROLE.search(joined)) and not _SPECIALIST_AI_ROLE.search(joined)
+
+
 MOBILE_CONTEXT_TERMS = (
     "mobile",
     "android",
@@ -725,7 +743,14 @@ def compare_requirements(
     # never optional skills, example lists or the model's summary.
     required_text = f"{title_text} {role_text} {_normalize_text(' '.join(extraction.mandatory_skills))}"
     conflicting = [term for term in NON_JVM_BACKEND_STACK_TERMS if _contains_phrase(required_text, term)]
-    stack_supported = all(verified("golang" if t == "go" else t) == "yes" for t in conflicting)
+    unsupported = [t for t in conflicting if verified("golang" if t == "go" else t) != "yes"]
+    # Applied AI roles: an unverified Python web framework is an ordinary scored gap (it stays in
+    # missing_mandatory and is never claimed) when Python itself is verified at the strength the vacancy
+    # requires. Commercial or multi-year Python requirements fail that check and stay blockers.
+    if (unsupported and set(unsupported) <= PYTHON_WEB_FRAMEWORKS and verified("python") == "yes"
+            and not technical_blockers and is_applied_ai_role(title_text, role_text, summary_text)):
+        unsupported = []
+    stack_supported = not unsupported
     if python_first and not meaningful_jvm:
         if not (verified("python") == "yes" and stack_supported):
             decision = Decision.IGNORE
