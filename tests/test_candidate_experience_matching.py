@@ -411,3 +411,15 @@ def test_spelled_out_years_count_like_digits():
     assert required_years("java", "Опыт работы с Java не менее пяти лет.") == 5
     assert required_years("java", "Five years of Java.") == 5
     assert required_years("java", "С 2022 года работаем на Java.") is None
+
+
+def test_flattened_bullet_list_keeps_a_years_python_requirement_mandatory(experience):
+    # Habr detail text is one line: one item's open alternative ("или аналогичных платформ") must not
+    # make the whole list, and the years-based Python requirement in it, optional.
+    text = ("Навыки: Python, LLM, FastAPI. Что ожидаем: - От 3 лет коммерческого опыта разработки на Python. "
+            "- Уверенное владение Python: асинхронный код, типизация. - Опыт работы с Docker и базовое понимание "
+            "Kubernetes или аналогичных платформ. - Практический опыт разработки AI-агентов и LLM-based решений.")
+    result = compare(experience, text, ["python", "fastapi", "LLM APIs"], title="Senior AI Engineer (Python / LLM)",
+                     role="ai engineer", summary="LLM agents")
+    assert result.decision == Decision.IGNORE
+    assert any("several years of python" in b for b in result.technical_blockers)
