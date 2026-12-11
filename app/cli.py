@@ -8165,7 +8165,8 @@ def _salary_texts(storage, source: str, external_id: str, vacancy, salary_state:
 
 def _salary_reply(*, client, storage, vacancy, market, texts: tuple[str, ...], chat_id: str, card_id: int,
                   today: date | None) -> tuple[str, str]:
-    """Employer figure or verified benchmark; otherwise an explicit "reliable salary data is unavailable" reply.
+    """Employer figure or verified benchmark; a sourced range whose gross/net basis is not stated is shown for
+    information only (no copyable figure); otherwise an explicit "reliable salary data is unavailable" reply.
 
     No LLM request and no cached estimate: salary guesses stored by earlier versions
     (``salary_estimate:`` state) are never read or shown.
@@ -8175,6 +8176,7 @@ def _salary_reply(*, client, storage, vacancy, market, texts: tuple[str, ...], c
         format_recommendation,
         hh_salary_text,
         load_benchmarks,
+        market_information,
         recommend_salary,
         unavailable_reason,
     )
@@ -8186,11 +8188,13 @@ def _salary_reply(*, client, storage, vacancy, market, texts: tuple[str, ...], c
                                description="\n\n".join(texts), source=vacancy.source, stated_texts=stated,
                                registry=load_benchmarks(), today=now, salary_market=market)
     recommendation = recommend_salary(estimate, contract=market.contract)
-    reason = None if recommendation is not None else unavailable_reason(
+    information = market_information(estimate) if recommendation is None else None
+    reason = None if recommendation is not None or information is not None else unavailable_reason(
         estimate, market=market.label, contract=market.contract)
     change = TelegramInlineButton(text="🌍 Изменить рынок", callback_data=_callback_data(
         SALARY_ACTION, map_source_to_code(vacancy.source), vacancy.external_id, action_id="m"))
-    client.send_text_message(format_recommendation(recommendation, title=vacancy.title, reason=reason),
+    client.send_text_message(format_recommendation(recommendation, title=vacancy.title, reason=reason,
+                                                   information=information),
                              chat_id=chat_id, reply_to_message_id=card_id or None, parse_mode="HTML",
                              buttons=[[change]])
     return "done", ""

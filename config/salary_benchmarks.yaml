@@ -9,13 +9,24 @@
 #
 # Fields:
 #   country: ISO 3166-1 alpha-2       market: human label
-#   role_family: java_backend | backend | fintech_backend | ai_engineering
-#   seniority: middle | senior | all
+#   role_family: java_backend | backend | fintech_backend | ai_engineering (applied AI, not ML research)
+#                | software_development (a general "Software Developer" title, not stack-specific;
+#                  only ever used as a labelled fallback)
+#   seniority: middle | senior | all (all levels pooled) | ungraded (the source's role title has no
+#              level; never equated to Middle)
 #   contract: employment | b2b | unspecified
 #   period: month | year | hour
-#   tax_basis: gross | net_invoice_excl_vat | unspecified
+#   tax_basis: gross | net_invoice_excl_vat | unspecified (never inferred; an unspecified basis is shown
+#              for information only and never produces a copyable salary expectation)
+#   compensation: base_salary | total_income_incl_bonus | advertised_salary | invoice_rate | unspecified
 #   low/high: market range in `currency` per `period`; median optional
 #   statistic: what low/high/median mean in the source
+#   source_date: publication date stated by the source (null when not stated);
+#   source_edition: the source's edition name when no exact date is stated (e.g. "2026 Salary Guide");
+#   verified_at: the date the figures were observed on the source
+#   confidence: optional cap ("low") for a small sample or another stated source limitation
+# Permanent salaries are never converted into contractor, day or hourly rates; ML compensation is never used
+# for applied AI engineering.
 schema_version: 1
 stale_after_days: 180
 expire_after_days: 365
@@ -31,6 +42,7 @@ benchmarks:
     contract: employment
     period: month
     tax_basis: gross
+    compensation: advertised_salary
     low: 25000
     high: 28000
     statistic: medians of the advertised lower and upper salary bounds, job ads of the last 30 days
@@ -47,6 +59,7 @@ benchmarks:
     contract: b2b
     period: month
     tax_basis: net_invoice_excl_vat
+    compensation: advertised_salary
     low: 23500
     high: 29400
     statistic: medians of the advertised lower and upper salary bounds, job ads of the last 30 days
@@ -63,6 +76,7 @@ benchmarks:
     contract: employment
     period: month
     tax_basis: gross
+    compensation: advertised_salary
     low: 15000
     high: 19000
     statistic: medians of the advertised lower and upper salary bounds, job ads of the last 30 days
@@ -79,6 +93,7 @@ benchmarks:
     contract: b2b
     period: month
     tax_basis: net_invoice_excl_vat
+    compensation: advertised_salary
     low: 20200
     high: 25200
     statistic: medians of the advertised lower and upper salary bounds, job ads of the last 30 days
@@ -97,6 +112,7 @@ benchmarks:
     contract: employment
     period: year
     tax_basis: gross
+    compensation: advertised_salary
     low: 65000
     high: 85000
     median: 70000
@@ -115,6 +131,7 @@ benchmarks:
     contract: employment
     period: year
     tax_basis: gross
+    compensation: advertised_salary
     low: 60000
     high: 85000
     median: 70000
@@ -125,7 +142,8 @@ benchmarks:
     source_date: 2026-12-03
     verified_at: 2026-12-04
 
-  # --- Russia: Habr Career salary calculator, user-reported total income (salary + bonus), rolling 6 months
+  # --- Russia: Habr Career salary calculator, user-reported total income (salary + bonus)
+  # Java entries re-observed with the calculator's Russia filter (locations ct_444) on 2026-12-12.
   - id: ru-java-backend-senior
     country: RU
     market: Russia
@@ -135,15 +153,17 @@ benchmarks:
     contract: unspecified
     period: month
     tax_basis: unspecified
-    low: 310000
-    high: 444166
+    compensation: total_income_incl_bonus
+    low: 310833
+    high: 450833
     median: 380000
-    sample_size: 355
-    statistic: 25th-75th percentile of user-reported total monthly income (salary + bonus), Senior backend Java, rolling 6 months; gross/net not stated by the source
-    source_title: Habr Career salary calculator — Бэкенд разработчик, Java
-    source_url: https://career.habr.com/salaries?skills%5B%5D=1012&spec_aliases%5B%5D=backend
-    source_date: 2026-12-04
-    verified_at: 2026-12-04
+    sample_size: 341
+    statistic: 25th-75th percentile of user-reported total monthly income (salary + bonus), Senior backend Java in Russia (respondents' self-assessed level); gross/net and the collection window are not stated by the source
+    source_title: Habr Career salary calculator — Бэкенд-разработчик Java в России
+    source_url: https://career.habr.com/salaries?skills%5B%5D=1012&spec_aliases%5B%5D=backend&locations%5B%5D=ct_444
+    source_date: null
+    source_edition: live salary calculator
+    verified_at: 2026-12-12
   - id: ru-java-backend-middle
     country: RU
     market: Russia
@@ -153,15 +173,17 @@ benchmarks:
     contract: unspecified
     period: month
     tax_basis: unspecified
-    low: 190379
-    high: 303416
-    median: 248749
-    sample_size: 452
-    statistic: 25th-75th percentile of user-reported total monthly income (salary + bonus), Middle backend Java, rolling 6 months; gross/net not stated by the source
-    source_title: Habr Career salary calculator — Бэкенд разработчик, Java
-    source_url: https://career.habr.com/salaries?skills%5B%5D=1012&spec_aliases%5B%5D=backend
-    source_date: 2026-12-04
-    verified_at: 2026-12-04
+    compensation: total_income_incl_bonus
+    low: 190666
+    high: 305416
+    median: 249166
+    sample_size: 433
+    statistic: 25th-75th percentile of user-reported total monthly income (salary + bonus), Middle backend Java in Russia (respondents' self-assessed level); gross/net and the collection window are not stated by the source
+    source_title: Habr Career salary calculator — Бэкенд-разработчик Java в России
+    source_url: https://career.habr.com/salaries?skills%5B%5D=1012&spec_aliases%5B%5D=backend&locations%5B%5D=ct_444
+    source_date: null
+    source_edition: live salary calculator
+    verified_at: 2026-12-12
   - id: ru-backend-senior
     country: RU
     market: Russia
@@ -171,6 +193,7 @@ benchmarks:
     contract: unspecified
     period: month
     tax_basis: unspecified
+    compensation: total_income_incl_bonus
     low: 273416
     high: 426666
     median: 346666
@@ -178,7 +201,8 @@ benchmarks:
     statistic: 25th-75th percentile of user-reported total monthly income (salary + bonus), Senior backend (all stacks), rolling 6 months; gross/net not stated by the source
     source_title: Habr Career salary calculator — Бэкенд разработчик
     source_url: https://career.habr.com/salaries?spec_aliases%5B%5D=backend
-    source_date: 2026-12-04
+    source_date: null
+    source_edition: live salary calculator
     verified_at: 2026-12-04
   - id: ru-backend-middle
     country: RU
@@ -189,6 +213,7 @@ benchmarks:
     contract: unspecified
     period: month
     tax_basis: unspecified
+    compensation: total_income_incl_bonus
     low: 150478
     high: 291666
     median: 216750
@@ -196,8 +221,33 @@ benchmarks:
     statistic: 25th-75th percentile of user-reported total monthly income (salary + bonus), Middle backend (all stacks), rolling 6 months; gross/net not stated by the source
     source_title: Habr Career salary calculator — Бэкенд разработчик
     source_url: https://career.habr.com/salaries?spec_aliases%5B%5D=backend
-    source_date: 2026-12-04
+    source_date: null
+    source_edition: live salary calculator
     verified_at: 2026-12-04
+
+  # Applied AI engineering (Habr specialisation "AI-инженер (LLM-приложения и агенты)"), Russia filter.
+  # Senior is not included: 13 responses. ML developer data is never used for applied AI.
+  - id: ru-ai-engineer-middle
+    country: RU
+    market: Russia
+    currency: RUB
+    role_family: ai_engineering
+    seniority: middle
+    contract: unspecified
+    period: month
+    tax_basis: unspecified
+    compensation: total_income_incl_bonus
+    low: 84166
+    high: 179583
+    median: 116666
+    sample_size: 40
+    confidence: low
+    statistic: 25th-75th percentile of user-reported total monthly income (salary + bonus), Middle "AI-инженер (LLM-приложения и агенты)" in Russia (respondents' self-assessed level); small sample; gross/net and the collection window are not stated by the source
+    source_title: Habr Career salary calculator — AI-инженер (LLM-приложения и агенты) в России
+    source_url: https://career.habr.com/salaries?spec_aliases%5B%5D=ai_engineer&locations%5B%5D=ct_444
+    source_date: null
+    source_edition: live salary calculator
+    verified_at: 2026-12-12
 
   # --- New Zealand: SEEK salary insights, averages of full-time ranges disclosed in SEEK ads (all levels)
   - id: nz-java-all-employment
@@ -209,6 +259,7 @@ benchmarks:
     contract: employment
     period: year
     tax_basis: gross
+    compensation: advertised_salary
     low: 125440
     high: 133660
     statistic: range of average advertised salaries for Java Developer ads across Wellington Central, Auckland Central and Christchurch (all seniority levels; some include superannuation); not a percentile range
@@ -217,3 +268,121 @@ benchmarks:
     source_date: null
     verified_at: 2026-12-04
     notes: The page states no publication date; values reflect current SEEK ads at verification time.
+
+  # --- New Zealand: Robert Half 2026 Salary Guide role pages (national, permanent, placement data)
+  - id: nz-software-developer-ungraded
+    country: NZ
+    market: New Zealand
+    currency: NZD
+    role_family: software_development
+    seniority: ungraded
+    contract: employment
+    period: year
+    tax_basis: gross
+    compensation: base_salary
+    low: 100000
+    high: 125000
+    median: 110000
+    statistic: 'Robert Half national salary range for "Software Developer": 25th percentile (new to the role) to 75th percentile (extensive experience), median = 50th percentile (moderate experience); starting salaries, gross yearly, excluding bonuses, benefits and KiwiSaver; Robert Half placement data, sample size not stated'
+    source_title: Robert Half 2026 New Zealand Salary Guide — Software Developer
+    source_url: https://www.roberthalf.com/nz/en/job-details/software-developer
+    source_date: null
+    source_edition: 2026 Salary Guide
+    verified_at: 2026-12-12
+  - id: nz-software-developer-senior
+    country: NZ
+    market: New Zealand
+    currency: NZD
+    role_family: software_development
+    seniority: senior
+    contract: employment
+    period: year
+    tax_basis: gross
+    compensation: base_salary
+    low: 125000
+    high: 150000
+    median: 140000
+    statistic: 'Robert Half national salary range for "Senior Software Developer": 25th percentile (new to the role) to 75th percentile (extensive experience), median = 50th percentile (moderate experience); starting salaries, gross yearly, excluding bonuses, benefits and KiwiSaver; Robert Half placement data, sample size not stated'
+    source_title: Robert Half 2026 New Zealand Salary Guide — Senior Software Developer
+    source_url: https://www.roberthalf.com/nz/en/job-details/senior-software-developer
+    source_date: null
+    source_edition: 2026 Salary Guide
+    verified_at: 2026-12-12
+  - id: nz-ai-engineer-ungraded
+    country: NZ
+    market: New Zealand
+    currency: NZD
+    role_family: ai_engineering
+    seniority: ungraded
+    contract: employment
+    period: year
+    tax_basis: gross
+    compensation: base_salary
+    low: 120000
+    high: 160000
+    median: 140000
+    statistic: 'Robert Half national salary range for "AI Engineer": 25th percentile (new to the role) to 75th percentile (extensive experience), median = 50th percentile (moderate experience); starting salaries, gross yearly, excluding bonuses, benefits and KiwiSaver; Robert Half placement data, sample size not stated'
+    source_title: Robert Half 2026 New Zealand Salary Guide — AI Engineer
+    source_url: https://www.roberthalf.com/nz/en/job-details/ai-engineer
+    source_date: null
+    source_edition: 2026 Salary Guide
+    verified_at: 2026-12-12
+
+  # --- Australia: Robert Half 2026 Salary Guide role pages (national, permanent, placement data)
+  - id: au-java-ungraded
+    country: AU
+    market: Australia
+    currency: AUD
+    role_family: java_backend
+    seniority: ungraded
+    contract: employment
+    period: year
+    tax_basis: gross
+    compensation: base_salary
+    low: 85000
+    high: 120000
+    median: 100000
+    statistic: 'Robert Half national salary range for "Java Developer": 25th percentile (new to the role) to 75th percentile (extensive experience), median = 50th percentile (moderate experience); starting salaries, gross yearly, excluding bonuses, benefits and superannuation; Robert Half placement data, sample size not stated'
+    source_title: Robert Half 2026 Australia Salary Guide — Java Developer
+    source_url: https://www.roberthalf.com/au/en/job-details/java-developer
+    source_date: null
+    source_edition: 2026 Salary Guide
+    verified_at: 2026-12-12
+  - id: au-java-senior
+    country: AU
+    market: Australia
+    currency: AUD
+    role_family: java_backend
+    seniority: senior
+    contract: employment
+    period: year
+    tax_basis: gross
+    compensation: base_salary
+    low: 140000
+    high: 165000
+    median: 150000
+    statistic: 'Robert Half national salary range for "Senior Java Developer": 25th percentile (new to the role) to 75th percentile (extensive experience), median = 50th percentile (moderate experience); starting salaries, gross yearly, excluding bonuses, benefits and superannuation; Robert Half placement data, sample size not stated'
+    source_title: Robert Half 2026 Australia Salary Guide — Senior Java Developer
+    source_url: https://www.roberthalf.com/au/en/job-details/senior-java-developer
+    source_date: null
+    source_edition: 2026 Salary Guide
+    verified_at: 2026-12-12
+  - id: au-ai-engineer-ungraded
+    country: AU
+    market: Australia
+    currency: AUD
+    role_family: ai_engineering
+    seniority: ungraded
+    contract: employment
+    period: year
+    tax_basis: gross
+    compensation: base_salary
+    low: 150000
+    high: 195000
+    median: 170000
+    statistic: 'Robert Half national salary range for "AI Engineer": 25th percentile (new to the role) to 75th percentile (extensive experience), median = 50th percentile (moderate experience); starting salaries, gross yearly, excluding bonuses, benefits and superannuation; Robert Half placement data, sample size not stated'
+    source_title: Robert Half 2026 Australia Salary Guide — AI Engineer
+    source_url: https://www.roberthalf.com/au/en/job-details/ai-engineer
+    source_date: null
+    source_edition: 2026 Salary Guide
+    verified_at: 2026-12-12

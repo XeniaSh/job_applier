@@ -320,6 +320,30 @@ def test_unsupported_markets_never_give_a_figure_or_an_llm_request(tmp_path, mon
     assert env.llm_calls == [] and env.keys("salary_estimate:") == []  # nothing estimated, nothing cached
 
 
+def test_unknown_gross_net_benchmark_is_shown_for_information_only(tmp_path, monkeypatch):
+    env = SalaryEnv(tmp_path, monkeypatch)
+    env.add(location="Москва, Россия", title="Middle AI Engineer (LLM)")
+    env.salary()
+    (result,) = env.results()
+    assert "Market data for information only" in result and "gross or net" in result
+    assert "84,166–179,583 ₽ per month" in result and "figures observed 2026-12-12" in result
+    assert "<code>" not in result and "<pre>" not in result and env.llm_calls == []
+
+
+def test_australian_and_nz_benchmarks_permanent_only(tmp_path, monkeypatch):
+    env = SalaryEnv(tmp_path, monkeypatch)
+    env.add(location="Sydney NSW, Australia")
+    env.salary()
+    assert "AUD gross base/year</code>" in env.results()[-1] and "Robert Half 2026 Australia" in env.results()[-1]
+    for text, fragment in (("Australia, contractor, daily", "Australia (contractor)"),
+                           ("New Zealand, contractor, hourly", "New Zealand (contractor)")):
+        env.salary("m")
+        env.reply(None, text, message_id=901)
+        env.fire()
+        assert fragment in env.results()[-1] and "<code>" not in env.results()[-1], text
+    assert env.llm_calls == []
+
+
 def test_cached_llm_guesses_from_earlier_versions_are_never_served(tmp_path, monkeypatch):
     env = SalaryEnv(tmp_path, monkeypatch)
     env.add(location="Almaty, Kazakhstan", title="Java Developer")

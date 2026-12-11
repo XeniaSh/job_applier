@@ -23,7 +23,7 @@ from app.salary_estimates import (
 )
 from app.storage.telegram_delivery import TelegramDeliveryStorage
 
-TODAY = date(2026, 12, 4)
+TODAY = date(2026, 12, 12)
 REGISTRY = load_benchmarks()
 
 
@@ -52,7 +52,7 @@ def test_polish_senior_java_example_output():
     assert "B2B alternative: 23,500–29,400 PLN per month, net on invoice (excl. VAT), B2B contract" in text
     assert "Suggested negotiation range: 26,500–27,500 PLN per month, gross" in text
     assert "<pre>Salary expectation: 27,000 PLN per month gross (employment contract), negotiable.</pre>" in text
-    assert "bulldogjob.com/it-report/salaries/java" in text and "(2026-12-02)" in text
+    assert "bulldogjob.com/it-report/salaries/java" in text and "(published 2026-12-02; figures observed 2026-12-04)" in text
     assert "Confidence: medium" in text and "not your minimum" in text
     # Realistic, not the top of the market.
     low, high, figure = result.suggestion
@@ -116,10 +116,16 @@ def test_missing_market_data_is_explicit():
 
 
 def test_broader_benchmark_is_labelled_approximate():
+    # A non-Java backend role in NZ falls back to the general "Senior Software Developer" benchmark, labelled.
     result = _estimate("Senior Software Engineer (Microservices)", "Auckland (On-site)")
-    assert result.primary.id == "nz-java-all-employment" and result.confidence == "low"
-    assert any("approximate" in n for n in result.notes)
-    assert "NZ$130,000 per year, gross" in format_salary_estimate(result)  # equal ends collapse to one figure
+    assert result.primary.id == "nz-software-developer-senior" and result.confidence == "low"
+    assert any("using general software development (not stack-specific) (approximate)" in n for n in result.notes)
+    rec = recommend_salary(result)
+    assert "Benchmark role: general software development (not stack-specific), Senior." in rec.details
+    # A Java-specific benchmark still wins for a Java role; equal ends collapse to one figure.
+    java = _estimate("Senior Java Engineer", "Auckland (On-site)")
+    assert java.primary.id == "nz-java-all-employment"
+    assert "NZ$130,000 per year, gross" in format_salary_estimate(java)
 
 
 def test_stale_and_expired_benchmarks():
@@ -135,14 +141,14 @@ def test_stale_and_expired_benchmarks():
 
 
 def test_seniority_not_stated_stays_unknown_and_the_assumption_is_labelled():
-    result = _estimate("Java Developer", "Москва")
+    result = _estimate("Java Developer", "Warsaw")
     assert result.blended is not None and result.seniority == "unknown" and result.confidence == "low"
     low, high, figure = result.suggestion
-    assert 248749 <= low <= figure <= high <= 380000
+    assert 17000 <= low <= figure <= high <= 26500
     rec = recommend_salary(result)
     assert "Seniority: not stated in the vacancy." in rec.details
     assert any(d.startswith("Assumption: Seniority not stated") for d in rec.details)
-    stated = recommend_salary(_estimate("Middle+ Java Developer", "Москва"))
+    stated = recommend_salary(_estimate("Middle+ Java Developer", "Warsaw"))
     assert "Seniority: Middle+ (from the title)." in stated.details
     assert not any(d.startswith("Assumption:") for d in stated.details)
     nz = recommend_salary(_estimate("Software Engineer (Java)", "Auckland"))  # all-levels benchmark: no assumption
@@ -256,6 +262,7 @@ def test_salary_module_is_not_used_by_discovery_or_routing():
 from app.salary_estimates import (  # noqa: E402
     SalaryRecommendation,
     format_recommendation,
+    market_information,
     recommend_salary,
     unavailable_reason,
 )
@@ -372,3 +379,121 @@ def test_no_llm_salary_estimator_remains():
     import app.salary_estimates as salary_estimates
     for module in (salary_estimates, __import__("app.salary_market", fromlist=["x"])):
         assert "llm_client" not in inspect.getsource(module) and "LLMClient" not in inspect.getsource(module)
+
+
+# --- Benchmark interpretation: approved NZ/AU/RU entries (2026-12-12) ---------------------------------
+
+def test_approved_benchmarks_keep_their_source_basis():
+    by_id = {b.id: b for b in REGISTRY.benchmarks}
+    for item_id in ("nz-software-developer-ungraded", "nz-software-developer-senior", "nz-ai-engineer-ungraded",
+                    "au-java-ungraded", "au-java-senior", "au-ai-engineer-ungraded"):
+        b = by_id[item_id]
+        assert (b.period, b.tax_basis, b.compensation, b.contract) == ("year", "gross", "base_salary", "employment")
+        assert b.source_date is None and b.source_edition == "2026 Salary Guide"
+        assert b.verified_at == date(2026, 12, 12) and "roberthalf.com" in b.source_url
+    assert by_id["nz-software-developer-ungraded"].role_family == "software_development"
+    assert by_id["au-java-ungraded"].role_family == "java_backend"
+    assert (by_id["au-java-senior"].low, by_id["au-java-senior"].median, by_id["au-java-senior"].high) == (
+        140000, 150000, 165000)
+    ai = by_id["ru-ai-engineer-middle"]
+    assert (ai.role_family, ai.seniority, ai.confidence, ai.tax_basis, ai.compensation, ai.sample_size) == (
+        "ai_engineering", "middle", "low", "unspecified", "total_income_incl_bonus", 40)
+    java = by_id["ru-java-backend-senior"]
+    assert (java.low, java.median, java.high, java.sample_size) == (310833, 380000, 450833, 341)
+    assert "locations%5B%5D=ct_444" in java.source_url and "in Russia" in java.statistic
+    # Not approved: Kazakhstan, Uzbekistan, ML developer substitutes, contractor rates.
+    assert not {b.country for b in REGISTRY.benchmarks} & {"KZ", "UZ"}
+    assert not any("ML" in b.source_title or "ml-engineer" in b.source_url for b in REGISTRY.benchmarks)
+    assert all(b.period != "hour" and b.compensation != "invoice_rate" for b in REGISTRY.benchmarks
+               if b.country in {"NZ", "AU"})
+
+
+def test_ungraded_role_is_not_equated_to_middle():
+    result = _estimate("Middle Java Developer", "Sydney")
+    assert result.primary.id == "au-java-ungraded" and result.confidence == "low"
+    rec = recommend_salary(result)
+    assert "Benchmark role: Java/Kotlin backend, ungraded role title (no seniority level; not equated to Middle)." \
+        in rec.details
+    assert any("not equated to Middle or any other level" in d for d in rec.details)
+    assert "Seniority: Middle (from the title)." in rec.details
+    unknown = recommend_salary(_estimate("Java Developer", "Melbourne"))
+    assert "Seniority: not stated in the vacancy; the benchmark role title is ungraded." in unknown.details
+    senior = _estimate("Senior Java Developer", "Brisbane")
+    assert senior.primary.id == "au-java-senior" and senior.confidence == "medium"
+
+
+def test_australian_senior_java_shows_basis_and_dates():
+    result = _estimate("Senior Java Developer", "Sydney NSW")
+    rec = recommend_salary(result)
+    assert rec.source == "benchmark" and rec.currency == "AUD" and rec.period == "year" and rec.basis == "gross base"
+    assert 150000 <= rec.amount < 165000 and rec.line().endswith("AUD gross base/year")
+    assert rec.note == ("Source: Robert Half 2026 Australia Salary Guide — Senior Java Developer (2026 Salary "
+                        "Guide, exact publication date not stated; figures observed 2026-12-12) — Australia.")
+    assert "Pay basis: base salary only (bonuses and benefits excluded); gross." in rec.details
+    assert any("excluding bonuses, benefits and superannuation" in d for d in rec.details)
+
+
+@pytest.mark.parametrize("title,location", [
+    ("Senior AI Engineer", "Auckland"),
+    ("AI Engineer (LLM agents)", "Sydney"),
+])
+def test_applied_ai_uses_ai_engineer_benchmarks(title, location):
+    result = _estimate(title, location)
+    assert result.role_family == "ai_engineering" and result.primary.role_family == "ai_engineering"
+    assert result.primary.seniority == "ungraded"
+
+
+def test_unknown_gross_net_is_information_only_without_a_copyable_figure():
+    result = _estimate("Middle AI Engineer (LLM)", "Москва")
+    assert result.primary.id == "ru-ai-engineer-middle" and result.informational
+    assert result.suggestion is None and result.copy_text is None and recommend_salary(result) is None
+    assert result.confidence == "low"  # the entry's small-sample cap
+    info = market_information(result)
+    assert info is not None and "does not state whether the figures are gross or net" in info.headline
+    assert any(d.startswith("Market range: 84,166–179,583 ₽ per month") for d in info.details)
+    assert "Pay basis: reported total income including bonuses; gross/net not stated by the source; " \
+        "40 responses." in info.details
+    assert "live salary calculator, exact publication date not stated; figures observed 2026-12-12" in info.note
+    text = format_recommendation(None, title="Middle AI Engineer (LLM)", information=info)
+    assert "<code>" not in text and "<pre>" not in text and "Market data for information only" in text
+    # Russian Java benchmarks are informational too (gross/net not stated by Habr Career).
+    java = _estimate("Senior Java Developer", "Москва")
+    assert java.primary.id == "ru-java-backend-senior" and java.informational and java.copy_text is None
+
+
+def test_employer_salary_still_wins_over_an_informational_benchmark():
+    result = _estimate("Senior Java Developer", "Москва", stated_texts=("Зарплата от 400 000 ₽ в месяц",))
+    assert result.stated is not None and not result.informational
+    rec = recommend_salary(result)
+    assert rec.source == "employer" and rec.amount == 400000
+    assert market_information(result) is None
+
+
+def test_permanent_salaries_are_never_converted_to_contractor_rates():
+    from app.salary_market import SalaryMarket
+
+    contractor = SalaryMarket(kind="country", code="AU", label="Australia", currency="AUD", contract="contractor", period="day")
+    result = estimate_salary(title="Senior Java Developer", company=None, location="Sydney", registry=REGISTRY,
+                             today=TODAY, salary_market=contractor)
+    assert result.primary is None and recommend_salary(result) is None and market_information(result) is None
+    b2b_text = _estimate("Senior Java Developer", "Sydney", description="Independent contractor, 6 month contract.")
+    assert b2b_text.primary is None and b2b_text.copy_text is None
+    assert any("not converted into contractor rates" in n for n in b2b_text.notes)
+    hourly = SalaryMarket(kind="country", code="NZ", label="New Zealand", currency="NZD", contract="contractor", period="hour")
+    nz = estimate_salary(title="AI Engineer", company=None, location="Wellington", registry=REGISTRY, today=TODAY,
+                         salary_market=hourly)
+    assert recommend_salary(nz) is None and market_information(nz) is None
+
+
+def test_registry_rejects_unknown_compensation_and_level(tmp_path):
+    entry = {"id": "x", "country": "NZ", "market": "New Zealand", "currency": "NZD", "role_family": "java_backend",
+             "seniority": "senior", "contract": "employment", "period": "year", "tax_basis": "gross",
+             "low": 1, "high": 2, "statistic": "s", "source_title": "t", "source_url": "https://example.org",
+             "verified_at": "2026-12-01"}
+    for bad in ({"compensation": "guess"}, {"seniority": "junior"}, {"confidence": "high"},
+                {"role_family": "ml_engineering"}):
+        path = tmp_path / "b.yaml"
+        path.write_text(yaml.safe_dump({"schema_version": 1, "benchmarks": [{**entry, **bad}]}))
+        with pytest.raises(BenchmarkRegistryError):
+            load_benchmarks(path)
+

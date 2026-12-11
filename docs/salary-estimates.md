@@ -2,12 +2,16 @@
 
 Every vacancy card has a **💰 Salary** button. It replies with one copyable
 figure only when it comes from the employer's stated salary or a verified
-benchmark, with its source (and date), market range, period, gross/net basis,
-seniority and confidence, plus **🌍 Изменить рынок** to correct the market.
-Otherwise it says that reliable salary data is unavailable and suggests no
-figure.
+benchmark whose gross/net basis the source states, with its source
+(publication and observation dates), market range, period, gross/net and pay
+basis, benchmark role and level, seniority and confidence, plus
+**🌍 Изменить рынок** to correct the market. A verified benchmark whose source
+does not state gross/net (Habr Career, Russia) is shown as market data for
+information only, without a copyable figure. Otherwise it says that reliable
+salary data is unavailable and suggests no figure.
 
 Examples of the copyable line (not real figures): `75,000 EUR gross/year`,
+`120,000 AUD gross base/year` (a base-salary benchmark),
 `26,000 PLN/month, B2B invoice excl. VAT`, `300,000 RUB (period not stated)`.
 
 ## Market resolution (`app/salary_market.py`, deterministic)
@@ -39,8 +43,16 @@ unknown part-time workload gives a rate, never an invented monthly total.
 2. Verified benchmark (`config/salary_benchmarks.yaml`) for the market,
    specialization, seniority and contract type; never used for contractor,
    hourly, daily or part-time terms, and never a benchmark for another
-   contract type. The reply names the source, its date, the market range and
-   statistic, the gross/net basis, the seniority and the confidence.
+   contract type: permanent salaries are never converted into contractor, B2B,
+   daily or hourly rates. The reply names the source, its publication date (or
+   edition, when no exact date is stated) and the date the figures were
+   observed, the market range and statistic, the gross/net basis, what the
+   figures pay (base salary, total income including bonuses, advertised
+   salaries), the benchmark's role family and level, the vacancy seniority and
+   the confidence.
+   - When the source does not state gross/net, the same context is shown as
+     **market data for information only** and no copyable figure is produced;
+     gross/net is never inferred.
 3. Otherwise: "Reliable salary data is unavailable for <market> … No salary
    expectation is suggested." This includes worldwide and regional remote
    markets and every market without a verified benchmark (for example
@@ -74,12 +86,20 @@ or sponsorship. Nothing is estimated during discovery.
    `java_backend`, `backend`) and seniority stated in the title (Middle,
    Middle+, Senior; Lead shows the Senior range and Junior the Middle range,
    each with a note).
-4. **Broader benchmark** (another role family or all levels), labelled
-   approximate.
+4. **Broader benchmark**, labelled approximate: another role family, an
+   all-levels benchmark, or an **ungraded** one (the source's role title has no
+   level, e.g. Robert Half "Java Developer"; it is never equated to Middle).
+   Fallback families: Java → backend → general software development;
+   backend → general software development → Java; applied AI → backend →
+   general software development. `software_development` (a general "Software
+   Developer" title) is only ever a labelled fallback; ML developer data is
+   never used for applied AI engineering.
 
-Seniority not stated in the title stays "not stated": an all-levels benchmark
-is used when one exists; otherwise the range between the Middle and Senior
-medians is shown and labelled as an assumption (confidence low).
+Seniority not stated in the title stays "not stated": an all-levels or
+ungraded benchmark is used when one exists; otherwise the range between the
+Middle and Senior medians is shown and labelled as an assumption (confidence
+low). Confidence is medium only for an exact market, role family and graded
+level without other caveats; an entry may cap it at low (small sample).
 
 Worldwide or unspecified remote, several matching countries, or an unknown
 location: no market is assumed. Markets without verified data say so.
@@ -91,20 +111,26 @@ A benchmark suggestion is realistic and negotiable: from the market middle (medi
 midpoint) towards, not at, the upper end (copy figure about one third of the
 way from the middle to the top). It is not the candidate's minimum.
 
-## Registry (verified 2026-12-04)
+## Registry (observed 2026-12-04 and 2026-12-12)
 
 | Market | Role | Levels | Contract / basis | Source |
 |---|---|---|---|---|
-| Poland | Java | Middle, Senior | employment gross; B2B net invoice excl. VAT | [Bulldogjob Java report](https://bulldogjob.com/it-report/salaries/java), updated 2026-12-02 (medians of advertised bounds, last 30 days) |
-| United Kingdom | Java | Senior; all levels | permanent, annual gross | [ITJobsWatch Senior Java Developer](https://www.itjobswatch.co.uk/jobs/uk/senior%20java%20developer.do) and [Java Developer](https://www.itjobswatch.co.uk/jobs/uk/java%20developer.do), 6 months to 2026-12-03 (p25–p75) |
-| Russia | Java backend; backend | Middle, Senior | monthly total income incl. bonus; gross/net not stated | [Habr Career salary calculator](https://career.habr.com/salaries), rolling 6 months (p25–p75, user-reported) |
+| Poland | Java | Middle, Senior | employment gross; B2B net invoice excl. VAT; advertised salaries | [Bulldogjob Java report](https://bulldogjob.com/it-report/salaries/java), published 2026-12-02, observed 2026-12-04 (medians of advertised bounds, last 30 days) |
+| United Kingdom | Java | Senior; all levels | permanent, annual gross, advertised salaries | [ITJobsWatch Senior Java Developer](https://www.itjobswatch.co.uk/jobs/uk/senior%20java%20developer.do) and [Java Developer](https://www.itjobswatch.co.uk/jobs/uk/java%20developer.do), 6 months to 2026-12-03 (p25–p75) |
+| Russia | Java backend | Middle, Senior | monthly total income incl. bonus; gross/net not stated → information only | [Habr Career calculator, Russia filter](https://career.habr.com/salaries?skills%5B%5D=1012&spec_aliases%5B%5D=backend&locations%5B%5D=ct_444), observed 2026-12-12 (p25–p75, user-reported; Senior n=341, Middle n=433) |
+| Russia | backend (all stacks) | Middle, Senior | as above → information only | [Habr Career calculator](https://career.habr.com/salaries?spec_aliases%5B%5D=backend), observed 2026-12-04 without a location filter |
+| Russia | applied AI engineer (LLM apps and agents) | Middle only | as above → information only; confidence capped at low (n=40) | [Habr Career calculator, Russia filter](https://career.habr.com/salaries?spec_aliases%5B%5D=ai_engineer&locations%5B%5D=ct_444), observed 2026-12-12 |
 | New Zealand | Java | all levels | annual, advertised (some incl. superannuation) | [SEEK NZ Java Developer](https://www.seek.co.nz/career-advice/role/java-developer/salary) (range of main-centre averages; no date stated) |
+| New Zealand | general software development; applied AI engineer | Software Developer (ungraded), Senior Software Developer; AI Engineer (ungraded) | permanent, annual gross base salary excl. bonuses, benefits and KiwiSaver | Robert Half 2026 Salary Guide ([Software Developer](https://www.roberthalf.com/nz/en/job-details/software-developer), [Senior Software Developer](https://www.roberthalf.com/nz/en/job-details/senior-software-developer), [AI Engineer](https://www.roberthalf.com/nz/en/job-details/ai-engineer)), national p25/p50/p75 from placement data, sample size and exact publication date not stated, observed 2026-12-12 |
+| Australia | Java; applied AI engineer | Java Developer (ungraded), Senior Java Developer; AI Engineer (ungraded) | permanent, annual gross base salary excl. bonuses, benefits and superannuation | Robert Half 2026 Salary Guide ([Java Developer](https://www.roberthalf.com/au/en/job-details/java-developer), [Senior Java Developer](https://www.roberthalf.com/au/en/job-details/senior-java-developer), [AI Engineer](https://www.roberthalf.com/au/en/job-details/ai-engineer)), as above |
 
-Not covered (no verified source yet): Australia (SEEK showed an identical
-figure for every region, judged unreliable), Kazakhstan, Uzbekistan, Germany,
-Netherlands, Canada, United States, Singapore, UAE; fintech-specific and AI
-engineering families everywhere (these get no figure; broader-benchmark
-fallbacks inside a covered market are labelled approximate).
+Not covered (no verified source yet): Kazakhstan (Habr Career has small
+samples, shown in RUB with an undocumented currency conversion), Uzbekistan,
+Germany, Netherlands, Canada, United States, Singapore, UAE; contractor, day
+and hourly rates in every market (the Hays contractor guides are gated);
+fintech-specific families everywhere; Senior applied AI in Russia (13
+responses). These get no figure; broader-benchmark fallbacks inside a covered
+market are labelled approximate.
 
 ## Updating benchmarks
 
@@ -113,9 +139,13 @@ Quarterly, or when an estimate is reported stale (entries older than
 
 1. Open the source page manually; copy only figures it states, with their
    statistic (percentiles, medians of advertised bounds, averages), period,
-   contract type and gross/net basis.
+   contract type, gross/net basis and pay components. Record `unspecified`
+   when the source does not state them; never infer them.
 2. Edit `config/salary_benchmarks.yaml` on agent-work: update `low`/`high`/
-   `median`, `source_date` (as stated by the source, or `null`) and
-   `verified_at`; add entries for new markets only with a real source.
+   `median`, `source_date` (the publication date stated by the source, or
+   `null` with `source_edition` naming the edition) and `verified_at` (the
+   date you observed the figures); add entries for new markets only with a
+   real source. Use `ungraded` for a role title without a level, and
+   `confidence: low` for a small sample.
 3. Run `tests/test_salary_estimates.py` and install through the normal workflow.
    No scraping, paid APIs or LLM calls are involved.

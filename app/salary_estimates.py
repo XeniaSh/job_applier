@@ -6,8 +6,12 @@ or a paid salary service. Source priority:
    single figure or an open-ended range never gets an invented bound);
 2. (employer-specific salary evidence: none is stored, so none is claimed);
 3. a verified market benchmark for the vacancy's country, role and seniority;
-4. a broader benchmark (other role family or all levels), labelled approximate.
-Otherwise reliable salary data is unavailable and no figure is suggested.
+4. a broader benchmark (other role family, all levels or an ungraded role title),
+   labelled approximate.
+Otherwise reliable salary data is unavailable and no figure is suggested. A
+benchmark whose source does not state gross/net is shown for information only:
+it never produces a copyable expectation. Permanent salaries are never turned
+into contractor or hourly rates.
 
 The market is the vacancy's country, never the candidate's location. When the
 country is unknown or the role is worldwide remote, no market is assumed.
@@ -26,13 +30,24 @@ from pathlib import Path
 import yaml
 
 DEFAULT_BENCHMARKS_PATH = Path("config/salary_benchmarks.yaml")
-ROLE_FAMILIES = ("java_backend", "backend", "fintech_backend", "ai_engineering")
+ROLE_FAMILIES = ("java_backend", "backend", "fintech_backend", "ai_engineering", "software_development")
 _FAMILY_LABEL = {"java_backend": "Java/Kotlin backend", "backend": "backend software engineering",
-                 "fintech_backend": "fintech backend", "ai_engineering": "AI engineering"}
-_FALLBACK = {"fintech_backend": ("fintech_backend", "java_backend", "backend"),
-             "java_backend": ("java_backend", "backend"),
-             "backend": ("backend", "java_backend"),
-             "ai_engineering": ("ai_engineering", "backend")}
+                 "fintech_backend": "fintech backend", "ai_engineering": "applied AI engineering",
+                 "software_development": "general software development (not stack-specific)"}
+# software_development is a benchmark family only (never detected from a vacancy): always a labelled fallback.
+_FALLBACK = {"fintech_backend": ("fintech_backend", "java_backend", "backend", "software_development"),
+             "java_backend": ("java_backend", "backend", "software_development"),
+             "backend": ("backend", "software_development", "java_backend"),
+             "ai_engineering": ("ai_engineering", "backend", "software_development")}
+SENIORITIES = ("middle", "senior", "all", "ungraded")  # ungraded: the source role title has no level
+_LEVEL_LABEL = {"middle": "Middle", "senior": "Senior", "all": "all seniority levels",
+                "ungraded": "ungraded role title (no seniority level; not equated to Middle)"}
+# What the figures pay: never inferred, only recorded from the source.
+_COMPENSATION_EN = {"base_salary": "base salary only (bonuses and benefits excluded)",
+                    "total_income_incl_bonus": "reported total income including bonuses",
+                    "advertised_salary": "salaries advertised in job ads",
+                    "invoice_rate": "contractor invoice rate",
+                    "unspecified": "pay components not stated by the source"}
 _PERIOD_EN = {"month": "per month", "year": "per year", "hour": "per hour"}
 _PERIOD_RU = {"month": "в месяц", "year": "в год", "hour": "в час"}
 _BASIS_EN = {"gross": "gross", "net_invoice_excl_vat": "net on invoice (excl. VAT)",
@@ -105,6 +120,11 @@ class Benchmark:
     median: float | None = None
     sample_size: int | None = None
     notes: str | None = None
+    compensation: str = "unspecified"  # a _COMPENSATION_EN key
+    confidence: str | None = None  # cap from the source's quality (e.g. "low" for a small sample)
+    # Publication as named by the source when no exact date is given (e.g. "2026 Salary Guide").
+    # source_date is the publication date stated by the source; verified_at is when the figures were observed.
+    source_edition: str | None = None
 
 
 @dataclass(frozen=True)
@@ -129,7 +149,8 @@ def load_benchmarks(path: Path = DEFAULT_BENCHMARKS_PATH) -> BenchmarkRegistry:
         if unknown:
             raise BenchmarkRegistryError(f"{raw.get('id')}: unknown fields {sorted(unknown)}")
         item = Benchmark(**raw)
-        if (item.role_family not in ROLE_FAMILIES or item.seniority not in {"middle", "senior", "all"}
+        if (item.role_family not in ROLE_FAMILIES or item.seniority not in SENIORITIES
+                or item.compensation not in _COMPENSATION_EN or item.confidence not in {None, "low", "medium"}
                 or item.contract not in {"employment", "b2b", "unspecified"} or item.period not in _PERIOD_EN
                 or item.tax_basis not in _BASIS_EN or not 0 < item.low <= item.high
                 or not str(item.source_url).startswith("https://")):
@@ -165,6 +186,8 @@ class SalaryEstimate:
     suggestion: tuple[float, float, float] | None = None  # (negotiation low, high, copy figure)
     suggestion_unit: tuple[str, str, str, str] | None = None  # currency, period, tax basis, contract
     copy_text: str | None = None
+    # A benchmark exists but its gross/net basis is not stated: market data for information only.
+    informational: bool = False
     confidence: str = "low"
     notes: list[str] = field(default_factory=list)
 
@@ -397,10 +420,12 @@ def estimate_salary(*, title: str, company: str | None, location: str | None, de
         return result
 
     chain = _FALLBACK[family]
-    levels = {"senior": ("senior", "all"), "lead": ("senior", "all"), "middle": ("middle", "all"),
-              "middle_plus": ("middle_plus", "senior", "all"), "junior": ("middle", "all"),
-              # Not stated: an all-levels benchmark needs no assumption; a Middle–Senior span is labelled one.
-              "unknown": ("all", "middle_plus")}[seniority]
+    levels = {"senior": ("senior", "all", "ungraded"), "lead": ("senior", "all", "ungraded"),
+              "middle": ("middle", "all", "ungraded"), "middle_plus": ("middle_plus", "senior", "all", "ungraded"),
+              "junior": ("middle", "all", "ungraded"),
+              # Not stated: an all-levels or ungraded benchmark needs no assumption; a Middle–Senior span is
+              # labelled one.
+              "unknown": ("all", "ungraded", "middle_plus")}[seniority]
     for fam in chain:
         for level in levels:
             if level == "middle_plus":
@@ -439,9 +464,19 @@ def estimate_salary(*, title: str, company: str | None, location: str | None, de
         result.notes.append("No junior benchmark: the Middle range is shown as an upper reference.")
     if base.seniority == "all":
         result.notes.append("Benchmark covers all seniority levels (approximate).")
+    if base.seniority == "ungraded":
+        result.notes.append("The benchmark role title has no seniority level; it is not equated to Middle or any "
+                            "other level (approximate).")
+    if contract == "b2b" and base.contract == "employment":
+        # Permanent salaries are never converted into contractor or B2B rates.
+        result.notes.append("Contractor/B2B terms: only permanent employment benchmarks exist for this market, "
+                            "and they are not converted into contractor rates.")
+        result.primary, result.blended, result.secondary = None, None, None
+        result.copy_text = _copy_text(result)
+        return result
     if base.tax_basis == "unspecified":
-        result.notes.append("The source does not state whether figures are gross or net; confirm the basis "
-                            "the application form expects.")
+        result.notes.append("The source does not state whether figures are gross or net: the market range is "
+                            "shown for information only, without a copyable expectation.")
 
     if result.blended:
         mid, sen = result.blended
@@ -453,11 +488,18 @@ def estimate_salary(*, title: str, company: str | None, location: str | None, de
             if seniority == "unknown" else "Middle+ (from the title): range between the Middle and Senior medians.")
     else:
         market_low, market_high, median = base.low, base.high, base.median
-    if result.suggestion is None:
+    if result.suggestion is None and base.tax_basis == "unspecified":
+        result.informational = True
+        exact = (not result.notes or all(n.startswith(("Advertised as remote", "The source does not state"))
+                                         for n in result.notes))
+        result.confidence = "medium" if exact and base.seniority in {"middle", "senior"} else "low"
+    elif result.suggestion is None:
         result.suggestion = _suggest(market_low, market_high, median)
         result.suggestion_unit = (base.currency, base.period, base.tax_basis, base.contract)
         exact = (not result.notes or all(n.startswith("Advertised as remote") for n in result.notes))
-        result.confidence = "medium" if exact and base.seniority != "all" else "low"
+        result.confidence = "medium" if exact and base.seniority in {"middle", "senior"} else "low"
+    if base.confidence == "low" and result.stated is None:
+        result.confidence = "low"
     result.copy_text = _copy_text(result)
     return result
 
@@ -478,6 +520,17 @@ def _copy_text(result: SalaryEstimate) -> str | None:
     extra = {"gross": " gross", "net_invoice_excl_vat": " net (B2B invoice, excl. VAT)"}.get(basis, "")
     contract_text = {"employment": " (employment contract)", "b2b": ""}.get(contract, "")
     return f"Salary expectation: {amount} {unit}{extra}{contract_text}, negotiable.".replace("  ", " ")
+
+
+def source_dates(item: Benchmark) -> str:
+    """Publication (as stated by the source) and observation dates, never conflated."""
+    if item.source_date:
+        published = f"published {item.source_date.isoformat()}"
+    elif item.source_edition:
+        published = f"{item.source_edition}, exact publication date not stated"
+    else:
+        published = "publication date not stated"
+    return f"{published}; figures observed {item.verified_at.isoformat()}"
 
 
 def _range_line(item: Benchmark, low: float | None = None, high: float | None = None) -> str:
@@ -503,10 +556,10 @@ def format_salary_estimate(result: SalaryEstimate) -> str:
         low = mid.median or (mid.low + mid.high) / 2
         high = sen.median or (sen.low + sen.high) / 2
         lines.append(f"Market range: {e(_range_line(sen, low, high))} (Middle–Senior medians)")
-        sources = {(mid.source_title, mid.source_url, mid.source_date)}
+        sources = {(mid.source_title, mid.source_url, source_dates(mid))}
     elif result.primary:
         lines.append(f"Market range: {e(_range_line(result.primary))}")
-        sources = {(result.primary.source_title, result.primary.source_url, result.primary.source_date)}
+        sources = {(result.primary.source_title, result.primary.source_url, source_dates(result.primary))}
     else:
         lines.append("Market range: no verified benchmark")
         sources = set()
@@ -520,8 +573,7 @@ def format_salary_estimate(result: SalaryEstimate) -> str:
         lines.append(f"Suggested negotiation range: {e(_money_range(low, high, currency))} "
                      f"{e(unit)}, {e(basis_text)}")
     for title, url, when in sorted(sources, key=str):
-        date_text = when.isoformat() if when else "date not stated"
-        lines.append(f"Source: <a href=\"{e(url)}\">{e(title)}</a> ({e(date_text)})")
+        lines.append(f"Source: <a href=\"{e(url)}\">{e(title)}</a> ({e(when)})")
     stat = result.primary or (result.blended[1] if result.blended else None)
     if stat is not None:
         lines.append(f"Basis: {e(stat.statistic)}")
@@ -602,7 +654,17 @@ def recommend_salary(estimate: SalaryEstimate, *, contract: str | None = None) -
     item = estimate.primary or (estimate.blended[1] if estimate.blended else None)
     if item is None or (contract in {"b2b", "employment"} and item_contract != contract):
         return None
-    when = item.source_date.isoformat() if item.source_date else "date not stated"
+    note, details = _benchmark_context(estimate, item)
+    basis_label = _BASIS_LABEL.get(basis)
+    if basis_label == "gross" and item.compensation == "base_salary":
+        basis_label = "gross base"  # the source's base salary: bonuses, benefits and pension contributions excluded
+    return SalaryRecommendation(figure, currency, period, basis_label, "benchmark", note,
+                                contract=item_contract if item_contract in {"b2b", "employment"} else None,
+                                details=details, source_url=item.source_url)
+
+
+def _benchmark_context(estimate: SalaryEstimate, item: Benchmark) -> tuple[str, tuple[str, ...]]:
+    """Source line and context lines: range, pay basis, role and level, dates, assumptions, confidence."""
     if estimate.blended:
         mid, sen = estimate.blended
         span = _range_line(sen, mid.median or (mid.low + mid.high) / 2, sen.median or (sen.low + sen.high) / 2)
@@ -610,16 +672,39 @@ def recommend_salary(estimate: SalaryEstimate, *, contract: str | None = None) -
     else:
         range_text = f"Market range: {_range_line(item)}; {item.statistic}."
     level = _seniority_text(estimate.seniority)
-    if estimate.seniority == "unknown" and item.seniority == "all":
-        level += "; the benchmark covers all levels"
-    details = (range_text, f"Seniority: {level}.",
+    if estimate.seniority == "unknown" and item.seniority in {"all", "ungraded"}:
+        level += ("; the benchmark covers all levels" if item.seniority == "all"
+                  else "; the benchmark role title is ungraded")
+    sample = f"; {item.sample_size:,} responses" if item.sample_size else ""
+    details = (range_text,
+               f"Pay basis: {_COMPENSATION_EN[item.compensation]}; {_BASIS_EN[item.tax_basis]}{sample}.",
+               f"Benchmark role: {_FAMILY_LABEL[item.role_family]}, {_LEVEL_LABEL[item.seniority]}.",
+               f"Seniority: {level}.",
                *[n for n in estimate.notes if not n.startswith("Seniority not stated")],
                *(["Assumption: " + n for n in estimate.notes if n.startswith("Seniority not stated")]),
                f"Confidence: {estimate.confidence} (verified market benchmark, not this employer's salary band).")
-    note = (f"Source: {item.source_title} ({when}; verified {item.verified_at.isoformat()}) — {estimate.market}.")
-    return SalaryRecommendation(figure, currency, period, _BASIS_LABEL.get(basis), "benchmark", note,
-                                contract=item_contract if item_contract in {"b2b", "employment"} else None,
-                                details=details, source_url=item.source_url)
+    return f"Source: {item.source_title} ({source_dates(item)}) — {estimate.market}.", details
+
+
+@dataclass(frozen=True)
+class MarketInformation:
+    """A sourced market range shown for information only: no copyable salary expectation."""
+    headline: str
+    note: str
+    details: tuple[str, ...]
+    source_url: str
+
+
+def market_information(estimate: SalaryEstimate) -> MarketInformation | None:
+    """The sourced range when its gross/net basis is not stated (``estimate.informational``)."""
+    item = estimate.primary or (estimate.blended[1] if estimate.blended else None)
+    if not estimate.informational or estimate.stated is not None or item is None:
+        return None
+    note, details = _benchmark_context(estimate, item)
+    details = tuple(d for d in details if not d.startswith("The source does not state whether"))
+    headline = ("Market data for information only. No copyable salary expectation: the source does not state "
+                "whether the figures are gross or net.")
+    return MarketInformation(headline, note, details, item.source_url)
 
 
 def unavailable_reason(estimate: SalaryEstimate, *, market: str | None = None, contract: str | None = None) -> str:
@@ -633,10 +718,19 @@ def unavailable_reason(estimate: SalaryEstimate, *, market: str | None = None, c
             "no verified benchmark for this market, role and contract type. No salary expectation is suggested.")
 
 
-def format_recommendation(rec: SalaryRecommendation | None, *, title: str, reason: str | None = None) -> str:
-    """Compact Telegram HTML: the copyable figure, the source line and the context lines."""
+def format_recommendation(rec: SalaryRecommendation | None, *, title: str, reason: str | None = None,
+                          information: MarketInformation | None = None) -> str:
+    """Compact Telegram HTML: the copyable figure, the source line and the context lines.
+
+    Without a recommendation, ``information`` (a sourced range of unknown gross/net basis) is shown as plain
+    context with no copyable line; otherwise ``reason`` explains why no figure is given.
+    """
     def e(text: str) -> str:
         return html.escape(text, quote=False)
+    if rec is None and information is not None:
+        link = f'<a href="{html.escape(information.source_url)}">Benchmark source</a>'
+        return "\n".join([f"💰 {e(title)}", e(information.headline), e(information.note), link,
+                          *(e(d) for d in information.details)])
     if rec is None:
         return f"💰 {e(title)}\n{e(reason or 'Reliable salary data is unavailable. No salary expectation is suggested.')}"
     source = e(rec.note)
