@@ -1,12 +1,14 @@
 # Salary estimate action (advisory)
 
-Every vacancy card has a **💰 Salary** button. It replies with one realistic,
-negotiable expectation to enter into an application form, as a copyable line,
-and one short source line, plus **🌍 Изменить рынок** to correct the market.
+Every vacancy card has a **💰 Salary** button. It replies with one copyable
+figure only when it comes from the employer's stated salary or a verified
+benchmark, with its source (and date), market range, period, gross/net basis,
+seniority and confidence, plus **🌍 Изменить рынок** to correct the market.
+Otherwise it says that reliable salary data is unavailable and suggests no
+figure.
 
-Examples of the format (not real figures): `75,000 EUR gross/year`,
-`26,000 PLN/month, B2B invoice excl. VAT`, `120 NZD/hour, contractor rate`,
-`5,000 USD/month, contractor rate` (international remote).
+Examples of the copyable line (not real figures): `75,000 EUR gross/year`,
+`26,000 PLN/month, B2B invoice excl. VAT`, `300,000 RUB (period not stated)`.
 
 ## Market resolution (`app/salary_market.py`, deterministic)
 
@@ -30,23 +32,23 @@ unknown part-time workload gives a rate, never an invented monthly total.
 
 ## Estimate
 
-1. Employer-stated compensation.
+1. Employer-stated compensation, shown as stated: a range gives a figure within
+   it (middle to upper half); a single figure stays that figure; "from X" stays a
+   minimum and "up to X" a maximum: no other bound is invented. Gross/net and the
+   period are shown only when the employer states them. Confidence: high.
 2. Verified benchmark (`config/salary_benchmarks.yaml`) for the market,
    specialization, seniority and contract type; never used for contractor,
    hourly, daily or part-time terms, and never a benchmark for another
-   contract type.
-3. Otherwise one approximate LLM request (no retry, ~120 output tokens): the
-   currency is fixed by the market (USD for worldwide remote and USD/EUR for
-   regions, as labelled estimation conventions, never the employer's actual
-   currency); a requested period is enforced; a wrong currency or period is
-   rejected. Worldwide contractor estimates are monthly, worldwide permanent
-   ones annual. B2B amounts are invoice amounts excluding VAT and contractor
-   rates are rates, never take-home pay.
+   contract type. The reply names the source, its date, the market range and
+   statistic, the gross/net basis, the seniority and the confidence.
+3. Otherwise: "Reliable salary data is unavailable for <market> … No salary
+   expectation is suggested." This includes worldwide and regional remote
+   markets and every market without a verified benchmark (for example
+   Kazakhstan).
 
-Results are cached per vacancy, market, contract, period and workload for 30
-days in `telegram_state` (`salary_estimate:<source>:<id>:<market>`); a change in
-salary-relevant vacancy text gives a new estimate. Estimates cached before
-market selection are reused only for the same location-based market.
+No LLM or paid service is used. An LLM fallback existed until 2026-12-11; the
+guesses it cached in `telegram_state` (`salary_estimate:…`) are left in place but
+never read or shown.
 
 ## Input safety (`app/telegram/salary_input.py`)
 
@@ -65,15 +67,19 @@ or sponsorship. Nothing is estimated during discovery.
 
 ## Selection
 
-1. **Employer salary** first; employer figures are shown unchanged and the
-   suggestion stays within them (middle to upper end).
+1. **Employer salary** first; employer figures are shown unchanged.
 2. Employer-specific evidence: none is stored, so none is claimed.
 3. **Market benchmark** for the vacancy's country (from its location; never the
    candidate's location), role family (`fintech_backend`, `ai_engineering`,
-   `java_backend`, `backend`) and seniority (Middle, Senior, or Middle+ when
-   not stated: between the Middle and Senior medians).
+   `java_backend`, `backend`) and seniority stated in the title (Middle,
+   Middle+, Senior; Lead shows the Senior range and Junior the Middle range,
+   each with a note).
 4. **Broader benchmark** (another role family or all levels), labelled
-   approximate. Lead roles show the Senior range with a note.
+   approximate.
+
+Seniority not stated in the title stays "not stated": an all-levels benchmark
+is used when one exists; otherwise the range between the Middle and Senior
+medians is shown and labelled as an assumption (confidence low).
 
 Worldwide or unspecified remote, several matching countries, or an unknown
 location: no market is assumed. Markets without verified data say so.
@@ -81,7 +87,7 @@ Hourly, part-time and project-based terms are flagged as not comparable with
 full-time benchmarks. When the contract type is unknown and both exist, the
 employment range is primary and the B2B range is shown as an alternative.
 
-The suggestion is realistic and negotiable: from the market middle (median or
+A benchmark suggestion is realistic and negotiable: from the market middle (median or
 midpoint) towards, not at, the upper end (copy figure about one third of the
 way from the middle to the top). It is not the candidate's minimum.
 
@@ -97,7 +103,8 @@ way from the middle to the top). It is not the candidate's minimum.
 Not covered (no verified source yet): Australia (SEEK showed an identical
 figure for every region, judged unreliable), Kazakhstan, Uzbekistan, Germany,
 Netherlands, Canada, United States, Singapore, UAE; fintech-specific and AI
-engineering families everywhere (fallbacks are labelled approximate).
+engineering families everywhere (these get no figure; broader-benchmark
+fallbacks inside a covered market are labelled approximate).
 
 ## Updating benchmarks
 

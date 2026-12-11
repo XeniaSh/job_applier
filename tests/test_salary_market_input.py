@@ -1,4 +1,4 @@
-"""Salary market resolution and Telegram market input. Synthetic data; the LLM is mocked."""
+"""Salary market resolution and Telegram market input. Synthetic data; no LLM request is ever made."""
 from __future__ import annotations
 
 import json
@@ -7,7 +7,6 @@ import sqlite3
 import pytest
 
 import app.cli as cli
-from app.salary_estimates import SalaryRecommendation, parse_approximate
 from app.salary_market import SalaryMarket, compensation_terms, parse_market_input, resolve_market
 from app.telegram.client import map_source_to_code, parse_callback_data
 from tests.test_standalone_cover_letter import CHAT, Env
@@ -93,77 +92,19 @@ def test_part_time_workload_and_rates():
 
 # --- fallback request and validation -----------------------------------------
 
-def _request(market: SalaryMarket) -> dict:
-    from datetime import date
-
-    from app.salary_estimates import approximate_request, estimate_salary, load_benchmarks
-    estimate = estimate_salary(title="Senior Backend Engineer", company="X", location=None, registry=load_benchmarks(),
-                               today=date(2026, 12, 6), salary_market=market)
-    return approximate_request(estimate, title="Senior Backend Engineer", company="X", location=None,
-                               description="", market=market)
-
-
-def test_worldwide_contractor_is_monthly_usd_and_permanent_is_annual():
-    contractor = _request(parse_market_input("Worldwide remote, contractor")[0])
-    assert (contractor["currency"], contractor["period"], contractor["market_kind"]) == ("USD", "month", "worldwide")
-    rec = parse_approximate('{"amount": 5000, "currency": "USD", "period": "month", "basis": "unknown"}',
-                            request=contractor)
-    assert rec.line() == "5,000 USD/month, contractor rate" and "estimation convention" in rec.note
-    assert _request(parse_market_input("Worldwide remote, permanent")[0])["period"] == "year"
-
-
-def test_hourly_and_daily_contractor_rates():
-    hourly = _request(parse_market_input("NZ, contractor, hourly")[0])
-    assert (hourly["currency"], hourly["period"]) == ("NZD", "hour")
-    rec = parse_approximate('{"amount": 118, "currency": "NZD", "period": "hour", "basis": "unknown"}', request=hourly)
-    assert rec.line() == "120 NZD/hour, contractor rate" and rec.note == "Approximate market estimate — New Zealand."
-    daily = _request(parse_market_input("UK, contractor, daily rate")[0])
-    assert daily["period"] == "day"
-    with pytest.raises(ValueError):  # a requested rate period is enforced
-        parse_approximate('{"amount": 90000, "currency": "GBP", "period": "year", "basis": "gross"}', request=daily)
-
-
-def test_part_time_with_known_workload_gives_a_monthly_figure_from_the_rate():
-    request = _request(parse_market_input("Netherlands, part-time 20 hours per week")[0])
-    assert request["period"] == "hour" and request["hours_per_week"] == 20
-    rec = parse_approximate('{"amount": 50, "currency": "EUR", "period": "hour", "basis": "gross"}', request=request)
-    assert rec.period == "month" and rec.amount == 4350 and "20 h/week" in rec.note
-
-
-def test_b2b_invoice_is_never_shown_as_take_home():
-    request = _request(parse_market_input("Germany, B2B")[0])
-    rec = parse_approximate('{"amount": 7000, "currency": "EUR", "period": "month", "basis": "net"}', request=request)
-    assert rec.line() == "7,000 EUR/month, B2B invoice excl. VAT"
-
-
-def test_wrong_currency_is_rejected():
-    request = _request(parse_market_input("Germany")[0])
-    with pytest.raises(ValueError):
-        parse_approximate('{"amount": 80000, "currency": "USD", "period": "year", "basis": "gross"}', request=request)
-
-
-def test_old_cached_recommendations_stay_readable():
-    old = json.dumps({"amount": 25000, "currency": "PLN", "period": "month", "basis": "net B2B invoice",
-                      "source": "approximate", "note": "n"})
-    assert SalaryRecommendation.from_json(old).line() == "25,000 PLN/month, B2B invoice excl. VAT"
-
-
 # --- Telegram flow -------------------------------------------------------------
 
 class SalaryEnv(Env):
-    def __init__(self, tmp_path, monkeypatch, *, llm_answers=None):
+    def __init__(self, tmp_path, monkeypatch):
         super().__init__(tmp_path, monkeypatch)
-        self.llm_calls: list[dict] = []
-        answers = list(llm_answers or [])
+        self.llm_calls: list[dict] = []  # must stay empty: Salary never calls an LLM
 
-        def fake_llm(request):
-            self.llm_calls.append(request)
-            if answers:
-                return answers.pop(0)
-            return json.dumps({"amount": 80000, "currency": request["currency"],
-                               "period": request["period"] or "year", "basis": "gross"})
+        def no_llm(*args, **kwargs):
+            self.llm_calls.append(kwargs)
+            raise AssertionError("Salary must never call an LLM")
 
-        monkeypatch.setattr(cli, "_approximate_salary_with_llm", fake_llm)
+        from app.llm_client import LLMClient
+        monkeypatch.setattr(LLMClient, "_request_content", no_llm)
         real = cli._salary_input_handler
         monkeypatch.setattr(cli, "_salary_input_handler",
                             lambda **kw: real(**{**kw, "schedule": lambda delay, job: self.timers.append(job)}))
@@ -226,13 +167,14 @@ def test_stored_description_and_cover_letter_description_are_reused(tmp_path, mo
     env = SalaryEnv(tmp_path, monkeypatch)
     env.add(description="Backend services. You must be based in Germany.")
     env.salary()
-    assert env.llm_calls[0]["country"] == "Germany" and not any(t.startswith("Укажите") for t, _ in env.client.messages)
+    assert "unavailable for Germany" in env.results()[0] and "<code>" not in env.results()[0]
+    assert env.llm_calls == [] and not any(t.startswith("Укажите") for t, _ in env.client.messages)
     env2 = SalaryEnv(tmp_path / "b", monkeypatch)
     (tmp_path / "b").mkdir(exist_ok=True)
     env2.add(description="")
     env2.storage.set_state(f"cover_letter:{SRC}:{VID}", json.dumps({"description": "Location: Tallinn, Estonia. Hybrid."}))
     env2.salary()
-    assert env2.llm_calls[0]["country"] == "Estonia"  # no request to paste the description again
+    assert "unavailable for Estonia" in env2.results()[0]  # no request to paste the description again
 
 
 def test_multipart_description_with_replies_to_the_prompt(tmp_path, monkeypatch):
@@ -246,8 +188,8 @@ def test_multipart_description_with_replies_to_the_prompt(tmp_path, monkeypatch)
               message_id=902)
     assert env.llm_calls == []  # nothing before the debounce
     env.fire()
-    (call,) = env.llm_calls
-    assert call["country"] == "Spain" and call["contract_type"] == "employment"
+    (result,) = env.results()
+    assert "unavailable for Spain (employment)" in result and env.llm_calls == []
     assert env.client.deleted[:2] == [901, 902]
     assert "Spain" in json.loads(env.storage.get_state(f"salary_input:{SRC}:{VID}"))["description"]
 
@@ -262,9 +204,9 @@ def test_description_without_country_asks_once_and_keeps_the_description(tmp_pat
     assert env.llm_calls == [] and "не указана страна" in env.client.edits[-1][1]
     env.reply(None, "New Zealand", message_id=902)
     env.fire()
-    (call,) = env.llm_calls
-    assert (call["currency"], call["contract_type"], call["period"]) == ("NZD", "contractor", "hour")  # from the description
-    assert prompt in env.client.deleted
+    (result,) = env.results()
+    assert "unavailable for New Zealand (contractor)" in result  # contract from the description; no figure
+    assert "<code>" not in result and env.llm_calls == [] and prompt in env.client.deleted
 
 
 def test_cancel_closes_input_and_keeps_messages(tmp_path, monkeypatch):
@@ -287,7 +229,7 @@ def test_restart_recovery_finishes_the_stored_input(tmp_path, monkeypatch):
     env.timers.clear()  # restart: the debounce timer is lost
     env.now[0] += 10
     env.salary()  # the next press finishes the stored input
-    assert env.llm_calls[0]["country"] == "Germany" and 901 in env.client.deleted
+    assert "unavailable for Germany" in env.results()[0] and 901 in env.client.deleted
 
 
 def test_salary_and_cover_letter_inputs_never_consume_each_other(tmp_path, monkeypatch):
@@ -299,11 +241,11 @@ def test_salary_and_cover_letter_inputs_never_consume_each_other(tmp_path, monke
     env.salary()  # Salary opens later: plain text now goes to Salary only
     env.reply(None, "Germany", message_id=901)
     env.fire()
-    assert env.llm_calls[0]["country"] == "Germany" and env.calls == []  # no cover letter generated
+    assert "unavailable for Germany" in env.results()[0] and env.calls == []  # no cover letter generated
     env.reply(cl_prompt, "Мы ищем Java-разработчика. Требования: Java 17, Spring Boot, PostgreSQL, микросервисы.",
               message_id=902)  # a reply to the Cover letter prompt goes to Cover letter
     env.fire()
-    assert len(env.calls) == 1 and len(env.llm_calls) == 1
+    assert len(env.calls) == 1 and len(env.results()) == 1
 
 
 def test_reply_to_another_card_is_never_salary_input(tmp_path, monkeypatch):
@@ -342,32 +284,54 @@ def test_failed_deletion_does_not_break_the_result(tmp_path, monkeypatch):
 
 
 def test_failed_estimate_keeps_input_and_retries_without_pasting(tmp_path, monkeypatch):
-    env = SalaryEnv(tmp_path, monkeypatch, llm_answers=["not json"])
+    import app.salary_estimates as salary_estimates
+
+    env = SalaryEnv(tmp_path, monkeypatch)
     env.add()
     env.salary()
-    env.reply(None, "Germany", message_id=901)
+    real, failures = salary_estimates.load_benchmarks, [OSError("registry unreadable")]
+
+    def flaky(*args, **kwargs):
+        if failures:
+            raise failures.pop()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(salary_estimates, "load_benchmarks", flaky)
+    env.reply(None, "Poland", message_id=901)
     env.fire()
     assert env.results() == [] and "сохранены" in env.client.edits[-1][1]
     env.salary()  # retry: uses the saved market, no new input needed
-    assert len(env.llm_calls) == 2 and "EUR" in env.results()[0]
+    assert "PLN" in env.results()[0] and env.llm_calls == []
 
 
-def test_one_request_cache_reuse_and_market_correction(tmp_path, monkeypatch):
+def test_unsupported_markets_never_give_a_figure_or_an_llm_request(tmp_path, monkeypatch):
     env = SalaryEnv(tmp_path, monkeypatch)
     env.add(location="Berlin, Germany")
     env.salary()
-    env.salary()  # cached
-    assert len(env.llm_calls) == 1 and env.results()[0] == env.results()[1]
-    env.salary("m")  # change market
-    env.reply(None, "Spain, B2B", message_id=901)
-    env.fire()
-    assert len(env.llm_calls) == 2 and env.llm_calls[1]["currency"] == "EUR"
-    assert env.llm_calls[1]["contract_type"] == "b2b" and "B2B invoice excl. VAT" in env.results()[-1]
-    assert len(env.keys("salary_estimate:")) == 2  # the German estimate is never reused for Spain B2B
-    env.salary("m")
-    env.reply(None, "Germany", message_id=902)
-    env.fire()
-    assert len(env.llm_calls) == 2 and env.results()[-1] == env.results()[0]  # back to Germany: cached
+    env.salary()
+    assert len(env.results()) == 2 and all("unavailable for Germany" in r and "<code>" not in r for r in env.results())
+    for text, fragment in (("Spain, B2B", "Spain (b2b)"), ("Worldwide remote, contractor", "unavailable for"),
+                           ("Europe remote", "unavailable for"), ("NZ, contractor, hourly", "New Zealand (contractor)"),
+                           ("Netherlands, part-time 20 hours per week", "Netherlands"), ("Kazakhstan", "Kazakhstan")):
+        env.salary("m")
+        env.reply(None, text, message_id=901)
+        env.fire()
+        assert fragment in env.results()[-1] and "<code>" not in env.results()[-1], text
+    assert env.llm_calls == [] and env.keys("salary_estimate:") == []  # nothing estimated, nothing cached
+
+
+def test_cached_llm_guesses_from_earlier_versions_are_never_served(tmp_path, monkeypatch):
+    env = SalaryEnv(tmp_path, monkeypatch)
+    env.add(location="Almaty, Kazakhstan", title="Java Developer")
+    guess = json.dumps({"amount": 3600000, "currency": "KZT", "period": "year", "basis": "gross",
+                        "source": "approximate", "note": "Approximate market estimate — Kazakhstan."})
+    for key in (f"salary_estimate:{SRC}:{VID}", f"salary_estimate:{SRC}:{VID}:country|KZ|||"):
+        env.storage.set_state(key, json.dumps({"created": "2026-12-05", "fingerprint": "x", "recommendation": guess}))
+    env.salary()
+    (result,) = env.results()
+    assert "3,600,000" not in result and "<code>" not in result and "unavailable for Kazakhstan" in result
+    assert env.llm_calls == []
+    assert len(env.keys("salary_estimate:")) == 2  # stored data is left as it is (no cache clearing)
 
 
 def test_employer_salary_takes_precedence_over_any_market(tmp_path, monkeypatch):
@@ -390,7 +354,7 @@ def test_salary_never_changes_delivery_routing_or_application_state(tmp_path, mo
     env.salary()
     env.reply(None, "Worldwide remote", message_id=901)
     env.fire()
-    assert snapshot() == before and env.llm_calls[0]["market_kind"] == "worldwide"
+    assert snapshot() == before and env.llm_calls == [] and "unavailable" in env.results()[0]
 
 
 def test_employer_salary_is_shown_even_when_the_market_is_unknown(tmp_path, monkeypatch):
@@ -400,30 +364,6 @@ def test_employer_salary_is_shown_even_when_the_market_is_unknown(tmp_path, monk
     (result,) = env.results()
     assert env.llm_calls == [] and "employer's stated salary" in result
     assert not any(t.startswith("Укажите") for t, _ in env.client.messages)  # no market question needed
-
-
-def test_concurrent_presses_make_one_llm_request(tmp_path, monkeypatch):
-    import threading
-
-    env = SalaryEnv(tmp_path, monkeypatch)
-    env.add(location="Berlin, Germany")
-    started, release = threading.Event(), threading.Event()
-
-    def slow_llm(request):
-        env.llm_calls.append(request)
-        started.set()
-        release.wait(timeout=5)
-        return json.dumps({"amount": 80000, "currency": "EUR", "period": "year", "basis": "gross"})
-
-    monkeypatch.setattr(cli, "_approximate_salary_with_llm", slow_llm)
-    first = threading.Thread(target=env.salary)
-    first.start()
-    assert started.wait(timeout=5)
-    env.salary()  # a second press while the first request is running
-    assert env.client.answers[-1] == "Оценка уже рассчитывается."
-    release.set()
-    first.join(timeout=5)
-    assert len(env.llm_calls) == 1 and len(env.results()) == 1
 
 
 @pytest.mark.parametrize("text", [

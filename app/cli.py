@@ -8138,16 +8138,6 @@ def _load_cover_letter_vacancy(storage, source: str, external_id: str, *, analys
         recommended_profile=recommended, profile_warning=warning)
 
 
-def _approximate_salary_with_llm(request: dict) -> str:
-    """Exactly one LLM request for a rough salary figure (no retry)."""
-    settings = Settings()
-    prompt = Path("prompts/estimate_salary.md").read_text(encoding="utf-8")
-    return LLMClient(api_url=settings.llm_api_url, api_key=settings.llm_api_key,
-                     model=settings.llm_model).estimate_salary(prompt=prompt, payload=request)
-
-
-_SALARY_IN_FLIGHT: set[tuple[str, str, str]] = set()
-_SALARY_IN_FLIGHT_LOCK = threading.Lock()
 SALARY_CHANGE_PROMPT = ("Укажите страну и формат работы (например: Germany; Poland, B2B; NZ, contractor, hourly; "
                         "Worldwide remote) или вставьте описание вакансии.")
 
@@ -8175,75 +8165,34 @@ def _salary_texts(storage, source: str, external_id: str, vacancy, salary_state:
 
 def _salary_reply(*, client, storage, vacancy, market, texts: tuple[str, ...], chat_id: str, card_id: int,
                   today: date | None) -> tuple[str, str]:
-    """Employer figure, verified benchmark, cached estimate, or one approximate LLM request. Sends the result."""
-    import hashlib
+    """Employer figure or verified benchmark; otherwise an explicit "reliable salary data is unavailable" reply.
 
-    from app.llm_client import LLMRequestError, LLMResponseError
+    No LLM request and no cached estimate: salary guesses stored by earlier versions
+    (``salary_estimate:`` state) are never read or shown.
+    """
     from app.salary_estimates import (
-        CACHE_DAYS,
-        CACHE_PREFIX,
-        SalaryRecommendation,
-        approximate_request,
         estimate_salary,
         format_recommendation,
         hh_salary_text,
         load_benchmarks,
-        parse_approximate,
         recommend_salary,
+        unavailable_reason,
     )
 
     now = today or datetime.now(timezone.utc).date()
     record = storage.get_prepare_cache(vacancy.source, vacancy.external_id) or {}
     stated = (hh_salary_text(record.get("visible_text")), record.get("snippet"))
-    description = "\n\n".join(texts)
     estimate = estimate_salary(title=vacancy.title, company=vacancy.company, location=vacancy.location,
-                               description=description, source=vacancy.source, stated_texts=stated,
+                               description="\n\n".join(texts), source=vacancy.source, stated_texts=stated,
                                registry=load_benchmarks(), today=now, salary_market=market)
     recommendation = recommend_salary(estimate, contract=market.contract)
-    fingerprint = hashlib.sha256("\x1f".join([vacancy.title, vacancy.location or "", description,
-                                               *[t or "" for t in stated]]).encode()).hexdigest()[:16]
-    cache_key = f"{CACHE_PREFIX}{vacancy.source}:{vacancy.external_id}:{market.key()}"
-    if recommendation is None:
-        for key, legacy in ((cache_key, False), (f"{CACHE_PREFIX}{vacancy.source}:{vacancy.external_id}", True)):
-            if legacy and not (market.source == "location" and market.kind == "country" and not market.contract
-                               and not market.period and not market.part_time):
-                continue  # an estimate cached before market selection fits only the same location-based market
-            raw = storage.get_state(key)
-            if not raw:
-                continue
-            data = json.loads(raw)
-            if (now - date.fromisoformat(data["created"])).days > CACHE_DAYS:
-                continue
-            if not legacy and data.get("fingerprint") != fingerprint:
-                continue  # salary-relevant vacancy information changed
-            cached = SalaryRecommendation.from_json(data["recommendation"])
-            if cached.currency == market.currency:
-                recommendation = cached
-                break
-    if recommendation is None:
-        request = approximate_request(estimate, title=vacancy.title, company=vacancy.company,
-                                      location=vacancy.location, description=description, market=market)
-        if request is None:
-            return "clarify", "Недостаточно данных для оценки. " + SALARY_CHANGE_PROMPT
-        flight = (vacancy.source, vacancy.external_id, market.key())
-        with _SALARY_IN_FLIGHT_LOCK:
-            if flight in _SALARY_IN_FLIGHT:
-                return "error", "Оценка уже рассчитывается."
-            _SALARY_IN_FLIGHT.add(flight)
-        try:
-            recommendation = parse_approximate(_approximate_salary_with_llm(request), request=request)
-        except (LLMRequestError, LLMResponseError, ValueError, TypeError, KeyError):
-            return "error", "Не удалось получить приблизительную оценку. Введённые данные сохранены: нажмите «💰 Salary» ещё раз."
-        finally:
-            with _SALARY_IN_FLIGHT_LOCK:
-                _SALARY_IN_FLIGHT.discard(flight)
-        storage.set_state(cache_key, json.dumps({"created": now.isoformat(), "fingerprint": fingerprint,
-                                                 "market": market.key(),
-                                                 "recommendation": recommendation.to_json()}))
+    reason = None if recommendation is not None else unavailable_reason(
+        estimate, market=market.label, contract=market.contract)
     change = TelegramInlineButton(text="🌍 Изменить рынок", callback_data=_callback_data(
         SALARY_ACTION, map_source_to_code(vacancy.source), vacancy.external_id, action_id="m"))
-    client.send_text_message(format_recommendation(recommendation, title=vacancy.title), chat_id=chat_id,
-                             reply_to_message_id=card_id or None, parse_mode="HTML", buttons=[[change]])
+    client.send_text_message(format_recommendation(recommendation, title=vacancy.title, reason=reason),
+                             chat_id=chat_id, reply_to_message_id=card_id or None, parse_mode="HTML",
+                             buttons=[[change]])
     return "done", ""
 
 
@@ -8306,8 +8255,8 @@ def _send_salary_estimate(*, client, storage, source: str, external_id: str, cha
                           user_id: str | None = None, schedule=None) -> None:
     """Salary button: resolve the market from stored data, else ask for it at once (Cancel only).
 
-    Employer figure, then verified benchmark, then at most one cached approximate LLM
-    estimate. Advisory only: never affects filtering, routing or delivery.
+    Employer figure, then verified benchmark; otherwise reliable salary data is reported as
+    unavailable (no LLM estimate). Advisory only: never affects filtering, routing or delivery.
     """
     from app.salary_estimates import BenchmarkRegistryError
     from app.salary_market import SalaryMarket, resolve_market

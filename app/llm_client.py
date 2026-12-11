@@ -205,11 +205,6 @@ class LLMClient:
             raise CoverLetterValidationError(str(last_error)) from last_error
         raise LLMResponseError("LLM returned an invalid cover-letter response twice.") from last_error
 
-    def estimate_salary(self, *, prompt: str, payload: dict) -> str:
-        """One request for a rough salary figure (raw JSON text); the caller validates and caches it."""
-        return self._request_content(prompt=prompt, vacancy=json.dumps(payload, ensure_ascii=False),
-                                     temperature=0.0, max_tokens=120, operation="salary_estimate")
-
     def create_short_application_answer(
         self,
         *,

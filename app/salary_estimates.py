@@ -2,13 +2,17 @@
 
 Never used for filtering, routing, quotas or discovery, and never calls an LLM
 or a paid salary service. Source priority:
-1. salary stated by the employer in the stored vacancy data;
+1. salary stated by the employer in the stored vacancy data (shown as stated: a
+   single figure or an open-ended range never gets an invented bound);
 2. (employer-specific salary evidence: none is stored, so none is claimed);
 3. a verified market benchmark for the vacancy's country, role and seniority;
 4. a broader benchmark (other role family or all levels), labelled approximate.
+Otherwise reliable salary data is unavailable and no figure is suggested.
 
 The market is the vacancy's country, never the candidate's location. When the
 country is unknown or the role is worldwide remote, no market is assumed.
+Seniority comes from the vacancy title only; when it is not stated it stays
+unknown and any range used for it is labelled as an assumption.
 """
 from __future__ import annotations
 
@@ -73,6 +77,7 @@ _CURRENCY = (r"(?:\$|€|£|₽|₸|zł|pln|nzd|aud|usd|eur|gbp|rub|руб\.?|kz
 _RANGE = re.compile(
     rf"(?:(?:от|from)\s*(?P<from>{_AMOUNT}))?\s*(?:(?:до|to|[-–—])\s*(?P<to>{_AMOUNT}))?\s*(?P<cur>{_CURRENCY})",
     re.IGNORECASE)
+_BARE_RANGE = re.compile(rf"(?P<from>{_AMOUNT})\s*[-–—]\s*(?P<to>{_AMOUNT})\s*(?P<cur>{_CURRENCY})", re.IGNORECASE)
 _PREFIX_RANGE = re.compile(rf"(?P<cur>{_CURRENCY})\s*(?P<from>{_AMOUNT})(?:\s*[-–—]\s*{_CURRENCY}?\s*(?P<to>{_AMOUNT}))?",
                            re.IGNORECASE)
 _SALARY_CONTEXT = re.compile(r"salary|compensation|pay\b|зарплат|оклад|доход|wynagrodzen|vergütung|gehalt|"
@@ -141,6 +146,7 @@ class StatedSalary:
     high: float | None
     currency: str | None
     period: str | None
+    kind: str = "range"  # range | single | minimum ("from X") | maximum ("up to X"): never widened
 
 
 @dataclass
@@ -151,7 +157,7 @@ class SalaryEstimate:
     country: str | None
     market: str | None
     role_family: str
-    seniority: str
+    seniority: str  # from the title; "unknown" when not stated
     stated: StatedSalary | None = None
     primary: Benchmark | None = None
     secondary: Benchmark | None = None  # e.g. the B2B range when the contract type is unknown
@@ -198,7 +204,7 @@ _MIDDLE = re.compile(r"\b(?:middle|мидл)\b", re.IGNORECASE)
 
 
 def detect_seniority(title: str) -> str:
-    """Salary-only seniority (routing classifiers are not changed): Middle/Middle+ titles are recognised here."""
+    """Salary-only seniority stated in the title (routing classifiers are not changed); "unknown" when not stated."""
     from app.company_watch.hh_route import hh_seniority
 
     label = hh_seniority(title or "").label
@@ -208,7 +214,7 @@ def detect_seniority(title: str) -> str:
         if _MIDDLE.search(title or "") or label == "MID":
             return "middle"
     return {"SENIOR": "senior", "STAFF_PLUS": "lead", "LEAD_MANAGER": "lead", "JUNIOR": "junior",
-            "INTERN": "junior", "MID": "middle"}.get(label, "middle_plus")
+            "INTERN": "junior", "MID": "middle"}.get(label, "unknown")
 
 
 def _amount(value: str | None) -> float | None:
@@ -243,23 +249,34 @@ def _period(text: str) -> str | None:
 
 
 def parse_stated_salary(*texts: str | None) -> StatedSalary | None:
-    """Explicit employer salary in the stored vacancy text (HH notification salary, ad text). Never inferred."""
+    """Explicit employer salary in the stored vacancy text (HH notification salary, ad text). Never inferred,
+    never widened: "from X" stays a minimum, "up to X" a maximum and a single figure a single figure."""
     for text in texts:
         if not text:
             continue
         for clause in re.split(r"[\n;•]|(?<=[.!?])\s", text):
             if not _SALARY_CONTEXT.search(clause) and not re.search(_CURRENCY, clause, re.IGNORECASE):
                 continue
-            for pattern in (_RANGE, _PREFIX_RANGE):
+            for pattern in (_BARE_RANGE, _RANGE, _PREFIX_RANGE):
                 match = pattern.search(clause)
                 if match and (match.group("from") or match.group("to")):
                     if not _SALARY_CONTEXT.search(clause) and not (match.group("from") and match.group("to")):
                         continue
                     low, high = _amount(match.group("from")), _amount(match.group("to"))
-                    if low is None and high is not None and pattern is _PREFIX_RANGE:
-                        low, high = high, None
+                    if pattern is _PREFIX_RANGE and high is None:
+                        before = clause[:match.start()].casefold()
+                        if re.search(r"(?:up to|до|max(?:imum)?)\s*$", before):
+                            low, high, kind = None, low, "maximum"
+                        elif re.search(r"(?:from|от|starting (?:at|from)|min(?:imum)?)\s*$", before):
+                            kind = "minimum"
+                        else:
+                            high, kind = low, "single"
+                    else:
+                        kind = ("range" if low is not None and high is not None and low != high else
+                                "single" if low is not None and high is not None else
+                                "minimum" if low is not None else "maximum")
                     return StatedSalary(text=" ".join(clause.split())[:160], low=low, high=high,
-                                        currency=_currency_code(match.group("cur")), period=_period(clause))
+                                        currency=_currency_code(match.group("cur")), period=_period(clause), kind=kind)
     return None
 
 
@@ -358,16 +375,21 @@ def estimate_salary(*, title: str, company: str | None, location: str | None, de
 
     result.stated = parse_stated_salary(*stated_texts, description)
     if result.stated is not None and (result.stated.low or result.stated.high):
-        low = result.stated.low or result.stated.high * 0.85
-        high = result.stated.high or result.stated.low * 1.2
-        mid = (low + high) / 2
-        # Employer figures stay exact; only the suggested single figure is rounded.
-        result.suggestion = (mid, high, _round(mid + 0.5 * (high - mid)))
-        result.suggestion_unit = (result.stated.currency or "", result.stated.period or "", "as stated by the employer",
-                                  "")
+        stated = result.stated
+        if stated.kind == "range":
+            mid = (stated.low + stated.high) / 2
+            # Employer figures stay exact; only the suggested figure within the range is rounded.
+            result.suggestion = (mid, stated.high, _round(mid + 0.5 * (stated.high - mid)))
+        else:
+            # A single figure or one open-ended bound is used as stated: no other bound is invented.
+            value = stated.high if stated.kind == "maximum" else stated.low
+            result.suggestion = (value, value, value)
+            if stated.kind == "minimum":
+                result.notes.append("The employer states only a minimum; no upper bound is assumed.")
+            elif stated.kind == "maximum":
+                result.notes.append("The employer states only a maximum; no lower bound is assumed.")
+        result.suggestion_unit = (stated.currency or "", stated.period or "", "as stated by the employer", "")
         result.confidence = "high"
-        if not result.stated.high:
-            result.notes.append("The employer states only a minimum; the suggestion starts at that minimum.")
     if country is None or not benchmark_allowed:
         if result.stated is None and country is None:
             result.notes.append("No reliable market benchmark can be selected without a single vacancy market.")
@@ -376,7 +398,9 @@ def estimate_salary(*, title: str, company: str | None, location: str | None, de
 
     chain = _FALLBACK[family]
     levels = {"senior": ("senior", "all"), "lead": ("senior", "all"), "middle": ("middle", "all"),
-              "middle_plus": ("middle_plus", "senior", "all"), "junior": ("middle", "all")}[seniority]
+              "middle_plus": ("middle_plus", "senior", "all"), "junior": ("middle", "all"),
+              # Not stated: an all-levels benchmark needs no assumption; a Middle–Senior span is labelled one.
+              "unknown": ("all", "middle_plus")}[seniority]
     for fam in chain:
         for level in levels:
             if level == "middle_plus":
@@ -424,7 +448,9 @@ def estimate_salary(*, title: str, company: str | None, location: str | None, de
         low = mid.median or (mid.low + mid.high) / 2
         high = sen.median or (sen.low + sen.high) / 2
         market_low, market_high, median = low, high, None
-        result.notes.append("Seniority not stated: Middle+ range between the Middle and Senior benchmark medians.")
+        result.notes.append(
+            "Seniority not stated in the vacancy: assumed range between the Middle and Senior benchmark medians."
+            if seniority == "unknown" else "Middle+ (from the title): range between the Middle and Senior medians.")
     else:
         market_low, market_high, median = base.low, base.high, base.median
     if result.suggestion is None:
@@ -466,8 +492,7 @@ def format_salary_estimate(result: SalaryEstimate) -> str:
     """Telegram HTML; the copyable line is in a <pre> block."""
     e = html.escape
     lines = [f"💰 Salary estimate — {e(result.title)}" + (f" ({e(result.company)})" if result.company else "")]
-    level = {"middle_plus": "Middle+ (not stated)", "lead": "Lead/Staff"}.get(result.seniority,
-                                                                             result.seniority.capitalize())
+    level = _seniority_text(result.seniority)
     lines.append(f"Market: {e(result.market or 'not determined')} · {e(_FAMILY_LABEL[result.role_family])} · {e(level)}")
     if result.stated is not None:
         lines.append(f"Employer's stated salary: {e(result.stated.text)}")
@@ -518,9 +543,10 @@ _GROSS_TEXT = re.compile(r"до вычета|gross|before tax|brutto|брутт�
 _NET_TEXT = re.compile(r"на руки|после вычета|\bnet\b|after tax|netto|нетто", re.IGNORECASE)
 _BASIS_LABEL = {"gross": "gross", "net": "net", "net_invoice_excl_vat": "B2B invoice excl. VAT",
                 "b2b_net": "B2B invoice excl. VAT"}
-CACHE_PREFIX = "salary_estimate:"
-CACHE_DAYS = 30
-RATE_PERIODS = ("hour", "day", "month", "year")
+_STATED_KIND = {"range": "Suggested figure within the employer's stated range (middle to upper half).",
+                "single": "The employer states a single figure.",
+                "minimum": "The employer states only a minimum (\u201cfrom\u201d); no upper bound is assumed.",
+                "maximum": "The employer states only a maximum (\u201cup to\u201d); no lower bound is assumed."}
 
 
 @dataclass(frozen=True)
@@ -529,35 +555,26 @@ class SalaryRecommendation:
     currency: str
     period: str | None  # hour | day | month | year; None when not stated (never invented)
     basis: str | None  # gross | net | B2B invoice excl. VAT | None when unknown
-    source: str  # employer | benchmark | approximate
-    note: str  # one short context line
-    contract: str | None = None  # employment | b2b | contractor | None
+    source: str  # employer | benchmark (no other source exists)
+    note: str  # the source line
+    contract: str | None = None  # employment | b2b | None
+    details: tuple[str, ...] = ()  # range, seniority, gross/net, confidence and assumptions
+    source_url: str | None = None
 
     def line(self) -> str:
-        """For example "75,000 EUR gross/year", "26,000 PLN/month, B2B invoice excl. VAT",
-        "120 NZD/hour, contractor rate"."""
+        """For example "75,000 EUR gross/year" or "26,000 PLN/month, B2B invoice excl. VAT"."""
         amount = f"{int(round(self.amount)):,} {self.currency}"
         if self.period is None:
             return f"{amount}{' ' + self.basis if self.basis else ''} (period not stated)"
         if self.basis and "invoice" in self.basis:
             return f"{amount}/{self.period}, {self.basis}"
-        if self.contract == "contractor" and self.basis is None:
-            return f"{amount}/{self.period}, contractor rate"
         return f"{amount} {self.basis + '/' if self.basis else '/'}{self.period}".replace(" /", "/")
 
-    def to_json(self) -> str:
-        return json.dumps(self.__dict__, ensure_ascii=False)
 
-    @classmethod
-    def from_json(cls, raw: str) -> "SalaryRecommendation":
-        data = json.loads(raw)  # entries cached before `contract` existed stay readable
-        if data.get("basis") == "net B2B invoice":
-            data["basis"] = "B2B invoice excl. VAT"
-        return cls(**{k: data[k] for k in cls.__dataclass_fields__ if k in data})
-
-
-def _level_label(seniority: str) -> str:
-    return {"middle_plus": "Middle+", "lead": "Lead"}.get(seniority, seniority.capitalize())
+def _seniority_text(seniority: str) -> str:
+    if seniority == "unknown":
+        return "not stated in the vacancy"
+    return {"middle_plus": "Middle+", "lead": "Lead/Staff"}.get(seniority, seniority.capitalize()) + " (from the title)"
 
 
 def recommend_salary(estimate: SalaryEstimate, *, contract: str | None = None) -> SalaryRecommendation | None:
@@ -574,86 +591,55 @@ def recommend_salary(estimate: SalaryEstimate, *, contract: str | None = None) -
             return None  # no currency stated: never invented
         text = estimate.stated.text
         stated_basis = "gross" if _GROSS_TEXT.search(text) else "net" if _NET_TEXT.search(text) else None
+        details = (_STATED_KIND[estimate.stated.kind],
+                   f"Period: {_PERIOD_EN.get(period, period) if period else 'not stated by the employer'}.",
+                   f"Gross/net: {stated_basis or 'not stated by the employer'}.",
+                   "Confidence: high (stated by the employer).")
         return SalaryRecommendation(figure, currency, period or None, stated_basis, "employer",
-                                    f"Based on the employer's stated salary ({text}).")
+                                    f"Source: the employer's stated salary ({text}).", details=details)
     if any("not directly comparable" in n for n in estimate.notes):
         return None  # hourly / part-time / project terms: a full-time figure would mislead
     item = estimate.primary or (estimate.blended[1] if estimate.blended else None)
     if item is None or (contract in {"b2b", "employment"} and item_contract != contract):
         return None
-    when = item.source_date.isoformat() if item.source_date else "undated"
-    approximate = estimate.confidence == "low"
-    note = (f"Source: verified market benchmark{' (approximate)' if approximate else ''} — {estimate.market}, "
-            f"{_level_label(estimate.seniority)}; {item.source_title.split(' — ')[0]} ({when}).")
-    return SalaryRecommendation(figure, currency, period, _BASIS_LABEL.get(basis), "benchmark", note,
-                                contract=item_contract if item_contract in {"b2b", "employment"} else None)
-
-
-def approximate_request(estimate: SalaryEstimate, *, title: str, company: str | None, location: str | None,
-                        description: str, market=None) -> dict | None:
-    """Model input for one rough estimate, or None when no market (and so no currency) is known.
-
-    The currency is fixed here: the market's local currency, or USD/EUR as an explicit
-    estimation convention for worldwide or regional remote work. A requested period
-    (hourly/daily rate, part-time) is fixed too.
-    """
-    if market is None:
-        currency = COUNTRY_CURRENCY.get(estimate.country or "")
-        if currency is None or any("not directly comparable" in n for n in estimate.notes):
-            return None
-        contract = "b2b" if _B2B.search(f"{title}\n{description}") else "unknown"
-        return {"title": title, "company": company, "location": location, "country": estimate.market,
-                "market_kind": "country", "currency": currency, "seniority": _level_label(estimate.seniority),
-                "specialization": _FAMILY_LABEL[estimate.role_family], "contract_type": contract, "period": None,
-                "hours_per_week": None, "vacancy_excerpt": (description or "")[:1500]}
-    period = market.period
-    if market.part_time:
-        period = "hour"  # part-time: a rate (a monthly total only from a stated workload, computed afterwards)
-    elif market.kind != "country" and period is None:
-        period = "year" if market.contract == "employment" else "month"
-    return {"title": title, "company": company, "location": location, "country": market.label,
-            "market_kind": market.kind, "currency": market.currency, "seniority": _level_label(estimate.seniority),
-            "specialization": _FAMILY_LABEL[estimate.role_family], "contract_type": market.contract or "unknown",
-            "period": period, "hours_per_week": market.hours_per_week, "vacancy_excerpt": (description or "")[:1500]}
-
-
-def parse_approximate(raw: str, *, request: dict) -> SalaryRecommendation:
-    """Validate the model's JSON: the currency (and a requested period) must be what we asked for."""
-    data = json.loads(raw)
-    amount, period, basis = data.get("amount"), data.get("period"), data.get("basis")
-    if data.get("currency") != request["currency"]:
-        raise ValueError("currency differs from the vacancy market")
-    if not isinstance(amount, (int, float)) or amount <= 0 or period not in RATE_PERIODS:
-        raise ValueError("invalid amount or period")
-    if request.get("period") and period != request["period"]:
-        raise ValueError("period differs from the requested period")
-    contract = request.get("contract_type")
-    basis_label = {"gross": "gross", "net": "net", "b2b_net": "B2B invoice excl. VAT"}.get(basis)
-    if contract == "b2b":
-        basis_label = "B2B invoice excl. VAT"
-    elif contract == "contractor":
-        basis_label = None  # a contractor rate is never take-home income
-    kind = request.get("market_kind", "country")
-    if kind == "worldwide":
-        note = (f"Approximate international remote {'employment' if contract == 'employment' else 'contractor'} "
-                "estimate (USD as an estimation convention, not the employer's currency).")
-    elif kind == "region":
-        note = f"Approximate regional estimate — {request['country']} ({request['currency']} as a convention)."
+    when = item.source_date.isoformat() if item.source_date else "date not stated"
+    if estimate.blended:
+        mid, sen = estimate.blended
+        span = _range_line(sen, mid.median or (mid.low + mid.high) / 2, sen.median or (sen.low + sen.high) / 2)
+        range_text = f"Market range: {span} (Middle–Senior medians); {item.statistic}."
     else:
-        note = f"Approximate market estimate — {request['country']}."
-    hours = request.get("hours_per_week")
-    value, unit = float(amount), period
-    if period == "hour" and hours:
-        value, unit = float(amount) * hours * 52 / 12, "month"
-        note += f" Part-time {hours} h/week at about {_round(float(amount)):,.0f} {request['currency']}/hour."
-    return SalaryRecommendation(_round(value), request["currency"], unit, basis_label, "approximate", note,
-                                contract=contract if contract in {"employment", "b2b", "contractor"} else None)
+        range_text = f"Market range: {_range_line(item)}; {item.statistic}."
+    level = _seniority_text(estimate.seniority)
+    if estimate.seniority == "unknown" and item.seniority == "all":
+        level += "; the benchmark covers all levels"
+    details = (range_text, f"Seniority: {level}.",
+               *[n for n in estimate.notes if not n.startswith("Seniority not stated")],
+               *(["Assumption: " + n for n in estimate.notes if n.startswith("Seniority not stated")]),
+               f"Confidence: {estimate.confidence} (verified market benchmark, not this employer's salary band).")
+    note = (f"Source: {item.source_title} ({when}; verified {item.verified_at.isoformat()}) — {estimate.market}.")
+    return SalaryRecommendation(figure, currency, period, _BASIS_LABEL.get(basis), "benchmark", note,
+                                contract=item_contract if item_contract in {"b2b", "employment"} else None,
+                                details=details, source_url=item.source_url)
+
+
+def unavailable_reason(estimate: SalaryEstimate, *, market: str | None = None, contract: str | None = None) -> str:
+    """Why no salary expectation is given (no employer salary and no usable verified benchmark)."""
+    where = market or estimate.market or "this market"
+    if any("not directly comparable" in n for n in estimate.notes):
+        return (f"Reliable salary data is unavailable for {where}: hourly, part-time or project-based terms have "
+                "no verified rate benchmark. No salary expectation is suggested.")
+    terms = f" ({contract})" if contract else ""
+    return (f"Reliable salary data is unavailable for {where}{terms}: the vacancy states no salary and there is "
+            "no verified benchmark for this market, role and contract type. No salary expectation is suggested.")
 
 
 def format_recommendation(rec: SalaryRecommendation | None, *, title: str, reason: str | None = None) -> str:
-    """Compact Telegram HTML: the copyable figure and one context line."""
+    """Compact Telegram HTML: the copyable figure, the source line and the context lines."""
     def e(text: str) -> str:
         return html.escape(text, quote=False)
     if rec is None:
-        return f"💰 {e(title)}\n{e(reason or 'Not enough information for a salary expectation.')}"
-    return f"💰 {e(title)}\n<code>{e(rec.line())}</code>\n{e(rec.note)}"
+        return f"💰 {e(title)}\n{e(reason or 'Reliable salary data is unavailable. No salary expectation is suggested.')}"
+    source = e(rec.note)
+    if rec.source_url:
+        source = f'{source}\n<a href="{html.escape(rec.source_url)}">Benchmark source</a>'
+    return "\n".join([f"💰 {e(title)}", f"<code>{e(rec.line())}</code>", source, *(e(d) for d in rec.details)])
