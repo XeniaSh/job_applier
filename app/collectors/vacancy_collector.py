@@ -28,6 +28,11 @@ class NormalizedVacancy:
     # (e.g. Greenhouse custom-domain absolute_url -> job-boards.greenhouse.io).
     # Not used by to_analysis_text(), dedupe_key(), or vacancy_identity().
     original_url: str | None = None
+    # Aggregator listings only: the application is made on the employer's own site (the listing is not
+    # verified as the original posting), and the job posting's country names when the source states them.
+    # Not part of the analysis text, dedupe key or identity.
+    external_application: bool = False
+    posting_country: str | None = None
 
     def to_analysis_text(self) -> str:
         lines = [f"Title: {self.title}"]

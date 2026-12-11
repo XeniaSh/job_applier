@@ -3,6 +3,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 import json
+import re
 from pathlib import Path
 import time
 
@@ -18,6 +19,8 @@ class HabrDetail:
     status: str = "unavailable"
     checked_at: float = 0
     expired: bool = False
+    external_application: bool = False  # "Откликнуться у компании": the application is on the employer's site
+    country: str = ""  # JobPosting country names, comma separated
 
 
 class _StructuredData(HTMLParser):
@@ -52,6 +55,17 @@ def _postings(data, depth=0):
             yield from _postings(data["@graph"], depth + 1)
 
 
+def _countries(locations) -> list[str]:
+    names = []
+    for place in (locations if isinstance(locations, list) else [locations])[:10]:
+        address = place.get("address") if isinstance(place, dict) else None
+        country = address.get("addressCountry") if isinstance(address, dict) else None
+        name = country.get("name") if isinstance(country, dict) else country
+        if isinstance(name, str) and name.strip() and name.strip() not in names:
+            names.append(name.strip())
+    return names
+
+
 def parse_detail(html: str, external_id: str, *, now: float) -> HabrDetail:
     parser = _StructuredData()
     parser.feed(html)
@@ -77,7 +91,11 @@ def parse_detail(html: str, external_id: str, *, now: float) -> HabrDetail:
                 pass
             image = "<img" in raw.casefold() or "<picture" in raw.casefold()
             completeness = "FULL" if len(text) >= 160 and not image else ("PARTIAL" if text else "UNAVAILABLE")
-            return HabrDetail(text, completeness, "expired" if expired else ("image_content" if image else "text"), now, expired)
+            # The external-response link is only recorded, never followed (robots.txt disallows it).
+            external = bool(re.search(rf'"externalLink":"/vacancies/{external_id}/external_response"', html)
+                            or re.search(r"Откликнуться\s+у(?:&nbsp;|\s|\xa0)+компании", html))
+            return HabrDetail(text, completeness, "expired" if expired else ("image_content" if image else "text"), now,
+                              expired, external, ", ".join(_countries(job.get("jobLocation"))))
     return HabrDetail(status="no_matching_jobposting", checked_at=now)
 
 
@@ -104,7 +122,8 @@ class HabrDetailClient:
                 detail = HabrDetail(**value)
                 if (detail.completeness in {"FULL", "PARTIAL", "UNAVAILABLE"}
                         and isinstance(detail.text, str) and isinstance(detail.status, str)
-                        and isinstance(detail.checked_at, (int, float)) and isinstance(detail.expired, bool)):
+                        and isinstance(detail.checked_at, (int, float)) and isinstance(detail.expired, bool)
+                        and isinstance(detail.external_application, bool) and isinstance(detail.country, str)):
                     self.entries[key] = detail
         except (OSError, ValueError, TypeError, AttributeError):
             self.entries = {}

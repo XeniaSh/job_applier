@@ -13,6 +13,8 @@ def card_display_sections(evaluation, *, feasibility=None) -> tuple[list[str], l
     warnings: list[str] = []
     if getattr(evaluation, "resume_selection_warning", None):
         warnings.append(evaluation.resume_selection_warning)
+    if getattr(evaluation, "application_language_note", None):
+        warnings.append(evaluation.application_language_note)
     unverified = feasibility is not None and feasibility.unverified_restriction_flags
     if unverified:
         warnings.append("Some cached/extracted restriction flags are unverified; confirm employment eligibility")

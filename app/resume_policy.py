@@ -671,17 +671,34 @@ def _research_profile(market: str, profiles, *, is_ai: bool):
 def _russian_application(signals: ResumePolicyInput) -> bool:
     if signals.application_language:
         return signals.application_language.casefold() in {"ru", "russian", "русский"}
-    description = "\n".join(line for line in signals.description.splitlines()
-        if not re.match(r"\s*(?:company|location|url|source|external[_ ]id|published(?:_at)?|employment)\s*:", line, re.I))
-    text = " ".join((signals.title, description, *signals.responsibilities))
-    if re.search(r"(?:resume|cv|application)\s+(?:must be |in )*(?:english)|резюме\s+на\s+английском", text, re.I):
-        return False
-    if re.search(r"(?:resume|cv|application)\s+(?:must be |in )*russian|резюме\s+на\s+русском", text, re.I):
-        return True
+    from app.application_language import content_language, explicit_application_language, posting_text
+    text = " ".join((signals.title, posting_text(signals.description), *signals.responsibilities))
+    explicit = explicit_application_language(text)
     # The posting's own language is evidence; country/company/candidate facts are not.
-    cyrillic = len(re.findall(r"[а-яё]", text, re.I))
-    letters = len(re.findall(r"[^\W\d_]", text))
-    return cyrillic >= 40 and cyrillic / max(letters, 1) >= .2
+    return explicit == "ru" if explicit else content_language(text) == "ru"
+
+
+_CANONICAL_VARIANT = re.compile(r"^(java|ai|fintech)_backend(?:_(nz|ru))?$")
+
+
+def localize_resume_variant(variant_id: str, language: str, profiles: Sequence[ProfileMetadata] | None = None):
+    """The same specialization's resume for the application language: Russian market for "ru", the
+    international one otherwise. Returns (variant id, warning, note), or None when nothing changes
+    (already in that market, a New Zealand or research resume, or an unknown profile)."""
+    normalized = normalize_resume_variant_id(variant_id) or variant_id
+    profile = next((p for p in profiles or () if p.id == variant_id or p.id == normalized), None)
+    if profile is not None:
+        specialization, market = profile.specialization, profile.market
+    else:
+        match = _CANONICAL_VARIANT.match(normalized)
+        if not match:
+            return None
+        specialization, market = match.group(1), {"nz": "nz", "ru": "ru"}.get(match.group(2) or "", "international")
+    target = "ru" if language == "ru" else "international"
+    if market == target or market not in {"ru", "international"} or specialization not in {"java", "ai", "fintech"}:
+        return None
+    variant, warning, note = _profile_for_dimensions(specialization, target, profiles)
+    return variant.value, warning, note
 
 
 def _financial_role(signals: ResumePolicyInput) -> bool:

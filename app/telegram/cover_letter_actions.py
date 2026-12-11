@@ -93,9 +93,13 @@ def detect_language(text: str) -> str:
 
 
 def default_language(vacancy: CoverLetterVacancy, supplied: str | None) -> str:
-    """Russian for HH and Russian-language descriptions, English for English ones."""
+    """The pasted description's language; else the resolved application language (which may differ from an
+    aggregator listing's language); else Russian for HH and Russian descriptions, English for English ones."""
     if supplied and supplied.strip():
         return detect_language(supplied)
+    resolved = getattr(vacancy.evaluation, "application_language", "") if vacancy.evaluation is not None else ""
+    if resolved in {"ru", "en"}:
+        return resolved
     if vacancy.description.strip():
         return detect_language(vacancy.description)
     if vacancy.source == "hh-email":

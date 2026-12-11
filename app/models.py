@@ -224,6 +224,9 @@ class VacancyEvaluation(BaseModel):
     work_authorization_requirement: str = "unknown"
     language_requirements: list[str] = Field(default_factory=list)
     location_restrictions: list[str] = Field(default_factory=list)
+    # Resolved language of the employer's application ("ru"/"en"; empty: decided from the vacancy text).
+    application_language: str = ""
+    application_language_note: str | None = None  # set when that language is not verified
 
 
 class CoverLetterResult(BaseModel):

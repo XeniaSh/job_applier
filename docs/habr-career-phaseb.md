@@ -270,3 +270,26 @@ changed coverage can legitimately reanalyze an unsent posting. Source batches
 share the existing analysis budget and collection worker; no global scheduling
 or starvation guarantee was added. Country/entity and client/domain questions
 remain manual, with no immigration inference or submission path.
+
+## Application language (2026-12-11)
+
+The application language is resolved from the employer's application, not from the listing that found it
+(`app/application_language.py`), in this order: an explicit resume/application-language requirement; the
+verified original employer posting or form; the original vacancy content; the aggregator listing as a
+fallback. A company name, a foreign domain or an English title alone is never evidence.
+
+Most Habr vacancies are applied for on Habr ("Откликнуться"), so the listing is the employer's own text and
+its language is used, as before. When the page offers "Откликнуться у компании" (`externalLink`
+`/vacancies/<id>/external_response`), the application is on the employer's site and Habr may show a
+translated listing. The detail parser records that flag and the JobPosting country; the redirect itself is
+never followed (robots.txt disallows `/vacancies/*/external_response`). For such a vacancy:
+
+- a Russian listing for a job outside Russian-language countries assumes English (unverified);
+- otherwise the listing language is kept (unverified);
+- the card shows "Application language not verified…" and Other profile stays available;
+- the resume switches between the Russian and international resume of the same specialization (New
+  Zealand and research resumes are never switched), and the cover letter defaults to that language
+  (a pasted description still decides the letter language).
+
+The analysis text and cache key are unchanged, so cached analyses are re-resolved without an LLM call.
+The Telegram interface language is separate and unchanged.

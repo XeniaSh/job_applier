@@ -10,6 +10,7 @@ import time
 from pydantic import BaseModel, ConfigDict, Field
 import yaml
 
+from app.application_language import apply_application_language
 from app.collectors.habr_details import HabrDetailClient
 from app.collectors.habr_rss import PREFILTER_TRACKS, HabrRSSConfig, canonical_habr_url, collect_rss, evaluate_record
 from app.collectors.vacancy_collector import NormalizedVacancy
@@ -178,6 +179,11 @@ class HabrDiscovery:
                 raise
             self.outcome["newly_analyzed"] += 1
         evaluation = apply_cached_technical_evidence(vacancy, evaluation)
+        # The Habr listing is not the application when it happens on the employer's site (often a translation).
+        evaluation = apply_application_language(
+            evaluation, text=vacancy.description, external_application=vacancy.external_application,
+            posting_country=vacancy.posting_country,
+            profiles=getattr(getattr(analyzer, "_resume_profiles", None), "profiles", None))
         policy = habr_policy(vacancy, evaluation, self.constraints)
         selection = select_delivery(vacancy, evaluation, policy.feasibility, recommendation=policy.recommendation)
         if not cached:
@@ -280,7 +286,9 @@ class HabrDiscovery:
                     if detail.text:
                         description += "\nPublished vacancy description:\n" + detail.text
                     enriched = replace(vacancy, description=description,
-                                       content_completeness="FULL" if detail.completeness == "FULL" else "PARTIAL")
+                                       content_completeness="FULL" if detail.completeness == "FULL" else "PARTIAL",
+                                       external_application=detail.external_application,
+                                       posting_country=detail.country or None)
                     if excluded_domain_reason(company=enriched.company or "", source="habr", text=description, policy=policy):
                         domain_excluded += 1
                         continue
