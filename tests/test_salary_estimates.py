@@ -401,6 +401,13 @@ def test_approved_benchmarks_keep_their_source_basis():
     java = by_id["ru-java-backend-senior"]
     assert (java.low, java.median, java.high, java.sample_size) == (310833, 380000, 450833, 341)
     assert "locations%5B%5D=ct_444" in java.source_url and "in Russia" in java.statistic
+    for item_id, values in (("ru-backend-senior", (285000, 351666, 431666, 1766)),
+                            ("ru-backend-middle", (162500, 224545, 291666, 2667))):
+        backend = by_id[item_id]
+        assert (backend.low, backend.median, backend.high, backend.sample_size) == values
+        assert "locations%5B%5D=ct_444" in backend.source_url and "in Russia" in backend.statistic
+        assert (backend.tax_basis, backend.compensation, backend.verified_at) == (
+            "unspecified", "total_income_incl_bonus", date(2026, 12, 12))
     # Not approved: Kazakhstan, Uzbekistan, ML developer substitutes, contractor rates.
     assert not {b.country for b in REGISTRY.benchmarks} & {"KZ", "UZ"}
     assert not any("ML" in b.source_title or "ml-engineer" in b.source_url for b in REGISTRY.benchmarks)

@@ -143,7 +143,7 @@ benchmarks:
     verified_at: 2026-12-04
 
   # --- Russia: Habr Career salary calculator, user-reported total income (salary + bonus)
-  # Java entries re-observed with the calculator's Russia filter (locations ct_444) on 2026-12-12.
+  # Re-observed with the calculator's Russia filter (locations ct_444) on 2026-12-12.
   - id: ru-java-backend-senior
     country: RU
     market: Russia
@@ -194,16 +194,16 @@ benchmarks:
     period: month
     tax_basis: unspecified
     compensation: total_income_incl_bonus
-    low: 273416
-    high: 426666
-    median: 346666
-    sample_size: 2129
-    statistic: 25th-75th percentile of user-reported total monthly income (salary + bonus), Senior backend (all stacks), rolling 6 months; gross/net not stated by the source
-    source_title: Habr Career salary calculator — Бэкенд разработчик
-    source_url: https://career.habr.com/salaries?spec_aliases%5B%5D=backend
+    low: 285000
+    high: 431666
+    median: 351666
+    sample_size: 1766
+    statistic: 25th-75th percentile of user-reported total monthly income (salary + bonus), Senior backend (all stacks) in Russia (respondents' self-assessed level); gross/net and the collection window are not stated by the source
+    source_title: Habr Career salary calculator — Бэкенд-разработчик в России
+    source_url: https://career.habr.com/salaries?spec_aliases%5B%5D=backend&locations%5B%5D=ct_444
     source_date: null
     source_edition: live salary calculator
-    verified_at: 2026-12-04
+    verified_at: 2026-12-12
   - id: ru-backend-middle
     country: RU
     market: Russia
@@ -214,16 +214,16 @@ benchmarks:
     period: month
     tax_basis: unspecified
     compensation: total_income_incl_bonus
-    low: 150478
+    low: 162500
     high: 291666
-    median: 216750
-    sample_size: 3201
-    statistic: 25th-75th percentile of user-reported total monthly income (salary + bonus), Middle backend (all stacks), rolling 6 months; gross/net not stated by the source
-    source_title: Habr Career salary calculator — Бэкенд разработчик
-    source_url: https://career.habr.com/salaries?spec_aliases%5B%5D=backend
+    median: 224545
+    sample_size: 2667
+    statistic: 25th-75th percentile of user-reported total monthly income (salary + bonus), Middle backend (all stacks) in Russia (respondents' self-assessed level); gross/net and the collection window are not stated by the source
+    source_title: Habr Career salary calculator — Бэкенд-разработчик в России
+    source_url: https://career.habr.com/salaries?spec_aliases%5B%5D=backend&locations%5B%5D=ct_444
     source_date: null
     source_edition: live salary calculator
-    verified_at: 2026-12-04
+    verified_at: 2026-12-12
 
   # Applied AI engineering (Habr specialisation "AI-инженер (LLM-приложения и агенты)"), Russia filter.
   # Senior is not included: 13 responses. ML developer data is never used for applied AI.
