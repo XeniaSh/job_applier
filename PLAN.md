@@ -83,7 +83,7 @@ not state gross/net (Habr Career, Russia) is market data for information only, w
 figure. Permanent salaries are never converted into contractor, day or hourly rates. Added: Robert
 Half 2026 NZ (Software Developer, Senior Software Developer, AI Engineer) and AU (Java Developer, Senior
 Java Developer, AI Engineer) gross base salaries; Habr Career Russia Middle applied AI engineer (low
-confidence); Russian Java entries re-observed with the Russia filter. Kazakhstan, Uzbekistan and
+confidence); Russian Java and general-backend entries re-observed with the Russia filter. Kazakhstan, Uzbekistan and
 contractor rates stay without estimates. See [salary estimates](docs/salary-estimates.md).
 
 ## P1 — Applied AI framework gaps and application language (2026-12-11)
