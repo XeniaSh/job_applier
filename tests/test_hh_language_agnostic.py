@@ -26,7 +26,7 @@ from app.company_watch.hh_route import (
     normalize_search_query,
     route_hh_vacancy,
 )
-from app.company_watch.manual_review import QUOTA_STATE_KEY, ManualReviewQuota
+from app.company_watch.manual_review import QUOTA_STATE_KEY
 from app.models import Decision, VacancyExtraction
 from app.requirement_evidence import internal_only, language_agnostic_requirement, proprietary_languages
 from app.requirement_matcher import compare_requirements
@@ -147,8 +147,9 @@ def _cycle(env, vacancies, lane):
 
 
 def _lane(env, clock=lambda: 1_800_000_000.0):
-    quota = ManualReviewQuota(env.deliveries, limit=2, state_key=HH_LANGUAGE_AGNOSTIC_QUOTA_KEY,
-                              timezone_name="Pacific/Auckland", clock=clock)
+    quota = cli._hh_language_agnostic_quota(env.deliveries, limit=2, timezone_name="Pacific/Auckland",  # noqa: SLF001
+                                            clock=clock)
+    assert quota.limit == 2 and quota.carryover_limit == 1
     return cli.HHLanguageAgnosticLane(QUERIES, quota)
 
 
@@ -168,6 +169,7 @@ def test_at_most_two_language_agnostic_cards_per_day_without_using_other_quotas(
     assert decisions["ru-4"] == HH_CHECK_MANUALLY and decisions["ru-5"] == "RETAIN"
     assert list(decisions.values()).count("RETAIN") == 2  # the third generic card and the ordinary-search card
     assert env.deliveries.get_state(QUOTA_STATE_KEY) is None  # LinkedIn general quota untouched
+    assert len(json.loads(env.deliveries.get_state(HH_LANGUAGE_AGNOSTIC_QUOTA_KEY))["identities"]) == 2  # own ledger
     # The next cycle on the same day sends no further language-agnostic card.
     _cycle(env, [_vacancy("Developer", external_id="ru-6")], lane)
     assert len(env.sent) == 3
@@ -363,3 +365,88 @@ def test_mpl_through_the_full_analyzer_is_a_potential_match_without_paid_calls(t
     assert evaluation.decision == Decision.POTENTIAL_MATCH
     assert evaluation.technical_blockers == [] and evaluation.technical_review_points == []
     assert not any("mpl" in gap.casefold() for gap in evaluation.gaps)
+
+
+# --- carry-over: cards kept by an exhausted limit are offered again on later days --------------------------------
+
+DAY = 86400
+
+
+class _Clock:
+    def __init__(self):
+        import time
+        self.now = time.time()
+
+    def __call__(self):
+        return self.now
+
+
+def _backlog(env, lane, clock):
+    from types import SimpleNamespace
+    settings = SimpleNamespace(linkedin_manual_review_lookback_days=7, resume_profiles_path="absent.yaml")
+    return cli._run_hh_language_agnostic_backlog(settings=settings, deliveries=env.deliveries,  # noqa: SLF001
+                                                 telegram_client=env, chat_id="general-chat", lane=lane, clock=clock)
+
+
+def _sent_ids(env):
+    return [card.external_id for card in env.sent]
+
+
+def _over_quota_day(env, clock):
+    lane = _lane(env, clock=clock)
+    _cycle(env, [_vacancy("Разработчик", external_id="ru-1"), _vacancy("Программист", external_id="ru-2"),
+                 _vacancy("Software Developer", external_id="ru-3"), _vacancy("Developer", external_id="ru-4"),
+                 _vacancy("Разработчик", query=ORDINARY_QUERY, external_id="ru-5")], lane)
+    assert len(env.sent) == 2
+    return lane
+
+
+def test_cards_over_the_limit_are_offered_on_later_days_within_the_carry_over_cap(tmp_path, monkeypatch):
+    env, clock = _Env(tmp_path, monkeypatch), _Clock()
+    lane = _over_quota_day(env, clock)
+    assert _backlog(env, lane, clock)["sent"] == 0  # same day: the limit is exhausted
+    clock.now += DAY
+    counts = _backlog(env, lane, clock)
+    assert counts["sent"] == 1 and counts["kept"] == 1  # carry-overs use at most one of the two slots
+    assert len(env.sent) == 3 and "ru-5" not in _sent_ids(env)  # ordinary-search generic titles stay retained
+    assert env.sent[-1].employment_route == HH_LANGUAGE_AGNOSTIC_ROUTE
+    clock.now += DAY
+    assert _backlog(env, lane, clock)["sent"] == 1
+    assert len(set(_sent_ids(env))) == len(env.sent) == 4  # never re-sent
+    clock.now += DAY
+    assert _backlog(env, lane, clock) == {"sent": 0, "kept": 0, "failed": 0}
+
+
+def test_a_fresh_card_keeps_a_slot_the_day_carry_overs_are_waiting(tmp_path, monkeypatch):
+    env, clock = _Env(tmp_path, monkeypatch), _Clock()
+    lane = _over_quota_day(env, clock)
+    clock.now += DAY
+    _backlog(env, lane, clock)  # one carry-over
+    _cycle(env, [_vacancy("Разработчик", external_id="ru-9")], lane)  # a fresh card still finds a slot
+    assert _sent_ids(env)[-1] == "ru-9" and len(lane.quota.used()) == 2
+
+
+def test_carry_overs_expire_with_the_freshness_window(tmp_path, monkeypatch):
+    env, clock = _Env(tmp_path, monkeypatch), _Clock()
+    lane = _over_quota_day(env, clock)
+    clock.now += 8 * DAY
+    assert _backlog(env, lane, clock)["sent"] == 0
+
+
+def test_carry_overs_respect_user_decisions(tmp_path, monkeypatch):
+    env, clock = _Env(tmp_path, monkeypatch), _Clock()
+    lane = _over_quota_day(env, clock)
+    for external_id in ("ru-3", "ru-4"):
+        env.deliveries.mark_history_status(source=SOURCE, external_id=external_id, status="SKIPPED")
+    clock.now += DAY
+    assert _backlog(env, lane, clock)["sent"] == 0
+
+
+def test_a_failed_carry_over_send_returns_the_slot(tmp_path, monkeypatch):
+    env, clock = _Env(tmp_path, monkeypatch), _Clock()
+    lane = _over_quota_day(env, clock)
+    clock.now += DAY
+    env.fail = True
+    assert _backlog(env, lane, clock)["failed"] >= 1 and lane.quota.used() == []
+    env.fail = False
+    assert _backlog(env, lane, clock)["sent"] == 1

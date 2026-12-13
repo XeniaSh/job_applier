@@ -3979,6 +3979,15 @@ def run_pipeline(
                         )
                     except Exception as exc:  # noqa: BLE001 - never blocks the cycle or other sources
                         _run_log(f"Research review failed: {type(exc).__name__}", component="main")
+                    try:  # language-agnostic HH cards kept by an exhausted daily limit (own ledger)
+                        hh_backlog = _run_hh_language_agnostic_backlog(
+                            settings=settings, deliveries=deliveries, telegram_client=telegram_client,
+                            chat_id=_telegram_destination_chat_id(settings), lane=hh_language_agnostic)
+                        if any(hh_backlog.values()):
+                            _run_log("HH language-agnostic backlog: " + " ".join(
+                                f"{key}={value}" for key, value in hh_backlog.items()), component="main")
+                    except Exception as exc:  # noqa: BLE001 - never blocks the cycle or other sources
+                        _run_log(f"HH language-agnostic backlog failed: {type(exc).__name__}", component="main")
                     _log_delivery_decisions(pipeline_result, manual_report, nz_report, research_report)
                     for pending_source in sorted(_PENDING_SOURCES):
                         pending_counts = pending_store.counts(pending_source)
@@ -5204,9 +5213,112 @@ def _hh_language_agnostic_lane(settings: Settings, deliveries) -> HHLanguageAgno
         return None
     if not queries:
         return None
-    return HHLanguageAgnosticLane(queries, ManualReviewQuota(
-        deliveries, limit=limit, state_key=HH_LANGUAGE_AGNOSTIC_QUOTA_KEY,
-        timezone_name=settings.linkedin_manual_review_timezone))
+    return HHLanguageAgnosticLane(queries, _hh_language_agnostic_quota(
+        deliveries, limit=limit, timezone_name=settings.linkedin_manual_review_timezone))
+
+
+def _hh_language_agnostic_quota(deliveries, *, limit: int, timezone_name: str,
+                                clock: Callable[[], float] = time.time) -> ManualReviewQuota:
+    """The lane's own ledger. Carry-overs (first seen before the current NZ day) may use at most half of the
+    slots, so a fresh card always finds one; fresh cards may use every slot."""
+    return ManualReviewQuota(deliveries, limit=limit, state_key=HH_LANGUAGE_AGNOSTIC_QUOTA_KEY,
+                             timezone_name=timezone_name, clock=clock, carryover_limit=max(1, limit // 2))
+
+
+def _hh_vacancy_from_prepare_cache(row: dict) -> NormalizedVacancy | None:
+    """Rebuild a stored HH title-only snapshot; None when it does not reproduce the routed card."""
+    try:
+        saved = json.loads(row.get("vacancy_json") or "{}")
+    except ValueError:
+        return None
+    if not isinstance(saved, dict) or not row.get("title") or not isinstance(saved.get("description_hash"), str):
+        return None
+    vacancy = NormalizedVacancy(
+        source=HH_SOURCE, external_id=str(row["external_id"]), title=str(row["title"]), company=row.get("company"),
+        location=row.get("location"), employment=None, description="", url=str(row.get("url") or saved.get("url") or ""),
+        published_at=saved.get("received_at") or row.get("received_at"), snippet=row.get("snippet"),
+        alert_query=row.get("alert_query"), raw_text_preview=row.get("visible_text") or saved.get("visible_text"),
+        content_completeness=row.get("content_completeness") or saved.get("content_completeness") or "MINIMAL")
+    return vacancy if vacancy_description_hash(vacancy) == saved["description_hash"] else None
+
+
+def _run_hh_language_agnostic_backlog(
+    *, settings: Settings, deliveries, telegram_client, chat_id: str, lane: HHLanguageAgnosticLane | None,
+    clock: Callable[[], float] = time.time,
+) -> dict[str, int]:
+    """Offer language-agnostic HH cards kept by an exhausted daily limit again on later days.
+
+    Only stored title-only snapshots first seen within the manual-review lookback window are candidates; each
+    is routed again with the current rules (no LLM). Delivered, Applied and Skipped identities are never
+    offered again. Fresh cards come first (newest first), then carry-overs within the carry-over cap.
+    """
+    counts = {"sent": 0, "kept": 0, "failed": 0}
+    if lane is None or lane.quota.remaining() <= 0:
+        return counts
+    quota = lane.quota
+    try:
+        constraints = load_candidate_constraints()
+    except CandidateConstraintsLoadError:
+        return counts  # fail closed: hard exclusions cannot be applied
+    companies, policy = _priority_companies(), load_domain_policy()
+    try:
+        resume_profiles = _load_configured_resume_profiles(settings)
+    except Exception:  # noqa: BLE001 - the card then carries the default resume recommendation
+        resume_profiles = None
+    since = clock() - settings.linkedin_manual_review_lookback_days * 86400
+    used = set(quota.used())
+    candidates: list[tuple[int, float, PipelineItem]] = []
+    for external_id in deliveries.list_prepare_cache_ids_since(
+            HH_SOURCE, datetime.fromtimestamp(since, tz=timezone.utc).isoformat()):
+        identity = f"{HH_SOURCE}:{external_id}"
+        if identity in used or deliveries.get_message_ref(source=HH_SOURCE, external_id=external_id, chat_id=chat_id):
+            continue
+        if deliveries.get_history_status(HH_SOURCE, external_id) in {STATUS_APPLIED, STATUS_SKIPPED}:
+            continue
+        first_seen_at = deliveries.get_history_first_seen(HH_SOURCE, external_id)
+        try:
+            first_seen = datetime.fromisoformat((first_seen_at or "").replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if first_seen.tzinfo is None:
+            first_seen = first_seen.replace(tzinfo=timezone.utc)
+        if first_seen.timestamp() < since:
+            continue  # outside the freshness window
+        vacancy = _hh_vacancy_from_prepare_cache(deliveries.get_prepare_cache(HH_SOURCE, external_id) or {})
+        if vacancy is None or not from_language_agnostic_search(vacancy, lane.queries):
+            continue
+        result = route_hh_vacancy(
+            vacancy, constraints=constraints, company=companies.get((vacancy.company or "").casefold()),
+            domain_reason=excluded_domain_reason(company=vacancy.company or "", source=vacancy.source,
+                                                 text=vacancy.description or "", policy=policy),
+            profiles=resume_profiles.profiles if resume_profiles is not None else None, language_agnostic_search=True)
+        if result.lane != "language_agnostic" or result.evaluation is None:
+            continue
+        item = PipelineItem(
+            source=HH_SOURCE, vacancy=vacancy, identity=identity, storage_source=HH_SOURCE,
+            storage_external_id=external_id, analysis_result=result.evaluation, feasibility=result.feasibility,
+            recommendation=result.recommendation, delivery_selection=result.selection, telegram_eligible=True,
+            manual_review=True, manual_review_route=HH_LANGUAGE_AGNOSTIC_ROUTE,
+            manual_review_info=HH_LANGUAGE_AGNOSTIC_INFO, manual_review_note=HH_LOCATION_NOTE)
+        fresh = quota.local_day_of(first_seen_at) == quota.day()
+        candidates.append((0 if fresh else 1, -first_seen.timestamp(), item))
+    candidates.sort(key=lambda entry: entry[:2])
+    for rank, _, item in candidates:
+        fresh = rank == 0
+        if quota.remaining() <= 0 or (not fresh and quota.remaining_carryover() <= 0):
+            counts["kept"] += 1
+            continue
+        if not quota.reserve(item.identity, carryover=not fresh):
+            counts["kept"] += 1
+            continue
+        _deliver_pipeline_items(pipeline=PipelineResult(items=[item]), deliveries=deliveries,
+                                telegram_client=telegram_client, chat_id=chat_id)
+        if item.telegram_delivered:
+            counts["sent"] += 1
+        else:
+            quota.release(item.identity)  # failed or raced with a delivery/user decision: the slot returns
+            counts["failed"] += 1
+    return counts
 
 
 def _route_hh_item(item: PipelineItem, vacancy: NormalizedVacancy, *, companies, analyzer,
