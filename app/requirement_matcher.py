@@ -5,7 +5,14 @@ from dataclasses import dataclass, field
 
 from app.models import Decision, VacancyExtraction
 from app.skills_profile_loader import CandidateSkillsProfile
-from app.requirement_evidence import LANGUAGES, resolve_requirement_logic, technical_scope
+from app.requirement_evidence import (
+    LANGUAGES,
+    internal_only,
+    language_agnostic_requirement,
+    proprietary_languages,
+    resolve_requirement_logic,
+    technical_scope,
+)
 from app.title_rules import (
     domain_mismatch_title_hits,
     genuine_backend_title_hits,
@@ -189,18 +196,53 @@ TECHNOLOGY_SYNONYMS = {
     **dict.fromkeys(("llm", "llms", "llm api", "llm apis", "llm integration", "llm integrations", "openai api",
                      "large language models", "large language model", "llm-based applications"), "llm integration"),
     **dict.fromkeys(("rag", "retrieval augmented generation", "retrieval-augmented generation"), "rag"),
+    # Generic language requirements ("any object-oriented language"): a named language is evidence for them.
+    **dict.fromkeys(("object-oriented programming", "object oriented programming", "object-oriented language",
+                     "object-oriented languages", "object-oriented programming language", "oop language", "oop"),
+                    "object-oriented programming"),
+    **dict.fromkeys(("any programming language", "general-purpose programming language",
+                     "general purpose programming language"), "general-purpose programming language"),
+    # Generic fundamentals, matched only as a whole item (never inside "neural networks" or "discrete mathematics").
+    **dict.fromkeys(("databases", "database", "database systems", "dbms"), "databases"),
+    **dict.fromkeys(("mathematics", "math", "maths", "mathematical background", "mathematical foundations",
+                     "mathematical skills", "strong mathematical background", "good mathematical background"),
+                    "mathematics"),
+    **dict.fromkeys(("networking", "computer networks", "networks", "network fundamentals", "networking fundamentals",
+                     "networking basics", "network protocols", "computer networking"), "networking"),
+    **dict.fromkeys(("tcp ip", "tcp", "sockets", "socket programming", "network programming",
+                     "low-level networking", "low level networking"), "low-level network programming"),
+    **dict.fromkeys(("http", "https", "http protocol"), "http"),
 }
 # Bare words that are matched only as a whole skill item, never inside a longer phrase.
-_EXACT_ONLY_SYNONYMS = {"rest", "spring", "restful"}
+_EXACT_ONLY_SYNONYMS = {"rest", "spring", "restful", "oop", "databases", "database", "database systems", "dbms",
+                        "mathematics", "math", "maths", "mathematical background", "mathematical foundations",
+                        "mathematical skills", "strong mathematical background", "good mathematical background",
+                        "networking", "computer networks", "networks", "network fundamentals",
+                        "networking fundamentals", "networking basics", "network protocols", "computer networking",
+                        "tcp ip", "tcp", "sockets", "socket programming", "network programming",
+                        "low-level networking", "low level networking", "http", "https", "http protocol"}
 # One-way implications: specific experience covers the general skill, never the reverse
 # (relational database experience is not MySQL expertise; Spring is not Spring Boot).
 SKILL_IMPLICATIONS = {
     "spring boot": ("spring",),
     "hibernate": ("jpa",),
-    "postgresql": ("sql", "relational databases"),
-    "oracle": ("sql", "relational databases"),
-    "mysql": ("sql", "relational databases"),
+    "postgresql": ("sql", "relational databases", "databases"),
+    "oracle": ("sql", "relational databases", "databases"),
+    "mysql": ("sql", "relational databases", "databases"),
+    "mongodb": ("databases",),
+    # A verified object-oriented language at the required strength covers "any object-oriented language".
+    "java": ("object-oriented programming", "general-purpose programming language"),
+    "kotlin": ("object-oriented programming", "general-purpose programming language"),
+    # Mathematical foundations from scientific numerical work, at that work's verified level (academic:
+    # general or practical requirements, never commercial, years or advanced mathematics).
+    "numerical modelling": ("mathematics",),
+    "numerical modeling": ("mathematics",),
+    "scientific computing": ("mathematics",),
+    "rest api": ("http",),
 }
+# Application-level protocols and distributed service integrations: evidence for a generic networking
+# requirement (partial only), never for low-level network programming (sockets, TCP/IP stacks).
+APPLICATION_NETWORKING_EVIDENCE = ("rest api", "http", "grpc", "soap", "kafka", "ibm mq", "rabbitmq", "microservices")
 
 
 def _canonicalize(raw_skill: str, aliases: dict[str, str]) -> str:
@@ -625,6 +667,21 @@ def compare_requirements(
     if "golang" in verified_languages:
         verified_languages.add("go")
     extraction = resolve_requirement_logic(extraction, present_skills | verified_languages, requirement_text)
+    # Explicitly language-agnostic vacancies: the generic language requirement is a requirement even when the
+    # extraction lost it; an employer's own language without a prior-experience requirement is not a gap; and
+    # technologies the employer only says it uses are not requirements of the candidate.
+    agnostic_skill = language_agnostic_requirement(vacancy_text)
+    if agnostic_skill is not None:
+        own_languages = proprietary_languages(vacancy_text)
+        mandatory = [m for m in extraction.mandatory_skills if _canonicalize(m, aliases) not in own_languages]
+        optional = [o for o in extraction.optional_skills if _canonicalize(o, aliases) not in own_languages]
+        internal = [m for m in mandatory if _canonicalize(m, aliases) not in {agnostic_skill, *JVM_EVIDENCE_TERMS}
+                    and internal_only(_canonicalize(m, aliases), vacancy_text)]
+        mandatory = [m for m in mandatory if m not in internal]
+        if agnostic_skill not in {_canonicalize(m, aliases) for m in mandatory}:
+            mandatory.append(agnostic_skill)
+        extraction = extraction.model_copy(update={"mandatory_skills": mandatory,
+                                                    "optional_skills": [*optional, *internal]})
     technical_blockers, technical_review_points = technical_scope(
         title=vacancy_title or "", role_type=extraction.role_type, text=vacancy_text or " ".join(extraction.responsibilities),
         mandatory=extraction.mandatory_skills, present=present_skills, experience=experience,
@@ -654,6 +711,9 @@ def compare_requirements(
         outcome = "yes" if canonical_skill in present_skills else verified(canonical_skill)
         if outcome == "yes" and years_unverified(canonical_skill):
             outcome = "partial"
+        if canonical_skill == "networking" and outcome not in {"yes", "partial"} and any(
+                term in present_skills or verified(term) == "yes" for term in APPLICATION_NETWORKING_EVIDENCE):
+            outcome = "partial"  # application-level protocols and integrations, not low-level networking
         if outcome == "yes":
             matched_mandatory.append(canonical_skill)
             matched_score += weight
@@ -703,8 +763,11 @@ def compare_requirements(
     has_conflicting_stack = _contains_any(evidence_text, NON_JVM_BACKEND_STACK_TERMS)
     has_backend_signal = _contains_any(evidence_text, BACKEND_SIGNAL_TERMS)
 
+    # An explicitly language-agnostic requirement met by a verified language needs no Java in the vacancy.
+    language_agnostic = (agnostic_skill is not None and agnostic_skill in matched_mandatory
+                         and not technical_blockers)
     # Strong requires explicit positive JVM evidence (not for research software roles).
-    if decision == Decision.STRONG_MATCH and not has_jvm_evidence and not research:
+    if decision == Decision.STRONG_MATCH and not has_jvm_evidence and not research and not language_agnostic:
         decision = Decision.POTENTIAL_MATCH
     # Missing Java/JVM evidence is uncertainty, not rejection.
     if (decision == Decision.IGNORE and not has_conflicting_stack and has_backend_signal and has_jvm_evidence
@@ -714,7 +777,8 @@ def compare_requirements(
 
     if "spring boot" in seen_mandatory and "spring boot" not in matched_all:
         decision = _apply_cap(decision, Decision.POTENTIAL_MATCH)
-    if core_skills and not research:
+    # A met language-agnostic requirement is met through a verified core language (Java/Kotlin).
+    if core_skills and not research and not language_agnostic:
         missing_core = [skill for skill in core_skills if skill in seen_mandatory and skill not in matched_all]
         if len(missing_core) == len([skill for skill in core_skills if skill in seen_mandatory]):
             decision = _apply_cap(decision, Decision.POTENTIAL_MATCH)
@@ -759,7 +823,9 @@ def compare_requirements(
     if has_conflicting_stack and not has_jvm_evidence:
         if conflicting and not stack_supported:
             decision = Decision.IGNORE
-        elif not research:  # stack terms only optional/examples, or all verified at the required strength
+        elif not research and not (language_agnostic and not conflicting):
+            # stack terms only optional/examples, or all verified at the required strength; in a language-agnostic
+            # vacancy, preferred or internally used stacks are not requirements and do not cap
             decision = _apply_cap(decision, Decision.POTENTIAL_MATCH)
     if any(token in all_constraint_text for token in ("unpaid", "equity-only", "equity only", "без оплаты", "без зарплаты")):
         decision = Decision.IGNORE

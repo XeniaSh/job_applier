@@ -119,6 +119,9 @@ class Settings(PrepareFeatureSettings):
     hh_email_batch_size: int = Field(default=100, ge=1, le=500)
     # Marks only fully processed saved-search alerts read, after the backlog write.
     hh_email_mark_as_read: bool = False
+    # Capped CHECK_MANUALLY lane for generic engineering titles from the language-agnostic saved searches in
+    # config/hh_language_agnostic_searches.yaml (own ledger; no other quota is used). 0 disables it.
+    hh_language_agnostic_review_daily_limit: int = Field(default=2, ge=0, le=10)
     telegram: TelegramSettings = Field(default_factory=TelegramSettings)
     resumes_dir: Path = Path("resumes")
     resume_profiles_path: Path = Path(__file__).resolve().parent.parent / "resume_profiles.yaml"

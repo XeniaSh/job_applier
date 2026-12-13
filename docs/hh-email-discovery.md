@@ -58,6 +58,20 @@ vacancy-page fetching and no browser automation.
    - **RETAIN:** engineering titles without JVM or AI evidence, for example
      "Backend Developer (gamedev)", and Java desktop roles (secondary, not
      delivered through the HH lane). Gamedev is not treated as gambling.
+   - **Language-agnostic lane (capped CHECK_MANUALLY):** a generic engineering
+     title ("Разработчик", "Программист", "Software Developer", no stack named)
+     from a saved search listed in `config/hh_language_agnostic_searches.yaml`
+     becomes CHECK_MANUALLY, labelled "Language-agnostic search match; actual
+     stack unknown". At most `HH_LANGUAGE_AGNOSTIC_REVIEW_DAILY_LIMIT` (default
+     2) such cards are delivered per NZ day, from their own ledger
+     (`hh_language_agnostic_review_quota`), reserved before the send and
+     released on failure. Further cards that day are retained. Java, AI,
+     research, Habr and LinkedIn quotas are not used. The same title from any
+     other search stays RETAIN. Incompatible stacks, QA/sales/analysis titles,
+     junior/lead levels, domain exclusions and candidate blockers are still
+     rejected. A card matches by saved-search ID (`search_ids`, preferred) or
+     by query text equal to a `queries` entry (case, whitespace and quote
+     style ignored); a missing file disables the lane.
    - "Ведущий"/"Старший" are senior IC levels, not Tech Lead.
    - The saved-search query is context only, never a requirement.
    - A city is not a work-rights restriction, `hh.ru` is not a country, and

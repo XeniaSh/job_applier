@@ -34,6 +34,15 @@ HH_INFO = (
     "HH saved-search notification: the email has no job description, so requirements, remote status, "
     "experience level and employment eligibility are unconfirmed. Open the posting before applying."
 )
+# Capped lane for generic engineering titles from explicitly configured language-agnostic saved searches.
+HH_LANGUAGE_AGNOSTIC_LABEL = "Language-agnostic search match; actual stack unknown"
+HH_LANGUAGE_AGNOSTIC_ROUTE = f"CHECK_MANUALLY — {HH_LANGUAGE_AGNOSTIC_LABEL}"
+HH_LANGUAGE_AGNOSTIC_INFO = (
+    "HH language-agnostic saved search (separate daily limit): the title names no stack and the email has no "
+    "description; the search match is provenance only, not a verified requirement. Open the posting before applying."
+)
+HH_LANGUAGE_AGNOSTIC_QUOTA_KEY = "hh_language_agnostic_review_quota"
+DEFAULT_LANGUAGE_AGNOSTIC_SEARCHES_PATH = "config/hh_language_agnostic_searches.yaml"
 HH_LOCATION_NOTE = (
     "The advertised city is not a confirmed work-rights restriction; remote work and cross-border "
     "employment are unknown."
@@ -183,6 +192,46 @@ def hh_metadata(vacancy) -> dict:
     return data if isinstance(data, dict) and data.get("kind") == "hh_email" else {}
 
 
+def normalize_search_query(query: str | None) -> str:
+    """Comparable saved-search query: case, whitespace and quote style ignored."""
+    text = (query or "").replace("«", '"').replace("»", '"').replace("“", '"').replace("”", '"').replace("„", '"')
+    return " ".join(text.casefold().split())
+
+
+def load_language_agnostic_searches(path=DEFAULT_LANGUAGE_AGNOSTIC_SEARCHES_PATH) -> frozenset[str]:
+    """Configured language-agnostic saved searches (empty when absent): normalized query texts, and saved-search
+    IDs as ``id:<id>``."""
+    from pathlib import Path
+
+    import yaml
+
+    try:
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    except FileNotFoundError:
+        return frozenset()
+    except yaml.YAMLError as exc:
+        raise ValueError("invalid HH language-agnostic saved-search configuration") from exc
+    if (not isinstance(data, dict) or data.get("schema_version") != 1
+            or not isinstance(data.get("queries") or [], list) or not isinstance(data.get("search_ids") or [], list)):
+        raise ValueError("invalid HH language-agnostic saved-search configuration")
+    queries = {normalize_search_query(q) for q in data.get("queries") or [] if isinstance(q, str) and q.strip()}
+    ids = {f"id:{str(i).strip()}" for i in data.get("search_ids") or [] if str(i).strip()}
+    return frozenset(queries | ids)
+
+
+def from_language_agnostic_search(vacancy, queries: frozenset[str]) -> bool:
+    """True when the HH card came from one of the configured language-agnostic saved searches (provenance only)."""
+    if not queries:
+        return False
+    searches = [s for s in hh_metadata(vacancy).get("saved_searches", []) if isinstance(s, dict)]
+    if any(f"id:{str(s.get('id')).strip()}" in queries for s in searches if s.get("id")):
+        return True
+    found = [s.get("query") for s in searches if s.get("query")]
+    if not found and getattr(vacancy, "alert_query", None):
+        found = str(vacancy.alert_query).split(" | ")
+    return any(normalize_search_query(query) in queries for query in found)
+
+
 def hh_info_items(vacancy) -> list[str]:
     meta = hh_metadata(vacancy)
     items: list[str] = []
@@ -226,11 +275,16 @@ class HHRouteResult:
     feasibility: object | None = None
     recommendation: object | None = None
     selection: object | None = None
+    lane: str = "hh"  # hh (priority lane, no daily limit) | language_agnostic (capped CHECK_MANUALLY lane)
 
 
 def route_hh_vacancy(vacancy, *, constraints, company=None, domain_reason: str | None = None,
-                     profiles=None) -> HHRouteResult:
+                     profiles=None, language_agnostic_search: bool = False) -> HHRouteResult:
     """Narrow HH priority route: title-only CHECK_MANUALLY, generic RETAIN, explicit SKIP.
+
+    ``language_agnostic_search``: the card came from a configured language-agnostic saved search. Only then
+    may a generic engineering title (no stack named) use the capped language-agnostic lane; the search is
+    routing provenance, never evidence of the vacancy's requirements.
 
     Existing domain exclusions, candidate hard blockers (seniority, languages,
     explicit no-sponsorship) and source-verified restrictions still apply. An
@@ -265,6 +319,10 @@ def route_hh_vacancy(vacancy, *, constraints, company=None, domain_reason: str |
         reason = "source-verified employment restriction"
         return HHRouteResult(gate, "RETAIN", reason, evaluation, feasibility, recommendation,
                              DeliverySelection("RETAIN", "MATCH", "RESTRICTED", reason))
+    if gate.outcome == "RETAIN" and gate.category == "generic_engineering" and language_agnostic_search:
+        reason = f"{HH_LANGUAGE_AGNOSTIC_LABEL}: {gate.reason}; remote status and employment eligibility unconfirmed"
+        return HHRouteResult(gate, HH_CHECK_MANUALLY, reason, evaluation, feasibility, recommendation,
+                             DeliverySelection(HH_CHECK_MANUALLY, "MATCH", "UNKNOWN", reason), lane="language_agnostic")
     if gate.outcome == "RETAIN":
         reason = f"HH priority lane, but {gate.reason}"
         return HHRouteResult(gate, "RETAIN", reason, evaluation, feasibility, recommendation,

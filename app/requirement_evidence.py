@@ -112,6 +112,87 @@ def language_clauses(text: str):
             yield segment, hits, preferred, alternative, required
 
 
+# Explicitly language-agnostic requirements ("commercial experience in any object-oriented language",
+# "язык программирования не важен"). Named alternatives ("Java or Python") are not language-agnostic.
+_LANGUAGE_AGNOSTIC = re.compile(
+    r"любо\w*\s+(?:(?:объектно[- ]ориентированн\w*|ооп|oop|современн\w*|универсальн\w*)[- ]?\s*)?язык\w*|"
+    r"(?:язык\w*(?:\s+программирования)?|стек\w*)\s+(?:не\s+(?:важен|важно|принципиален|имеет значения)|любо\w*)|"
+    r"\bany\s+(?:(?:modern|mainstream|general[- ]purpose|object[- ]oriented|oop)\s+)*(?:programming\s+)?languages?\b|"
+    r"\blanguage[- ]agnostic\b|\bregardless of (?:the )?(?:programming )?language\b", re.I)
+_OOP_AGNOSTIC = re.compile(r"объектно[- ]ориентированн\w*|\bооп\b|\boop\b|object[- ]oriented", re.I)
+# A bare "any language" / "любом языке" counts only in a programming context ("коммерческой разработки на любом
+# языке"), never for natural languages ("fluent in any language").
+_PROGRAMMING_QUALIFIER = re.compile(r"программ|programming|ориентир|oriented|ооп|oop|современн|универсальн|modern|"
+                                    r"mainstream|general[- ]purpose|agnostic|regardless|стек", re.I)
+_PROGRAMMING_CONTEXT = re.compile(r"разработ|программ|develop|program|coding|software|engineer", re.I)
+
+
+def language_agnostic_requirement(text: str) -> str | None:
+    """The generic language requirement a vacancy states explicitly, or None.
+
+    "object-oriented programming" for any object-oriented language, "general-purpose programming language" for
+    any programming language. Only explicit wording counts; a list of named languages never does.
+    """
+    for match in _LANGUAGE_AGNOSTIC.finditer(text or ""):
+        start = max(text.rfind(sep, 0, match.start()) for sep in (".", ";", "\n", "•")) + 1
+        clause = text[start:match.end() + 60]
+        if not _PROGRAMMING_QUALIFIER.search(match.group(0)) and not _PROGRAMMING_CONTEXT.search(clause):
+            continue
+        return "object-oriented programming" if _OOP_AGNOSTIC.search(clause) else "general-purpose programming language"
+    return None
+
+
+# An employer's own programming language (learned on the job unless prior experience is explicitly required).
+_PROPRIETARY_CUE = re.compile(
+    r"собственн\w*\s+(?:\w+\s+)?(?:язык\w*|dsl)|проприетарн\w*\s+(?:\w+\s+)?язык\w*|"
+    r"внутренн\w*\s+язык\w*\s+программирования|язык\w*\s+(?:\w+\s+)?собственной разработки|"
+    r"\b(?:proprietary|in-house|internal|custom|(?:our|its|their) own)\s+(?:programming\s+)?(?:language|dsl)\b", re.I)
+_NAME_TOKEN = re.compile(r"(?<![\w+#.])[A-Z][A-Za-z0-9+#]{1,14}(?![\w+#])")
+_NOT_A_LANGUAGE_NAME = {"dsl", "it", "api", "sql", "we", "our", "the", "in", "a", "an"}
+_NO_PRIOR_EXPERIENCE = re.compile(
+    r"не\s+(?:требуется|обязател\w*|нужен|нужно|важен)|научим|обучим|обучени\w*|освоите|освоить|изучите|"
+    r"будет плюсом|желательно|приветствуется|\b(?:not required|no prior|will (?:teach|train)|we(?:'ll| will) teach|"
+    r"training|learn|plus|preferred|nice to have|optional)\b", re.I)
+_EXPERIENCE_CUE = re.compile(r"опыт\w*|знани\w*|владени\w*|\b(?:experience|knowledge|proficien\w*|required|must)\b", re.I)
+
+
+def _sentences(text: str) -> list[str]:
+    return [s for s in re.split(r"(?<=[.!?;])\s+|\n+", text or "") if s.strip()]
+
+
+def proprietary_languages(text: str) -> set[str]:
+    """Lower-cased names of the employer's own programming languages that do not require prior experience."""
+    names: set[str] = set()
+    for sentence in _sentences(text):
+        if _PROPRIETARY_CUE.search(sentence):
+            names.update(token.lower() for token in _NAME_TOKEN.findall(sentence)
+                         if token.lower() not in _NOT_A_LANGUAGE_NAME and token.lower() not in LANGUAGES)
+    required = set()
+    for name in names:
+        pattern = re.compile(rf"(?<![\w+#.]){re.escape(name)}(?![\w+#])", re.I)
+        for sentence in _sentences(text):
+            if (pattern.search(sentence) and _EXPERIENCE_CUE.search(sentence)
+                    and not _NO_PRIOR_EXPERIENCE.search(sentence) and not _PROPRIETARY_CUE.search(sentence)):
+                required.add(name)
+    return names - required
+
+
+# Technologies the employer says it uses, as opposed to requirements of the candidate.
+_INTERNAL_USE = re.compile(r"использу\w*|наш\w*\s+стек|стек\s*:|написан\w*\s+на|работа\w*\s+на|"
+                           r"\b(?:we use|we're using|our (?:tech )?stack|tech stack|built (?:with|on|in)|written in|"
+                           r"runs on|powered by)\b", re.I)
+
+
+def internal_only(skill: str, text: str) -> bool:
+    """True when every mention of the skill describes what the employer uses, never what the candidate needs."""
+    name = " ".join(skill.split())
+    if len(name) < 2:
+        return False
+    pattern = re.compile(rf"(?<![\w+#.]){re.escape(name)}(?![\w+#])", re.I)
+    mentions = [s for s in _sentences(text) if pattern.search(s)]
+    return bool(mentions) and all(_INTERNAL_USE.search(s) and not _EXPERIENCE_CUE.search(s) for s in mentions)
+
+
 def only_illustrative(skill: str, text: str) -> bool:
     """True when every mention of the skill sits inside an example list of its own clause.
 

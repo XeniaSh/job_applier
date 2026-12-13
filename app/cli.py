@@ -105,10 +105,16 @@ from app.research_roles import research_seniority
 from app.company_watch.hh_route import (
     HH_CHECK_MANUALLY,
     HH_INFO,
+    HH_LANGUAGE_AGNOSTIC_INFO,
+    HH_LANGUAGE_AGNOSTIC_LABEL,
+    HH_LANGUAGE_AGNOSTIC_QUOTA_KEY,
+    HH_LANGUAGE_AGNOSTIC_ROUTE,
     HH_LOCATION_NOTE,
     HH_ROUTE,
     HH_SOURCE,
+    from_language_agnostic_search,
     hh_title_decision,
+    load_language_agnostic_searches,
     route_hh_vacancy,
 )
 from app.company_watch.preanalysis_ranking import rank_title_for_analysis
@@ -3798,6 +3804,7 @@ def run_pipeline(
     seen_jobs = SeenJobsStorage()
     deliveries = TelegramDeliveryStorage()
     pending_store = PendingVacancyStorage()
+    hh_language_agnostic = _hh_language_agnostic_lane(settings, deliveries) if settings.hh_email_enabled else None
     runtime_collectors = _build_runtime_collectors(
         settings=settings,
         analyzer=analyzer,
@@ -3935,6 +3942,7 @@ def run_pipeline(
                         telegram_min_match=settings.telegram.job_feed.min_match,
                         analysis_lookup=deliveries.get_prepare_cache,
                         pending_store=pending_store,
+                        hh_language_agnostic=hh_language_agnostic,
                     )
                     analyze_ms = max(0, int((time.monotonic() - analyze_start) * 1000))
                     telegram_start = time.monotonic()
@@ -4966,8 +4974,11 @@ def _analyze_pipeline_items(
     domain_policy: DomainPolicy | None = None,
     analysis_lookup: Callable | None = None,
     pending_store: PendingVacancyStorage | None = None,
+    hh_language_agnostic: "HHLanguageAgnosticLane | None" = None,
 ) -> None:
     policy = domain_policy if domain_policy is not None else load_domain_policy()
+    if hh_language_agnostic is not None:
+        hh_language_agnostic.claimed.clear()
     companies = _priority_companies()
     for item in pipeline.items:
         if item.vacancy is None or item.duplicate:
@@ -5076,7 +5087,8 @@ def _analyze_pipeline_items(
                 analysis_text=analysis_text,
             )
         if vacancy.source == HH_SOURCE:
-            _route_hh_item(item, vacancy, companies=companies, analyzer=analyzer, pending_store=pending_store)
+            _route_hh_item(item, vacancy, companies=companies, analyzer=analyzer, pending_store=pending_store,
+                           language_agnostic=hh_language_agnostic)
             if item.analysis_result is not None and mark_seen:
                 seen_jobs.mark_seen(item.storage_source or vacancy.source, item.storage_external_id or vacancy.external_id)
             continue
@@ -5164,8 +5176,42 @@ _PENDING_SOURCE = "linkedin-email"
 _PENDING_SOURCES = frozenset({_PENDING_SOURCE, HH_SOURCE})
 
 
+@dataclass
+class HHLanguageAgnosticLane:
+    """Configured language-agnostic HH saved searches and the lane's own daily quota (ManualReviewQuota)."""
+    queries: frozenset[str]
+    quota: object
+    # Identities routed to the lane in the current cycle (slots are reserved only at the send).
+    claimed: set[str] = field(default_factory=set)
+
+    def admit(self, identity: str) -> bool:
+        """Claim a slot for this cycle; False when today's sent and claimed cards already fill the limit."""
+        taken = set(self.quota.used()) | self.claimed
+        if identity not in taken and len(taken) >= self.quota.limit:
+            return False
+        self.claimed.add(identity)
+        return True
+
+
+def _hh_language_agnostic_lane(settings: Settings, deliveries) -> HHLanguageAgnosticLane | None:
+    limit = int(getattr(settings, "hh_language_agnostic_review_daily_limit", 0) or 0)
+    if limit <= 0:
+        return None
+    try:
+        queries = load_language_agnostic_searches()
+    except (OSError, ValueError):
+        _run_log("HH language-agnostic lane: disabled (configuration unreadable)", component="main")
+        return None
+    if not queries:
+        return None
+    return HHLanguageAgnosticLane(queries, ManualReviewQuota(
+        deliveries, limit=limit, state_key=HH_LANGUAGE_AGNOSTIC_QUOTA_KEY,
+        timezone_name=settings.linkedin_manual_review_timezone))
+
+
 def _route_hh_item(item: PipelineItem, vacancy: NormalizedVacancy, *, companies, analyzer,
-                   pending_store: PendingVacancyStorage | None) -> None:
+                   pending_store: PendingVacancyStorage | None,
+                   language_agnostic: HHLanguageAgnosticLane | None = None) -> None:
     """Deterministic HH title-only route (no LLM); CHECK_MANUALLY cards bypass no safeguards."""
     try:
         constraints = load_candidate_constraints()
@@ -5178,7 +5224,16 @@ def _route_hh_item(item: PipelineItem, vacancy: NormalizedVacancy, *, companies,
         vacancy, constraints=constraints, company=companies.get((vacancy.company or "").casefold()),
         domain_reason=excluded_domain_reason(company=vacancy.company or "", source=vacancy.source,
                                              text=vacancy.description or "", policy=policy),
-        profiles=resume_profiles.profiles if resume_profiles is not None else None)
+        profiles=resume_profiles.profiles if resume_profiles is not None else None,
+        language_agnostic_search=(language_agnostic is not None
+                                  and from_language_agnostic_search(vacancy, language_agnostic.queries)))
+    if result.lane == "language_agnostic":
+        identity = f"{item.storage_source or item.source}:{item.storage_external_id or vacancy.external_id}"
+        if not language_agnostic.admit(identity):
+            # Daily limit reached: kept as an ordinary retained generic title (no other quota is used).
+            reason = f"{HH_LANGUAGE_AGNOSTIC_LABEL}; daily limit reached"
+            result = dataclass_replace(result, disposition="RETAIN", reason=reason, lane="hh",
+                                       selection=DeliverySelection("RETAIN", "UNCLEAR", "UNKNOWN", reason))
     if result.evaluation is None:  # title/domain exclusion reached after a policy change
         item.title_filtered = True
         item.preanalysis_outcome = "prefiltered"
@@ -5192,7 +5247,13 @@ def _route_hh_item(item: PipelineItem, vacancy: NormalizedVacancy, *, companies,
     item.recommendation = result.recommendation
     item.delivery_selection = result.selection
     item.telegram_eligible = result.disposition == HH_CHECK_MANUALLY
-    if item.telegram_eligible:
+    if item.telegram_eligible and result.lane == "language_agnostic":
+        item.manual_review = True
+        item.manual_review_route = HH_LANGUAGE_AGNOSTIC_ROUTE
+        item.manual_review_info = HH_LANGUAGE_AGNOSTIC_INFO
+        item.manual_review_note = HH_LOCATION_NOTE
+        item.review_quota = language_agnostic.quota  # reserved before the send, released on failure
+    elif item.telegram_eligible:
         item.manual_review = True
         item.manual_review_route = HH_ROUTE
         item.manual_review_info = HH_INFO

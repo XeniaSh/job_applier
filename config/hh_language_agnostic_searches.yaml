@@ -1,0 +1,26 @@
+# HH saved searches for language-agnostic software engineering roles ("commercial experience in any
+# object-oriented language", an employer's own programming language). A card from one of these searches whose
+# title is a generic engineering title ("Разработчик", "Developer", no stack) may use the capped
+# language-agnostic CHECK_MANUALLY lane (HH_LANGUAGE_AGNOSTIC_REVIEW_DAILY_LIMIT, default 2 per day).
+#
+# The search is provenance only: it routes, it never counts as evidence of the vacancy's requirements.
+# Titles naming an incompatible stack, QA/sales/analysis roles, junior/lead levels, domain exclusions and
+# candidate blockers are rejected as for every HH card. Generic titles from other searches stay retained.
+#
+# A card matches when one of its alert's saved searches has an ID in search_ids (preferred: add the numeric ID of
+# each saved search once it exists on hh.ru), or a query text equal to an entry in queries (case, whitespace and
+# quote style ignored). The queries below are the recommended saved-search texts.
+schema_version: 1
+search_ids: []
+queries:
+  - >-
+    NAME:(разработчик OR программист OR инженер OR developer) AND DESCRIPTION:("любом объектно-ориентированном"
+    OR "любой объектно-ориентированный" OR "любом ООП" OR "любом языке программирования" OR "язык программирования
+    не важен" OR "стек не важен" OR "собственный язык программирования" OR "собственном языке программирования" OR
+    "проприетарный язык" OR "внутренний язык программирования") NOT NAME:(junior OR младший OR стажер OR 1С OR
+    frontend OR QA OR тестировщик OR аналитик OR руководитель)
+  - >-
+    NAME:(developer OR engineer OR programmer) AND DESCRIPTION:("any object-oriented language" OR "any OOP language"
+    OR "any programming language" OR "language-agnostic" OR "language agnostic" OR "proprietary programming
+    language" OR "in-house programming language" OR "own programming language") NOT NAME:(junior OR intern OR
+    frontend OR QA OR manager)
