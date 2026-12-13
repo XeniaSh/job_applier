@@ -71,6 +71,24 @@ failures in the local development environment (browser autofill and missing
 local `resume_profiles.yaml`), identical before and after this change. See
 [policy and configuration](docs/linkedin-manual-review.md).
 
+## P1 — Language-agnostic HH vacancies (2026-12-13)
+
+Installed: a capped CHECK_MANUALLY lane for generic engineering HH titles ("Разработчик", "Developer",
+no stack named) from the saved searches in `config/hh_language_agnostic_searches.yaml` (by saved-search
+ID or exact query text), labelled "Language-agnostic search match; actual stack unknown". It has its own
+ledger with 2 cards per NZ day. Cards over the limit stay retained and are offered again on later days
+while first seen within the 7-day manual-review window. Fresh cards come first; carry-overs use at most
+one slot a day. No other quota is used. The search is provenance only. Generic titles from other
+searches, title rejections, domain exclusions and candidate blockers are unchanged.
+Full-description matching: an explicit "any object-oriented / any programming language" requirement is
+met by verified Java/Kotlin and is STRONG-eligible without Java in the vacancy. An employer's own
+language is not a gap unless prior experience is required. Technologies the employer only says it uses
+are optional. Mathematics is supported by academic numerical modelling (general requirements only).
+Generic networking is partial with application-level protocol evidence; low-level network programming
+stays a gap. The MPL regression case is POTENTIAL (83.3%), accepted without threshold changes.
+Pending (user): create the two saved searches on hh.ru and add their numeric IDs to `search_ids`. See
+[HH email discovery](docs/hh-email-discovery.md).
+
 ## P1 — Salary estimates without LLM guesses; sourced benchmarks (2026-12-12)
 
 Installed: the 💰 Salary action never calls an LLM. Order: the employer's stated salary (a single figure
@@ -413,6 +431,20 @@ Next research discovery tasks (not implemented):
 2. jobs.ac.uk email alerts.
 3. EURAXESS email alerts.
 4. Additional sources based on observed results.
+
+## Technical backlog — Full test-suite failures (recorded 2026-12-13)
+
+Not investigated or fixed; recorded from one full-suite run on 2026-12-13 (330 failed, 4106 passed).
+- Confirmed baseline (19, non-browser): the identical test IDs fail on the earlier clean commit
+  a4f5b7f with the same file set: `company_watch/test_eligibility_conflicts.py` (6),
+  `test_run_cli.py` (5), `test_resume_selector.py` (3), `test_smartrecruiters_wise_integration.py`
+  (2), `test_telegram_state_reconcile.py` (1), `company_watch/test_xero_discovery.py` (1),
+  `test_export_nz_funnel.py` (1).
+- Unverified (311, browser): Playwright tests under `tests/application/autofill/` (SmartRecruiters,
+  Greenhouse, Ashby, Lever, React controls, resume upload and others). They never load the changed
+  modules, but no full-suite comparison against a clean commit was made. They appear order- and
+  timing-dependent ("Sync API inside the asyncio loop" in combined runs). `test_lever_adapter.py`
+  passes alone, but failed when combined with `test_ashby_adapter.py`.
 
 ## P1 backlog — Target Companies unknown-sponsorship review lane (approved in principle 2026-12-06)
 
