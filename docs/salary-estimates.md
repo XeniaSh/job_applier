@@ -94,6 +94,11 @@ or sponsorship. Nothing is estimated during discovery.
    general software development. `software_development` (a general "Software
    Developer" title) is only ever a labelled fallback; ML developer data is
    never used for applied AI engineering.
+5. **Stack.** The Java family's sources are all Java-specific. A vacancy that
+   names a non-JVM stack (Go, Python, .NET, Node.js and similar; the title
+   decides first) never gets them. A Kotlin or Scala vacancy without Java, or a
+   backend vacancy that names no language, sees them only as a labelled
+   **informational proxy**, with no copyable figure.
 
 **Locality and experience bands.** An entry may cover only part of a country
 (`locality`, e.g. Barcelona): it is used only when the vacancy location names
@@ -101,11 +106,15 @@ that locality, never for the rest of the country (a "Spain (Remote)" or Madrid
 vacancy gets no Barcelona figure, and the reply says so). A remote vacancy in
 the locality keeps the figure with an approximate caveat. A source split by
 years of experience (`experience_band`) is never translated into Middle or
-Senior: the band containing the minimum experience the vacancy states ("5+
-years of experience", "опыт от 3 лет", "al menos 4 años"; the lower bound of a
-range) is used, with medium confidence when nothing else is approximate. When
-the vacancy states no experience, every band is shown as market information
-and no copyable figure is given; title seniority is not mapped to a band. A
+Senior. An open-ended requirement ("5+ years of experience", "at least 5
+years", "опыт от 5 лет", "al menos 4 años") is a minimum: the band containing
+the minimum is used (the reply says more experienced candidates may fall in a
+higher band). A bounded range ("3–5 years", "от 3 до 5 лет") selects a band only
+when it falls within one; a range spanning several bands shows those bands
+with no copyable figure. Medium confidence applies only when nothing else is
+approximate. When the vacancy states no experience, every band is shown as
+market information and no copyable figure is given; title seniority is not
+mapped to a band. A
 salary benchmark whose source does not state the contract type serves an
 employment vacancy (labelled) but never B2B, contractor, hourly or daily terms.
 
@@ -123,7 +132,15 @@ employment range is primary and the B2B range is shown as an alternative.
 
 A benchmark suggestion is realistic and negotiable: from the market middle (median or
 midpoint) towards, not at, the upper end (copy figure about one third of the
-way from the middle to the top). It is not the candidate's minimum.
+way from the middle to the top). It is not the candidate's minimum. The reply
+shows the calculation as a **calculated expectation**, never as a source
+statistic or a median. The anchor is the source's median when it reports one,
+otherwise the midpoint of its range. The copy figure is the anchor plus 35% of
+the distance to the top, and the negotiation range runs from the anchor to 60%
+of the way to the top. Example: Barcelona Java Developer, 4–7 years, €40,000–€60,000
+with no median → anchor €50,000 → €50,000 + 0.35 × €10,000 = €53,500;
+negotiation range €50,000–€56,000. A figure within an employer's range is
+labelled as calculated in the same way.
 
 ## Registry (observed 2026-12-04, 2026-12-12 and 2026-12-14)
 
@@ -145,7 +162,7 @@ Germany, Netherlands, Spain outside Barcelona, Canada, United States, Singapore,
 and hourly rates in every market (the Hays contractor guides are gated);
 fintech-specific families everywhere; Senior applied AI in Russia (13
 responses); Kotlin-specific and generic backend figures for Barcelona (the guide
-states none; Kotlin vacancies use the Java/Kotlin family as everywhere else).
+states none; Kotlin vacancies see the Java figures only as an informational proxy).
 These get no figure; broader-benchmark fallbacks inside a covered
 market are labelled approximate.
 

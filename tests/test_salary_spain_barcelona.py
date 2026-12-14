@@ -17,7 +17,7 @@ from app.salary_estimates import (
     load_benchmarks,
     market_information,
     recommend_salary,
-    required_experience_years,
+    required_experience,
     unavailable_reason,
 )
 from app.salary_market import resolve_market
@@ -89,16 +89,50 @@ def test_marfeel_regression_through_the_salary_button(tmp_path, monkeypatch):
     ("Requirements: 5+ years of experience with Java and Spring.", "es-barcelona-java-4-7y"),
     ("At least 2 years of professional experience in Java.", "es-barcelona-java-1-3y"),
     ("You have 10+ years of backend experience.", "es-barcelona-java-8y-plus"),
-    ("3-5 years of experience building Java services.", "es-barcelona-java-1-3y"),  # lower bound decides
     ("Requisitos: al menos 4 años de experiencia con Java.", "es-barcelona-java-4-7y"),
     ("Опыт от 8 лет в разработке на Java.", "es-barcelona-java-8y-plus"),
 ])
-def test_stated_experience_selects_exactly_one_band(description, band_id):
+def test_open_ended_minimum_selects_the_band_containing_the_minimum(description, band_id):
     estimate, rec, text = _salary("Java Developer", "Barcelona, Catalonia, Spain", description)
+    assert estimate.required_experience[1] is None  # a minimum, not a bounded range
     assert estimate.primary.id == band_id and not estimate.bands
     assert rec.source == "benchmark" and rec.currency == "EUR" and rec.period == "year" and rec.basis == "gross base"
     assert estimate.primary.low <= rec.amount <= estimate.primary.high
-    assert "the band is chosen from the vacancy's stated requirement" in text and estimate.confidence == "medium"
+    assert "requires a minimum of" in text and "falls within this band" not in text
+    assert estimate.confidence == "medium"
+
+
+def test_minimum_below_the_top_band_says_more_experienced_candidates_may_sit_higher():
+    _, _, text = _salary("Java Developer", "Barcelona", "5+ years of experience with Java.")
+    assert "a minimum of 5 years of experience, so the band containing that minimum is used" in text
+    assert "more experienced candidates may fall in a higher band" in text
+    _, _, top = _salary("Java Developer", "Barcelona", "10+ years of experience with Java.")
+    assert "more experienced candidates" not in top  # already the open-ended top band
+
+
+def test_experience_parsing_distinguishes_ranges_from_minimums():
+    assert required_experience("3-5 years of experience in Java.") == (3, 5)
+    assert required_experience("Опыт от 3 до 5 лет.") == (3, 5)
+    assert required_experience("5+ years of experience.") == (5, None)
+    assert required_experience("At least 5 years of experience.") == (5, None)
+    assert required_experience("Опыт от 5 лет.") == (5, None)
+
+
+def test_range_within_one_band_selects_it():
+    estimate, rec, text = _salary("Java Developer", "Barcelona", "4-6 years of experience with Java.")
+    assert estimate.primary.id == "es-barcelona-java-4-7y" and rec.source == "benchmark"
+    assert "the vacancy's experience range (4–6 years) falls within this band" in text
+
+
+@pytest.mark.parametrize("description, band_ids", [
+    ("3-5 years of experience building Java services.", ["es-barcelona-java-1-3y", "es-barcelona-java-4-7y"]),
+    ("Опыт от 6 до 10 лет на Java.", ["es-barcelona-java-4-7y", "es-barcelona-java-8y-plus"]),
+])
+def test_range_spanning_several_bands_shows_the_applicable_bands(description, band_ids):
+    estimate, rec, text = _salary("Java Developer", "Barcelona", description)
+    assert rec is None and estimate.primary is None and [b.id for b in estimate.bands] == band_ids
+    assert "overlaps several of the source's bands" in text and "<code>" not in text
+    assert len(re.findall(r"years of experience: €", text)) == 2  # only the applicable bands
 
 
 def test_marfeel_with_a_stated_requirement_gives_a_copyable_figure():
@@ -106,11 +140,24 @@ def test_marfeel_with_a_stated_requirement_gives_a_copyable_figure():
     assert "<code>53,500 EUR gross base/year</code>" in text
     assert "Market range: €40,000–€60,000 per year, gross, contract type not stated" in text
     assert "4–7 years of experience" in text
+    # The figure is explained as a calculation, never as a market median or a source statistic.
+    assert ("Calculated expectation (not a source statistic or median): the midpoint of the source range (the "
+            "source states no median) €50,000 plus 35% of the distance to the top of the range €60,000 = €53,500."
+            ) in text
+    assert "Negotiation range: €50,000–€56,000" in text
+    assert ", median" not in text and "median €" not in text  # no figure is labelled a median
+
+
+def test_source_median_is_named_as_the_anchor_when_the_source_reports_one():
+    from tests.test_salary_estimates import _estimate
+    rec = recommend_salary(_estimate("Senior Java Developer", "Brisbane"))
+    calc = next(d for d in rec.details if d.startswith("Calculated expectation"))
+    assert "the source's median A$150,000" in calc and "not a source statistic or median" in calc
 
 
 def test_employer_history_is_not_a_requirement():
-    assert required_experience_years("We have 20 years of experience in media analytics.") is None
-    assert required_experience_years("Java and Spring Boot experience.") is None
+    assert required_experience("We have 20 years of experience in media analytics.") is None
+    assert required_experience("Java and Spring Boot experience.") is None
 
 
 def test_unknown_seniority_and_title_level_are_never_mapped_to_a_band():
@@ -118,7 +165,7 @@ def test_unknown_seniority_and_title_level_are_never_mapped_to_a_band():
     assert rec is None and len(estimate.bands) == 3 and estimate.primary is None
     assert "the title's Senior level is not mapped to a band" in text and "<code>" not in text
     # Out-of-band stated experience is labelled, not stretched.
-    estimate, rec, text = _salary("Java Developer", "Barcelona", "0-1 years of experience required.")
+    estimate, rec, text = _salary("Java Developer", "Barcelona", "No prior experience required: 0 years of experience.")
     assert rec is None and "outside the source's bands" in text
 
 
@@ -154,6 +201,7 @@ def test_employer_stated_compensation_takes_precedence():
     estimate, rec, text = _salary("Java Developer", "Barcelona",
                                   "Salary: €55,000 - €65,000 per year gross. 5+ years of experience.")
     assert rec.source == "employer" and "employer's stated salary" in text and "Blu Selection" not in text
+    assert "Calculated, not stated by the employer: the midpoint of the employer's range (60,000)" in text
 
 
 def test_barcelona_ai_engineer_band():
@@ -177,3 +225,46 @@ def test_registry_rejects_inconsistent_scope_or_band_entries(tmp_path, change):
     path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
     with pytest.raises(BenchmarkRegistryError):
         load_benchmarks(path)
+
+
+# --- stack: Java-specific benchmarks ------------------------------------------------
+
+def test_kotlin_vacancy_gets_java_figures_only_as_a_labelled_proxy():
+    estimate, rec, text = _salary("Kotlin Developer", "Barcelona", "5+ years of experience with Kotlin.")
+    assert rec is None and estimate.informational and estimate.primary.id == "es-barcelona-java-4-7y"
+    assert "Kotlin vacancy: the source has no Kotlin figure, so the Java benchmark is shown only as an " \
+           "informational proxy" in text
+    assert "another stack (Java)" in text and "<code>" not in text and "Calculated expectation" not in text
+    # Every market: Java-specific figures never become a Kotlin recommendation.
+    estimate, rec, text = _salary("Senior Kotlin Developer", "Warsaw, Poland")
+    assert rec is None and "Kotlin vacancy" in text and "<code>" not in text
+
+
+def test_kotlin_and_java_vacancy_keeps_the_java_recommendation():
+    _, rec, text = _salary("Kotlin/Java Developer", "Barcelona", "5+ years of experience.")
+    assert rec.source == "benchmark" and "<code>53,500 EUR gross base/year</code>" in text
+
+
+@pytest.mark.parametrize("title, description", [
+    ("Go Developer", "5+ years of experience."),
+    ("Backend Engineer (Go)", "5+ years of experience building services."),
+    ("Python Developer", "5+ years of experience. Java is a plus."),
+    (".NET Developer", "5+ years of experience with C#."),
+    ("Backend Developer", "Our stack: Python, Django and PostgreSQL. 5+ years of experience."),
+])
+def test_named_non_jvm_stacks_never_use_java_benchmarks(title, description):
+    estimate, rec, text = _salary(title, "Barcelona", description)
+    assert rec is None and estimate.primary is None and not estimate.bands and not estimate.informational
+    assert "Java" not in text and "€" not in text and "unavailable for Spain" in text
+
+
+def test_named_non_jvm_stack_gets_no_java_fallback_in_other_markets():
+    from tests.test_salary_estimates import _estimate
+    result = _estimate("Senior Go Developer", "Sydney")
+    assert result.primary is None and result.copy_text is None and recommend_salary(result) is None
+
+
+def test_backend_vacancy_without_a_named_language_gets_a_labelled_java_proxy():
+    estimate, rec, text = _salary("Backend Developer", "Barcelona", "5+ years of experience building APIs.")
+    assert rec is None and estimate.informational
+    assert "names no programming language: the Java benchmark is shown only as an informational proxy" in text

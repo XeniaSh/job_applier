@@ -419,7 +419,7 @@ def test_ungraded_role_is_not_equated_to_middle():
     result = _estimate("Middle Java Developer", "Sydney")
     assert result.primary.id == "au-java-ungraded" and result.confidence == "low"
     rec = recommend_salary(result)
-    assert "Benchmark role: Java/Kotlin backend, ungraded role title (no seniority level; not equated to Middle)." \
+    assert "Benchmark role: Java backend, ungraded role title (no seniority level; not equated to Middle)." \
         in rec.details
     assert any("not equated to Middle or any other level" in d for d in rec.details)
     assert "Seniority: Middle (from the title)." in rec.details
