@@ -36,7 +36,7 @@ def test_registry_entries_are_sourced_and_verified():
     assert {"pl-java-senior-employment", "pl-java-senior-b2b", "gb-java-senior-employment",
             "ru-java-backend-senior", "nz-java-all-employment"} <= ids
     for b in REGISTRY.benchmarks:
-        assert b.source_url.startswith("https://") and b.verified_at <= TODAY and b.low <= b.high
+        assert b.source_url.startswith("https://") and b.verified_at <= date(2026, 12, 14) and b.low <= b.high
     senior = next(b for b in REGISTRY.benchmarks if b.id == "pl-java-senior-employment")
     assert (senior.low, senior.high, senior.currency, senior.period, senior.tax_basis) == (25000, 28000, "PLN",
                                                                                             "month", "gross")

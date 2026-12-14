@@ -13,7 +13,7 @@
 #                | software_development (a general "Software Developer" title, not stack-specific;
 #                  only ever used as a labelled fallback)
 #   seniority: middle | senior | all (all levels pooled) | ungraded (the source's role title has no
-#              level; never equated to Middle)
+#              level; never equated to Middle) | experience_band (see below)
 #   contract: employment | b2b | unspecified
 #   period: month | year | hour
 #   tax_basis: gross | net_invoice_excl_vat | unspecified (never inferred; an unspecified basis is shown
@@ -25,6 +25,11 @@
 #   source_edition: the source's edition name when no exact date is stated (e.g. "2026 Salary Guide");
 #   verified_at: the date the figures were observed on the source
 #   confidence: optional cap ("low") for a small sample or another stated source limitation
+#   locality / locality_pattern: optional scope narrower than the country (e.g. one city); the entry is used
+#     only when the vacancy location matches locality_pattern, never for the rest of the country
+#   seniority experience_band + experience_min_years / experience_max_years (null = open-ended): the source's
+#     years-of-experience band, never translated into Middle or Senior; a band is selected only from the
+#     experience the vacancy states
 # Permanent salaries are never converted into contractor, day or hourly rates; ML compensation is never used
 # for applied AI engineering.
 schema_version: 1
@@ -386,3 +391,141 @@ benchmarks:
     source_date: null
     source_edition: 2026 Salary Guide
     verified_at: 2026-12-12
+
+  # --- Spain (Barcelona only): Blu Selection Barcelona Salary Guide 2026 web page, FAQ figures.
+  # The source states the ranges are Barcelona-specific ("not a Spain-wide or European figure"; Madrid,
+  # Valencia and remote-from-Spain roles often price differently), split by years of experience, gross annual
+  # base salary. Employment type and sample size are not stated. No Kotlin or generic backend figures exist on
+  # the page; ML/LLM/Generative AI roles are not used for applied AI engineering.
+  - id: es-barcelona-java-1-3y
+    country: ES
+    market: Spain
+    locality: Barcelona
+    locality_pattern: '\bbarcelona\b|барселон\w*'
+    currency: EUR
+    role_family: java_backend
+    seniority: experience_band
+    experience_min_years: 1
+    experience_max_years: 3
+    contract: unspecified
+    period: year
+    tax_basis: gross
+    compensation: base_salary
+    low: 30000
+    high: 40000
+    statistic: 'Blu Selection Barcelona range for "Java Developer" (one of its 1–3, 4–7 and 8+ years-of-experience bands): gross annual base salary (equity and benefits excluded), approximate; from blu.''s Barcelona placement data (client offers and candidate expectations), cross-checked against public benchmarks where data was thin; sample size and employment type not stated'
+    source_title: Blu Selection — Barcelona Salary Guide 2026 (Java Developer)
+    source_url: https://www.bluselection.com/employers/barcelona-salary-guide-2026
+    source_date: null
+    source_edition: Barcelona Salary Guide 2026, last updated November 2026
+    verified_at: 2026-12-14
+  - id: es-barcelona-java-4-7y
+    country: ES
+    market: Spain
+    locality: Barcelona
+    locality_pattern: '\bbarcelona\b|барселон\w*'
+    currency: EUR
+    role_family: java_backend
+    seniority: experience_band
+    experience_min_years: 4
+    experience_max_years: 7
+    contract: unspecified
+    period: year
+    tax_basis: gross
+    compensation: base_salary
+    low: 40000
+    high: 60000
+    statistic: 'Blu Selection Barcelona range for "Java Developer" (one of its 1–3, 4–7 and 8+ years-of-experience bands): gross annual base salary (equity and benefits excluded), approximate; from blu.''s Barcelona placement data (client offers and candidate expectations), cross-checked against public benchmarks where data was thin; sample size and employment type not stated'
+    source_title: Blu Selection — Barcelona Salary Guide 2026 (Java Developer)
+    source_url: https://www.bluselection.com/employers/barcelona-salary-guide-2026
+    source_date: null
+    source_edition: Barcelona Salary Guide 2026, last updated November 2026
+    verified_at: 2026-12-14
+  - id: es-barcelona-java-8y-plus
+    country: ES
+    market: Spain
+    locality: Barcelona
+    locality_pattern: '\bbarcelona\b|барселон\w*'
+    currency: EUR
+    role_family: java_backend
+    seniority: experience_band
+    experience_min_years: 8
+    experience_max_years: null
+    contract: unspecified
+    period: year
+    tax_basis: gross
+    compensation: base_salary
+    low: 60000
+    high: 100000
+    statistic: 'Blu Selection Barcelona range for "Java Developer" (one of its 1–3, 4–7 and 8+ years-of-experience bands): gross annual base salary (equity and benefits excluded), approximate; from blu.''s Barcelona placement data (client offers and candidate expectations), cross-checked against public benchmarks where data was thin; sample size and employment type not stated'
+    source_title: Blu Selection — Barcelona Salary Guide 2026 (Java Developer)
+    source_url: https://www.bluselection.com/employers/barcelona-salary-guide-2026
+    source_date: null
+    source_edition: Barcelona Salary Guide 2026, last updated November 2026
+    verified_at: 2026-12-14
+  - id: es-barcelona-ai-engineer-1-3y
+    country: ES
+    market: Spain
+    locality: Barcelona
+    locality_pattern: '\bbarcelona\b|барселон\w*'
+    currency: EUR
+    role_family: ai_engineering
+    seniority: experience_band
+    experience_min_years: 1
+    experience_max_years: 3
+    contract: unspecified
+    period: year
+    tax_basis: gross
+    compensation: base_salary
+    low: 40000
+    high: 55000
+    statistic: 'Blu Selection Barcelona range for "AI Engineer" (one of its 1–3, 4–7 and 8+ years-of-experience bands): gross annual base salary (equity and benefits excluded), approximate; from blu.''s Barcelona placement data (client offers and candidate expectations), cross-checked against public benchmarks where data was thin; sample size and employment type not stated'
+    source_title: Blu Selection — Barcelona Salary Guide 2026 (AI Engineer)
+    source_url: https://www.bluselection.com/employers/barcelona-salary-guide-2026
+    source_date: null
+    source_edition: Barcelona Salary Guide 2026, last updated November 2026
+    verified_at: 2026-12-14
+  - id: es-barcelona-ai-engineer-4-7y
+    country: ES
+    market: Spain
+    locality: Barcelona
+    locality_pattern: '\bbarcelona\b|барселон\w*'
+    currency: EUR
+    role_family: ai_engineering
+    seniority: experience_band
+    experience_min_years: 4
+    experience_max_years: 7
+    contract: unspecified
+    period: year
+    tax_basis: gross
+    compensation: base_salary
+    low: 55000
+    high: 85000
+    statistic: 'Blu Selection Barcelona range for "AI Engineer" (one of its 1–3, 4–7 and 8+ years-of-experience bands): gross annual base salary (equity and benefits excluded), approximate; from blu.''s Barcelona placement data (client offers and candidate expectations), cross-checked against public benchmarks where data was thin; sample size and employment type not stated'
+    source_title: Blu Selection — Barcelona Salary Guide 2026 (AI Engineer)
+    source_url: https://www.bluselection.com/employers/barcelona-salary-guide-2026
+    source_date: null
+    source_edition: Barcelona Salary Guide 2026, last updated November 2026
+    verified_at: 2026-12-14
+  - id: es-barcelona-ai-engineer-8y-plus
+    country: ES
+    market: Spain
+    locality: Barcelona
+    locality_pattern: '\bbarcelona\b|барселон\w*'
+    currency: EUR
+    role_family: ai_engineering
+    seniority: experience_band
+    experience_min_years: 8
+    experience_max_years: null
+    contract: unspecified
+    period: year
+    tax_basis: gross
+    compensation: base_salary
+    low: 85000
+    high: 110000
+    statistic: 'Blu Selection Barcelona range for "AI Engineer" (one of its 1–3, 4–7 and 8+ years-of-experience bands): gross annual base salary (equity and benefits excluded), approximate; from blu.''s Barcelona placement data (client offers and candidate expectations), cross-checked against public benchmarks where data was thin; sample size and employment type not stated'
+    source_title: Blu Selection — Barcelona Salary Guide 2026 (AI Engineer)
+    source_url: https://www.bluselection.com/employers/barcelona-salary-guide-2026
+    source_date: null
+    source_edition: Barcelona Salary Guide 2026, last updated November 2026
+    verified_at: 2026-12-14

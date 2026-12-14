@@ -39,7 +39,9 @@ _FALLBACK = {"fintech_backend": ("fintech_backend", "java_backend", "backend", "
              "java_backend": ("java_backend", "backend", "software_development"),
              "backend": ("backend", "software_development", "java_backend"),
              "ai_engineering": ("ai_engineering", "backend", "software_development")}
-SENIORITIES = ("middle", "senior", "all", "ungraded")  # ungraded: the source role title has no level
+# ungraded: the source role title has no level; experience_band: the source's years-of-experience band
+# (experience_min_years..experience_max_years), never translated into Middle or Senior.
+SENIORITIES = ("middle", "senior", "all", "ungraded", "experience_band")
 _LEVEL_LABEL = {"middle": "Middle", "senior": "Senior", "all": "all seniority levels",
                 "ungraded": "ungraded role title (no seniority level; not equated to Middle)"}
 # What the figures pay: never inferred, only recorded from the source.
@@ -125,6 +127,20 @@ class Benchmark:
     # Publication as named by the source when no exact date is given (e.g. "2026 Salary Guide").
     # source_date is the publication date stated by the source; verified_at is when the figures were observed.
     source_edition: str | None = None
+    # Geographic scope narrower than the country (e.g. one city): used only when the vacancy location
+    # matches locality_pattern, never for the rest of the country.
+    locality: str | None = None
+    locality_pattern: str | None = None
+    experience_min_years: int | None = None  # experience_band only
+    experience_max_years: int | None = None  # experience_band only; None = open-ended ("8+ years")
+
+
+def _level_label(item: Benchmark) -> str:
+    if item.seniority != "experience_band":
+        return _LEVEL_LABEL[item.seniority]
+    if item.experience_max_years is None:
+        return f"{item.experience_min_years}+ years of experience"
+    return f"{item.experience_min_years}–{item.experience_max_years} years of experience"
 
 
 @dataclass(frozen=True)
@@ -153,8 +169,18 @@ def load_benchmarks(path: Path = DEFAULT_BENCHMARKS_PATH) -> BenchmarkRegistry:
                 or item.compensation not in _COMPENSATION_EN or item.confidence not in {None, "low", "medium"}
                 or item.contract not in {"employment", "b2b", "unspecified"} or item.period not in _PERIOD_EN
                 or item.tax_basis not in _BASIS_EN or not 0 < item.low <= item.high
-                or not str(item.source_url).startswith("https://")):
+                or not str(item.source_url).startswith("https://")
+                or (item.locality is None) != (item.locality_pattern is None)
+                or (item.seniority == "experience_band") != (item.experience_min_years is not None)
+                or (item.experience_max_years is not None and item.seniority != "experience_band")
+                or (item.experience_max_years is not None
+                    and not 0 <= item.experience_min_years <= item.experience_max_years)):
             raise BenchmarkRegistryError(f"{item.id}: invalid benchmark entry")
+        if item.locality_pattern is not None:
+            try:
+                re.compile(item.locality_pattern)
+            except re.error as exc:
+                raise BenchmarkRegistryError(f"{item.id}: invalid locality_pattern") from exc
         items.append(item)
     return BenchmarkRegistry(tuple(items), int(data.get("stale_after_days", 180)),
                              int(data.get("expire_after_days", 365)))
@@ -182,6 +208,9 @@ class SalaryEstimate:
     stated: StatedSalary | None = None
     primary: Benchmark | None = None
     secondary: Benchmark | None = None  # e.g. the B2B range when the contract type is unknown
+    # Experience bands of one source when the vacancy states no required experience: shown, none selected.
+    bands: tuple[Benchmark, ...] = ()
+    required_years: int | None = None  # minimum years of experience stated in the vacancy
     blended: tuple[Benchmark, Benchmark] | None = None  # Middle+ between Middle and Senior
     suggestion: tuple[float, float, float] | None = None  # (negotiation low, high, copy figure)
     suggestion_unit: tuple[str, str, str, str] | None = None  # currency, period, tax basis, contract
@@ -316,10 +345,54 @@ def _fresh(item: Benchmark, registry: BenchmarkRegistry, today: date) -> bool:
     return (today - item.verified_at).days <= registry.expire_after_days
 
 
-def _pick(registry: BenchmarkRegistry, *, country: str, family: str, seniority: str, contract: str | None,
-          today: date) -> Benchmark | None:
+def _in_scope(item: Benchmark, location: str | None) -> bool:
+    """A locality benchmark (e.g. Barcelona) applies only when the vacancy location names that locality."""
+    return item.locality_pattern is None or bool(re.search(item.locality_pattern, location or "", re.IGNORECASE))
+
+
+_YEARS = re.compile(
+    r"(?:at least|minimum(?: of)?|min\.?|over|more than|от|не менее|более|al menos|m[ií]nimo(?: de)?|m[aá]s de)?"
+    r"\s*(\d{1,2})\s*(?:\+|(?:-|–|to|a|до)\s*\d{1,2})?\s*\+?\s*(?:years?|yrs?|años|лет|года?)\b", re.IGNORECASE)
+_EXPERIENCE_WORD = re.compile(r"experience|experiencia|опыт", re.IGNORECASE)
+# "We have 20 years of experience": the employer's history, not a requirement.
+_EMPLOYER_HISTORY = re.compile(r"\b(?:we|our|company|founded|мы|наш\w*|компани\w*|empresa|nuestr\w*)\b",
+                               re.IGNORECASE)
+
+
+def required_experience_years(text: str) -> int | None:
+    """Minimum years of experience the vacancy states ("5+ years of experience", "3-5 years", "опыт от 3 лет");
+    the lower bound of a range. None when not stated. Title seniority is never converted into years."""
+    for sentence in re.split(r"[\n.;•]", text or ""):
+        if not _EXPERIENCE_WORD.search(sentence) or _EMPLOYER_HISTORY.search(sentence):
+            continue
+        match = _YEARS.search(sentence)
+        if match and 0 <= int(match.group(1)) <= 30:
+            return int(match.group(1))
+    return None
+
+
+def _bands(registry: BenchmarkRegistry, *, country: str, family: str, contract: str | None, location: str | None,
+           today: date) -> tuple[Benchmark, ...]:
     pool = [b for b in registry.benchmarks if b.country == country and b.role_family == family
-            and b.seniority == seniority and _fresh(b, registry, today)]
+            and b.seniority == "experience_band" and _fresh(b, registry, today) and _in_scope(b, location)]
+    if contract:
+        pool = [b for b in pool if b.contract == contract] or [b for b in pool if b.contract != "b2b"]
+    else:
+        pool = [b for b in pool if b.contract != "b2b"]
+    return tuple(sorted(pool, key=lambda b: b.experience_min_years))
+
+
+def _band_for(bands: tuple[Benchmark, ...], years: int | None) -> Benchmark | None:
+    if years is None:
+        return None
+    return next((b for b in bands if b.experience_min_years <= years
+                 and (b.experience_max_years is None or years <= b.experience_max_years)), None)
+
+
+def _pick(registry: BenchmarkRegistry, *, country: str, family: str, seniority: str, contract: str | None,
+          today: date, location: str | None = None) -> Benchmark | None:
+    pool = [b for b in registry.benchmarks if b.country == country and b.role_family == family
+            and b.seniority == seniority and _fresh(b, registry, today) and _in_scope(b, location)]
     if contract:
         exact = [b for b in pool if b.contract == contract]
         if exact:
@@ -426,29 +499,48 @@ def estimate_salary(*, title: str, company: str | None, location: str | None, de
               # Not stated: an all-levels or ungraded benchmark needs no assumption; a Middle–Senior span is
               # labelled one.
               "unknown": ("all", "ungraded", "middle_plus")}[seniority]
+    result.required_years = required_experience_years(description)
     for fam in chain:
-        for level in levels:
+        # A source with years-of-experience bands: the band containing the vacancy's stated minimum; when the
+        # vacancy states none, all bands are shown and none is selected (title seniority is never mapped to years).
+        bands = _bands(registry, country=country, family=fam, contract=contract, location=location, today=today)
+        if bands:
+            band = _band_for(bands, result.required_years)
+            if band is not None:
+                result.primary = band
+            else:
+                result.bands = bands
+        for level in levels if not bands else ():
             if level == "middle_plus":
-                mid = _pick(registry, country=country, family=fam, seniority="middle", contract=contract, today=today)
-                sen = _pick(registry, country=country, family=fam, seniority="senior", contract=contract, today=today)
+                mid = _pick(registry, country=country, family=fam, seniority="middle", contract=contract, today=today,
+                            location=location)
+                sen = _pick(registry, country=country, family=fam, seniority="senior", contract=contract, today=today,
+                            location=location)
                 if mid and sen and (mid.currency, mid.period, mid.contract) == (sen.currency, sen.period, sen.contract):
                     result.blended = (mid, sen)
                     break
                 continue
-            found = _pick(registry, country=country, family=fam, seniority=level, contract=contract, today=today)
+            found = _pick(registry, country=country, family=fam, seniority=level, contract=contract, today=today,
+                          location=location)
             if found:
                 result.primary = found
                 break
-        if result.primary or result.blended:
+        if result.primary or result.blended or result.bands:
             if fam != family:
                 result.notes.append(f"No {_FAMILY_LABEL[family]} benchmark for {market}; using "
                                     f"{_FAMILY_LABEL[fam]} (approximate).")
             break
-    base = result.primary or (result.blended[1] if result.blended else None)
+    base = result.primary or (result.blended[1] if result.blended else None) or next(iter(result.bands), None)
     if base is None:
         expired = [b for b in registry.benchmarks if b.country == country and not _fresh(b, registry, today)]
-        result.notes.append(f"No verified salary benchmark for {market} in the registry"
-                            + (" (existing data is too old)." if expired else "."))
+        elsewhere = sorted({b.locality for b in registry.benchmarks if b.country == country and b.locality
+                            and _fresh(b, registry, today) and not _in_scope(b, location)})
+        if elsewhere:
+            result.notes.append(f"Verified benchmarks for {market} cover {', '.join(elsewhere)} only; they are not "
+                                f"applied to this location (\"{(location or 'not stated').strip()}\").")
+        else:
+            result.notes.append(f"No verified salary benchmark for {market} in the registry"
+                                + (" (existing data is too old)." if expired else "."))
         result.copy_text = _copy_text(result)
         return result
 
@@ -467,11 +559,23 @@ def estimate_salary(*, title: str, company: str | None, location: str | None, de
     if base.seniority == "ungraded":
         result.notes.append("The benchmark role title has no seniority level; it is not equated to Middle or any "
                             "other level (approximate).")
-    if contract == "b2b" and base.contract == "employment":
+    if base.locality and "remote" in (location or "").casefold():
+        result.notes.append(f"Remote vacancy: the {base.locality} benchmark is local hiring data, and the source "
+                            "notes that remote roles often price differently (approximate).")
+    if result.bands:
+        stated_years = ("Required experience not stated in the vacancy" if result.required_years is None else
+                        f"The vacancy's stated experience ({result.required_years} years) is outside the source's bands")
+        result.notes.append(f"{stated_years}: the source gives years-of-experience "
+                            "bands only, so no band is selected and no salary expectation is suggested"
+                            + (f"; the title's {_seniority_text(seniority).split(' (')[0]} level is not mapped to "
+                               "a band." if seniority != "unknown" else "."))
+    if contract == "b2b" and base.contract != "b2b" and (base.contract == "employment" or base.locality):
         # Permanent salaries are never converted into contractor or B2B rates.
         result.notes.append("Contractor/B2B terms: only permanent employment benchmarks exist for this market, "
-                            "and they are not converted into contractor rates.")
-        result.primary, result.blended, result.secondary = None, None, None
+                            "and they are not converted into contractor rates." if base.contract == "employment" else
+                            "Contractor/B2B terms: the only benchmark for this market is a salary benchmark that does "
+                            "not cover B2B contracts, and it is not converted into contractor rates.")
+        result.primary, result.blended, result.secondary, result.bands = None, None, None, ()
         result.copy_text = _copy_text(result)
         return result
     if base.tax_basis == "unspecified":
@@ -488,7 +592,10 @@ def estimate_salary(*, title: str, company: str | None, location: str | None, de
             if seniority == "unknown" else "Middle+ (from the title): range between the Middle and Senior medians.")
     else:
         market_low, market_high, median = base.low, base.high, base.median
-    if result.suggestion is None and base.tax_basis == "unspecified":
+    if result.suggestion is None and result.bands:
+        result.informational = True  # several bands, none selected: market information only
+        result.confidence = "low"
+    elif result.suggestion is None and base.tax_basis == "unspecified":
         result.informational = True
         exact = (not result.notes or all(n.startswith(("Advertised as remote", "The source does not state"))
                                          for n in result.notes))
@@ -497,7 +604,8 @@ def estimate_salary(*, title: str, company: str | None, location: str | None, de
         result.suggestion = _suggest(market_low, market_high, median)
         result.suggestion_unit = (base.currency, base.period, base.tax_basis, base.contract)
         exact = (not result.notes or all(n.startswith("Advertised as remote") for n in result.notes))
-        result.confidence = "medium" if exact and base.seniority in {"middle", "senior"} else "low"
+        result.confidence = ("medium" if exact and base.seniority in {"middle", "senior", "experience_band"}
+                             else "low")
     if base.confidence == "low" and result.stated is None:
         result.confidence = "low"
     result.copy_text = _copy_text(result)
@@ -652,9 +760,15 @@ def recommend_salary(estimate: SalaryEstimate, *, contract: str | None = None) -
     if any("not directly comparable" in n for n in estimate.notes):
         return None  # hourly / part-time / project terms: a full-time figure would mislead
     item = estimate.primary or (estimate.blended[1] if estimate.blended else None)
-    if item is None or (contract in {"b2b", "employment"} and item_contract != contract):
+    # A salary benchmark whose source does not state the contract type may serve an employment vacancy (labelled);
+    # it never serves a B2B one.
+    if item is None or (contract == "b2b" and item_contract != "b2b") or (
+            contract == "employment" and item_contract not in {"employment", "unspecified"}):
         return None
     note, details = _benchmark_context(estimate, item)
+    if item_contract == "unspecified":
+        details = (*details[:-1], "Contract type: not stated by the source; this salary benchmark is not used for "
+                                  "B2B, contractor, hourly or daily terms.", details[-1])
     basis_label = _BASIS_LABEL.get(basis)
     if basis_label == "gross" and item.compensation == "base_salary":
         basis_label = "gross base"  # the source's base salary: bonuses, benefits and pension contributions excluded
@@ -672,18 +786,32 @@ def _benchmark_context(estimate: SalaryEstimate, item: Benchmark) -> tuple[str, 
     else:
         range_text = f"Market range: {_range_line(item)}; {item.statistic}."
     level = _seniority_text(estimate.seniority)
+    if item.seniority == "experience_band" and not estimate.bands:
+        level += (f"; the band is chosen from the vacancy's stated requirement ({estimate.required_years}+ years of "
+                  "experience)")
     if estimate.seniority == "unknown" and item.seniority in {"all", "ungraded"}:
         level += ("; the benchmark covers all levels" if item.seniority == "all"
                   else "; the benchmark role title is ungraded")
     sample = f"; {item.sample_size:,} responses" if item.sample_size else ""
+    if estimate.bands:
+        range_text = "Market ranges by experience: " + "; ".join(
+            f"{_level_label(b)}: {_money_range(b.low, b.high, b.currency)}" for b in estimate.bands
+        ) + f" {_PERIOD_EN[item.period]}, {_BASIS_EN[item.tax_basis]}, {_CONTRACT_EN[item.contract]}; {item.statistic}."
+        role_level = "years-of-experience bands"
+    else:
+        role_level = _level_label(item)
+    scope = ([f"Geographic scope: {item.locality} only (not {item.market}-wide); not applied elsewhere in "
+              f"{item.market}."] if item.locality else [])
     details = (range_text,
                f"Pay basis: {_COMPENSATION_EN[item.compensation]}; {_BASIS_EN[item.tax_basis]}{sample}.",
-               f"Benchmark role: {_FAMILY_LABEL[item.role_family]}, {_LEVEL_LABEL[item.seniority]}.",
+               f"Benchmark role: {_FAMILY_LABEL[item.role_family]}, {role_level}.",
+               *scope,
                f"Seniority: {level}.",
                *[n for n in estimate.notes if not n.startswith("Seniority not stated")],
                *(["Assumption: " + n for n in estimate.notes if n.startswith("Seniority not stated")]),
                f"Confidence: {estimate.confidence} (verified market benchmark, not this employer's salary band).")
-    return f"Source: {item.source_title} ({source_dates(item)}) — {estimate.market}.", details
+    where = f"{item.locality}, {estimate.market}" if item.locality else estimate.market
+    return f"Source: {item.source_title} ({source_dates(item)}) — {where}.", details
 
 
 @dataclass(frozen=True)
@@ -697,13 +825,17 @@ class MarketInformation:
 
 def market_information(estimate: SalaryEstimate) -> MarketInformation | None:
     """The sourced range when its gross/net basis is not stated (``estimate.informational``)."""
-    item = estimate.primary or (estimate.blended[1] if estimate.blended else None)
+    item = estimate.primary or (estimate.blended[1] if estimate.blended else None) or next(iter(estimate.bands), None)
     if not estimate.informational or estimate.stated is not None or item is None:
         return None
     note, details = _benchmark_context(estimate, item)
     details = tuple(d for d in details if not d.startswith("The source does not state whether"))
-    headline = ("Market data for information only. No copyable salary expectation: the source does not state "
-                "whether the figures are gross or net.")
+    if estimate.bands:
+        headline = ("Market data for information only. No copyable salary expectation: the source gives "
+                    "years-of-experience bands only, and none can be selected for this vacancy.")
+    else:
+        headline = ("Market data for information only. No copyable salary expectation: the source does not state "
+                    "whether the figures are gross or net.")
     return MarketInformation(headline, note, details, item.source_url)
 
 
@@ -714,8 +846,11 @@ def unavailable_reason(estimate: SalaryEstimate, *, market: str | None = None, c
         return (f"Reliable salary data is unavailable for {where}: hourly, part-time or project-based terms have "
                 "no verified rate benchmark. No salary expectation is suggested.")
     terms = f" ({contract})" if contract else ""
+    scope = "".join(" " + n for n in estimate.notes
+                    if "are not applied to this location" in n or "salary benchmark that does not cover B2B" in n)
     return (f"Reliable salary data is unavailable for {where}{terms}: the vacancy states no salary and there is "
-            "no verified benchmark for this market, role and contract type. No salary expectation is suggested.")
+            f"no verified benchmark for this market, role and contract type.{scope} No salary expectation is "
+            "suggested.")
 
 
 def format_recommendation(rec: SalaryRecommendation | None, *, title: str, reason: str | None = None,

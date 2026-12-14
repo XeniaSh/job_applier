@@ -95,6 +95,20 @@ or sponsorship. Nothing is estimated during discovery.
    Developer" title) is only ever a labelled fallback; ML developer data is
    never used for applied AI engineering.
 
+**Locality and experience bands.** An entry may cover only part of a country
+(`locality`, e.g. Barcelona): it is used only when the vacancy location names
+that locality, never for the rest of the country (a "Spain (Remote)" or Madrid
+vacancy gets no Barcelona figure, and the reply says so). A remote vacancy in
+the locality keeps the figure with an approximate caveat. A source split by
+years of experience (`experience_band`) is never translated into Middle or
+Senior: the band containing the minimum experience the vacancy states ("5+
+years of experience", "опыт от 3 лет", "al menos 4 años"; the lower bound of a
+range) is used, with medium confidence when nothing else is approximate. When
+the vacancy states no experience, every band is shown as market information
+and no copyable figure is given; title seniority is not mapped to a band. A
+salary benchmark whose source does not state the contract type serves an
+employment vacancy (labelled) but never B2B, contractor, hourly or daily terms.
+
 Seniority not stated in the title stays "not stated": an all-levels or
 ungraded benchmark is used when one exists; otherwise the range between the
 Middle and Senior medians is shown and labelled as an assumption (confidence
@@ -111,7 +125,7 @@ A benchmark suggestion is realistic and negotiable: from the market middle (medi
 midpoint) towards, not at, the upper end (copy figure about one third of the
 way from the middle to the top). It is not the candidate's minimum.
 
-## Registry (observed 2026-12-04 and 2026-12-12)
+## Registry (observed 2026-12-04, 2026-12-12 and 2026-12-14)
 
 | Market | Role | Levels | Contract / basis | Source |
 |---|---|---|---|---|
@@ -122,14 +136,17 @@ way from the middle to the top). It is not the candidate's minimum.
 | Russia | applied AI engineer (LLM apps and agents) | Middle only | as above → information only; confidence capped at low (n=40) | [Habr Career calculator, Russia filter](https://career.habr.com/salaries?spec_aliases%5B%5D=ai_engineer&locations%5B%5D=ct_444), observed 2026-12-12 |
 | New Zealand | Java | all levels | annual, advertised (some incl. superannuation) | [SEEK NZ Java Developer](https://www.seek.co.nz/career-advice/role/java-developer/salary) (range of main-centre averages; no date stated) |
 | New Zealand | general software development; applied AI engineer | Software Developer (ungraded), Senior Software Developer; AI Engineer (ungraded) | permanent, annual gross base salary excl. bonuses, benefits and KiwiSaver | Robert Half 2026 Salary Guide ([Software Developer](https://www.roberthalf.com/nz/en/job-details/software-developer), [Senior Software Developer](https://www.roberthalf.com/nz/en/job-details/senior-software-developer), [AI Engineer](https://www.roberthalf.com/nz/en/job-details/ai-engineer)), national p25/p50/p75 from placement data, sample size and exact publication date not stated, observed 2026-12-12 |
+| Spain — **Barcelona only** | Java Developer; AI Engineer (applied AI) | 1–3, 4–7, 8+ years of experience | annual gross base salary (equity and benefits excluded); employment type not stated | [Blu Selection Barcelona Salary Guide 2026](https://www.bluselection.com/employers/barcelona-salary-guide-2026), FAQ figures on the web page; data "last updated November 2026", exact publication date not stated; Barcelona placement data (client offers and candidate expectations) cross-checked against public benchmarks where thin; sample size not stated; observed 2026-12-14 |
 | Australia | Java; applied AI engineer | Java Developer (ungraded), Senior Java Developer; AI Engineer (ungraded) | permanent, annual gross base salary excl. bonuses, benefits and superannuation | Robert Half 2026 Salary Guide ([Java Developer](https://www.roberthalf.com/au/en/job-details/java-developer), [Senior Java Developer](https://www.roberthalf.com/au/en/job-details/senior-java-developer), [AI Engineer](https://www.roberthalf.com/au/en/job-details/ai-engineer)), as above |
 
 Not covered (no verified source yet): Kazakhstan (Habr Career has small
 samples, shown in RUB with an undocumented currency conversion), Uzbekistan,
-Germany, Netherlands, Canada, United States, Singapore, UAE; contractor, day
+Germany, Netherlands, Spain outside Barcelona, Canada, United States, Singapore, UAE; contractor, day
 and hourly rates in every market (the Hays contractor guides are gated);
 fintech-specific families everywhere; Senior applied AI in Russia (13
-responses). These get no figure; broader-benchmark fallbacks inside a covered
+responses); Kotlin-specific and generic backend figures for Barcelona (the guide
+states none; Kotlin vacancies use the Java/Kotlin family as everywhere else).
+These get no figure; broader-benchmark fallbacks inside a covered
 market are labelled approximate.
 
 ## Updating benchmarks
