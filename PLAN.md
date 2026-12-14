@@ -71,6 +71,19 @@ failures in the local development environment (browser autofill and missing
 local `resume_profiles.yaml`), identical before and after this change. See
 [policy and configuration](docs/linkedin-manual-review.md).
 
+## P1 — Barcelona salary benchmarks (2026-12-14)
+
+Installed: Blu Selection Barcelona Salary Guide 2026 (web page FAQ, data last updated November 2026,
+observed 2026-12-14): Java Developer and AI Engineer, gross annual base salary in the guide's 1–3, 4–7
+and 8+ years-of-experience bands. The guide is Barcelona-only, so the entries apply only when the vacancy
+location names Barcelona, never to the rest of Spain. A band is chosen only from the experience the
+vacancy states. Otherwise every band is shown for information without a copyable figure, and title
+seniority is never mapped to a band. The source does not state the contract type, so the figures serve
+employment vacancies (labelled) but never B2B, contractor, hourly or daily terms. Remote Barcelona roles
+keep the figure with an approximate caveat. Employer-stated salary still comes first. The guide has no
+Kotlin or generic-backend figures. Regression: Marfeel "Java Developer" (Barcelona, no description) now
+shows the three Java bands instead of "unavailable". See [salary estimates](docs/salary-estimates.md).
+
 ## P1 — Language-agnostic HH vacancies (2026-12-13)
 
 Installed: a capped CHECK_MANUALLY lane for generic engineering HH titles ("Разработчик", "Developer",
