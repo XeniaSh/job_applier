@@ -17,7 +17,22 @@ requests; Java, fintech and AI matching are unchanged for every vacancy that is 
   engineering work (research software, code, tests, version control, pipelines, APIs, databases, Python/Java/
   Fortran, reproducibility) and is not dominated by ML research. Without a description (title-only LinkedIn
   email cards) they are kept as **uncertain**: analysed, POTENTIAL at most, and the card says relevance is
-  unconfirmed.
+  unconfirmed. When such a title names ML or scientific-domain work (e.g. "Research Engineer — Agentic Audio
+  ML Workflows"), the card also says that Python, PyTorch, CUDA/GPU and domain requirements are unverified and
+  that general backend or LLM experience does not satisfy them.
+- **Academic research positions are rejected** (`ResearchRole.academic`, analyzer decision IGNORE):
+  - title only: an academic title (Research Fellow/Associate/Assistant, Staff/Computational Scientist) named by
+    a scientific topic or academic grade with no software/computing wording, e.g. "Research Fellow (Level A) in
+    HERG Ion Channel Simulations". Bare or software-topic titles ("Research Fellow", "Research Associate -
+    Scientific Computing", "Research Assistant - Software Engineering") stay uncertain;
+  - complete description: research-output duties (publications, paper writing, conference presentations,
+    grants, supervision) without software engineering duties (building software/tools/pipelines/services,
+    code review, tests, CI, APIs, deployment). Technology names alone are not engineering duties.
+  Research Fellow/Associate titles are never excluded as such: a description with software engineering duties
+  makes them research software roles.
+- **Engineering for research** (automation, agentic tooling, data pipelines and infrastructure for research
+  teams) is not rejected for ML, research or scientific terminology. Its Python, PyTorch, CUDA, GPU and domain
+  requirements are matched one by one against verified facts.
 - **Never research**: purely academic positions (postdoc, PhD positions, lecturer, professor) and ML research
   (Research Scientist, ML/AI research, "Research Engineer, Machine Learning"). A research search alert alone
   never makes a vacancy research.
@@ -43,7 +58,8 @@ principal keep their usual meaning.
 
 | Vacancy states | Result |
 |---|---|
-| Completed PhD required, no alternative | **Held** (technical review point with the reason) |
+| PhD required, no alternative — also "hold (or be about to complete) a PhD", "near completion", "submitted thesis", or a PhD line in a mandatory list ("The applicant must:", "Essential criteria") | **Rejected** (technical blocker, decision IGNORE) |
+| PhD students/researchers as people to support or supervise | Not a degree requirement |
 | PhD preferred / desirable | No penalty; noted on the card |
 | PhD or equivalent experience | No penalty; noted |
 | Master's degree required | Noted: formal equivalence of the verified degree is unconfirmed (never claimed) |
@@ -51,6 +67,14 @@ principal keep their usual meaning.
 | Degree in a field matching the verified degree | Noted as matching |
 
 The verified degree level and fields come from the private facts (`education[].level`, `education[].fields`).
+
+**Specialised scientific experience.** A mandatory experience requirement (in a mandatory list or stated as
+required, not preferred/desirable, not an example list, not "experience building software for …") naming a
+specialised field outside the verified degree fields — molecular dynamics, atomistic simulation, biophysics,
+membrane proteins, ion channels, physical/computational chemistry, statistical mechanics, bioinformatics,
+genomics, CFD, climate modelling and similar — rejects ambiguous-title and academic research vacancies. On an
+explicit research-software title it is held for review (technical review point) instead. Academic numerical
+modelling is never evidence of such fields, nor of HPC, GPU or CUDA experience.
 
 ## Delivery and quota precedence
 

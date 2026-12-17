@@ -207,10 +207,11 @@ def analyze(text, mandatory, completeness="FULL"):
                            prompt_loader=lambda: "P").analyze(text, content_completeness=completeness)
 
 
-def test_mandatory_phd_holds_a_research_card_with_a_reason(facts_path):
+def test_mandatory_phd_rejects_a_research_card_with_a_reason(facts_path):
     text = f"Title: Research Software Engineer\nDescription:\n{RESEARCH_TEXT} A completed PhD is required."
     result = analyze(text, ["python", "scientific computing", "numerical modelling", "git"])
-    assert result.technical_review_points and "PhD" in result.technical_review_points[0]
+    assert result.decision == Decision.IGNORE
+    assert result.technical_blockers and "PhD" in result.technical_blockers[0] and "PhD" in result.decision_reason
     assert RESEARCH_SPONSORSHIP_INFO in result.info_items
 
 
@@ -326,3 +327,172 @@ def test_research_lane_disabled_at_zero(tmp_path, monkeypatch):
     seed(env, "r", "Research Software Engineer", "London, UK")
     assert run(env, "research", research_limit=0).enabled is False and env.sent == []
     assert RESEARCH_REVIEW == "RESEARCH_REVIEW"
+
+
+# --- academic research false positives vs research software engineering (RMIT HERG / Bose regression) -------
+
+HERG_TITLE = "Research Fellow (Level A) in HERG Ion Channel Simulations"
+AGENTIC_TITLE = "Research Engineer — Agentic Audio ML Workflows"
+# Synthetic paraphrase of an academic molecular-dynamics fellowship: mandatory PhD (or about to complete one),
+# specialised biophysics simulation experience, research outputs, no software engineering duties.
+HERG_TEXT = f"""Title: {HERG_TITLE}
+Description:
+The project describes inactivation and drug modulation mechanisms of a cardiac potassium channel with advanced
+molecular dynamics methods on supercomputers, alongside structural and functional experiments.
+The applicant must:
+Hold (or be about to complete) a PhD in physics, physical chemistry or a closely related discipline
+Have a research background in computation in biophysics or condensed matter physics
+Have experience in atomistic simulations of membrane protein systems
+Have experience in molecular dynamics simulations of biophysical problems using existing packages
+Have strong skills in supercomputing on CPUs and GPUs and scripting in a Unix environment
+Work with experimental collaborators towards high impact publications
+Have experience in paper writing and conference presentation of research findings
+"""
+# Synthetic engineering-for-research role: builds automation, agentic tooling and infrastructure for an audio ML
+# research team; Python, PyTorch and CUDA are required.
+AGENTIC_TEXT = f"""Title: {AGENTIC_TITLE}
+Description:
+You will design and build agentic automation workflows and internal tools that help our audio research team run
+experiments. You will develop and maintain data pipelines, services and APIs, deploy them on GPU infrastructure,
+write automated tests and take part in code reviews.
+Requirements:
+Strong Python and experience with PyTorch.
+Experience with CUDA and GPU clusters.
+Experience building LLM agent frameworks and tool integrations.
+"""
+ENGINEERING_FELLOW_TEXT = """Title: Research Fellow
+Description:
+You will develop and maintain research software in Python for a hydrology group, review code in GitHub, write unit
+tests and build data pipelines and APIs used by scientists. A degree in a quantitative field is required.
+"""
+
+
+def test_title_only_academic_fellowship_named_by_a_scientific_topic_is_not_research():
+    role = classify_research_role(HERG_TITLE, "")
+    assert role.kind is None and role.academic and "scientific topic" in role.reason
+    assert classify_research_role("Research Assistant in Glacier Dynamics", "").academic
+    assert classify_research_role("Research Fellow, Molecular Dynamics", "").academic
+
+
+@pytest.mark.parametrize("title", ["Research Fellow", "Research Associate", "Research Engineer",
+                                   "Research Fellow, Climate Data Infrastructure",
+                                   "Research Associate - Scientific Computing"])
+def test_research_fellow_and_associate_titles_are_not_blanket_excluded(title):
+    role = classify_research_role(title, "")
+    assert role.kind == "uncertain" and not role.academic
+
+
+def test_title_only_academic_fellowship_is_rejected_by_the_analyzer(facts_path):
+    result = analyze(f"Title: {HERG_TITLE}\nDescription:\n<not available in LinkedIn email>", [], "PARTIAL")
+    assert result.decision == Decision.IGNORE
+    assert "Research position rejected" in result.decision_reason and result.technical_blockers
+
+
+def test_full_academic_fellowship_is_rejected_for_phd_and_specialised_experience(facts_path):
+    assert classify_research_role(HERG_TITLE, HERG_TEXT).academic
+    result = assess_qualifications(HERG_TEXT, degree_level="specialist_diploma", degree_fields=("geophysics",))
+    assert result.hold_reason and "about to complete" in result.hold_reason
+    assert {"molecular dynamics", "biophysics", "atomistic simulations"} <= set(result.domain_gaps)
+    analysed = analyze(HERG_TEXT, ["molecular dynamics", "python"])
+    assert analysed.decision == Decision.IGNORE and analysed.technical_blockers
+
+
+@pytest.mark.parametrize("text", [
+    "Requirements:\nPhD in computational physics\nExperience with Python",
+    "Essential criteria:\nA doctoral degree in chemistry",
+    "Applicants must hold a PhD in physics or be about to complete one.",
+    "PhD awarded or near completion in a relevant discipline.",
+    "Candidates who have submitted their PhD thesis are encouraged to apply; a PhD is essential.",
+    "Python developer\nPhD required\nGit",
+])
+def test_mandatory_phd_including_near_completion_is_a_rejection(text):
+    assert assess_qualifications(text).hold_reason is not None
+
+
+def test_phd_students_as_users_are_not_a_degree_requirement():
+    assert assess_qualifications("Requirements:\nExperience supporting PhD students with research code").hold_reason is None
+    assert assess_qualifications("You will have experience supervising doctoral students.").hold_reason is None
+
+
+@pytest.mark.parametrize("text, note", [
+    ("A PhD is optional; strong engineering experience matters more.", "PhD preferred, not required"),
+    ("PhD or equivalent professional experience in research software.", "PhD or equivalent experience accepted"),
+    ("Requirements:\nPhD or equivalent industry experience\nPython", "PhD or equivalent experience accepted"),
+    ("Desirable:\nA PhD in a physical science", None),
+])
+def test_optional_or_equivalent_phd_is_allowed(text, note):
+    result = assess_qualifications(text)
+    assert result.hold_reason is None
+    if note:
+        assert note in result.notes
+
+
+def test_research_fellow_with_software_engineering_duties_stays_research(facts_path):
+    assert classify_research_role("Research Fellow", ENGINEERING_FELLOW_TEXT).kind == "description"
+    result = analyze(ENGINEERING_FELLOW_TEXT, ["python", "git"])
+    assert result.decision != Decision.IGNORE and "Research software direction" in result.info_items
+
+
+def test_numerical_modelling_background_is_not_evidence_of_unrelated_scientific_or_gpu_experience(experience):
+    mandatory = ["python", "molecular dynamics", "biophysics", "hpc", "gpu computing", "cuda"]
+    text = "Python. Molecular dynamics. Biophysics. HPC. GPU computing. CUDA."
+    result = compare(experience, mandatory, text, research=True)
+    for skill in ("molecular dynamics", "biophysics", "hpc", "gpu computing", "cuda"):
+        assert skill not in result.matched_mandatory
+    assert result.decision != Decision.STRONG_MATCH
+    gaps = assess_qualifications("Requirements:\nExperience in molecular dynamics and biophysics",
+                                 degree_fields=("geophysics",)).domain_gaps
+    assert gaps == ("molecular dynamics", "biophysics")
+
+
+def test_own_degree_field_and_software_for_a_domain_are_not_domain_gaps():
+    assert assess_qualifications("Requirements:\nExperience in geophysics",
+                                 degree_fields=("geophysics",)).domain_gaps == ()
+    assert assess_qualifications("Requirements:\nExperience building software for bioinformatics teams").domain_gaps == ()
+    assert assess_qualifications("Experience with scientific data in any domain, such as genomics, is required.",
+                                 ).domain_gaps == ()
+
+
+def test_domain_requirement_on_an_explicit_rse_title_is_held_not_rejected(facts_path):
+    text = (f"Title: Research Software Engineer\nDescription:\n{RESEARCH_TEXT}\nRequirements:\n"
+            "Experience in computational chemistry")
+    result = analyze(text, ["python", "scientific computing", "numerical modelling", "git"])
+    assert result.decision != Decision.IGNORE
+    assert any("computational chemistry" in point for point in result.technical_review_points)
+
+
+def test_engineering_for_research_role_is_not_rejected_for_ml_or_research_terminology(experience, facts_path):
+    role = classify_research_role(AGENTIC_TITLE, AGENTIC_TEXT)
+    assert role.kind == "description" and not role.academic
+    assert assess_qualifications(AGENTIC_TEXT).hold_reason is None
+    # Python, PyTorch, CUDA and GPU requirements are evaluated one by one; backend/LLM experience covers none.
+    result = compare(experience, ["python", "pytorch", "cuda", "gpu", "llm"], AGENTIC_TEXT, research=True,
+                     title=AGENTIC_TITLE)
+    for skill in ("pytorch", "cuda", "gpu"):
+        assert skill not in result.matched_mandatory
+    assert result.decision != Decision.STRONG_MATCH
+
+
+def test_title_only_engineering_for_research_card_is_kept_with_unverified_ml_requirements(facts_path):
+    result = analyze(f"Title: {AGENTIC_TITLE}\nDescription:\n<not available in LinkedIn email>", [], "PARTIAL")
+    assert result.decision == Decision.POTENTIAL_MATCH and not result.technical_blockers
+    assert any("PyTorch, CUDA/GPU" in item and "LLM experience does not satisfy" in item for item in result.info_items)
+
+
+@pytest.mark.parametrize("title", ["Research Software Engineer", "Scientific Software Engineer", "Scientific Programmer",
+                                   "Software Engineer, Scientific Computing", "Computational Research Engineer"])
+def test_research_software_titles_are_preserved(title, facts_path):
+    assert classify_research_role(title, "").kind == "title"
+    result = analyze(f"Title: {title}\nDescription:\n<not available in LinkedIn email>", [], "PARTIAL")
+    assert result.decision != Decision.IGNORE
+
+
+def test_research_lane_drops_the_academic_fellowship_and_keeps_engineering_cards(tmp_path, monkeypatch):
+    env = _Env(tmp_path, monkeypatch)
+    seed(env, "herg", HERG_TITLE, "Melbourne, VIC")  # an evaluation stored before this fix
+    seed(env, "agentic", AGENTIC_TITLE, "Japan")
+    seed(env, "rse", "Scientific Software Engineer", "London, UK")
+    outcomes = run(env, "research", research_limit=3).by_id()
+    assert outcomes["herg"].outcome == "NOT_APPLICABLE" and "scientific topic" in outcomes["herg"].reason
+    assert outcomes["agentic"].outcome == RESEARCH_REVIEW and outcomes["rse"].outcome == RESEARCH_REVIEW
+    assert "herg" not in env.sent

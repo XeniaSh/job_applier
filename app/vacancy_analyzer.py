@@ -10,7 +10,7 @@ from app.models import (
     VacancyEvaluation,
     VacancyExtraction,
 )
-from app.research_roles import classify_research_role
+from app.research_roles import DOMAIN_GAP, classify_research_role, specialist_title_note
 from app.requirement_matcher import (
     CONFLICTING_STACK_TERMS,
     JVM_EVIDENCE_TERMS,
@@ -115,8 +115,12 @@ class VacancyAnalyzer:
             vacancy_text=vacancy,
             research=research_role.is_research,
         )
-        research_review_points, research_info = (_research_qualifications(vacancy, completeness)
-                                                 if research_role.is_research else ([], []))
+        research_blockers, research_info = (_research_qualifications(vacancy, completeness)
+                                            if research_role.is_research else ([], []))
+        research_holds: list[str] = []
+        if research_role.kind == "title" and len(research_blockers) > 0 and research_blockers[-1].startswith(DOMAIN_GAP):
+            # Explicit research-software titles: a domain requirement is held for review, not rejected.
+            research_holds = [research_blockers.pop()]
 
         decision = comparison.decision
         gaps = _select_gaps_for_output(
@@ -294,11 +298,20 @@ class VacancyAnalyzer:
             location_nuance=location_nuance,
         )
         if research_role.is_research:
+            specialist = specialist_title_note(title_text) if research_role.kind == "uncertain" else None
             info_items = [RESEARCH_DIRECTION_INFO if research_role.kind != "uncertain" else RESEARCH_UNCERTAIN_INFO,
-                          *research_info, *info_items]
-        review_points = [*comparison.technical_review_points, *research_review_points]
-        if research_review_points and decision != Decision.IGNORE and not comparison.technical_blockers:
-            decision_reason = research_review_points[0]
+                          *([specialist] if specialist else []), *research_info, *info_items]
+        review_points = [*comparison.technical_review_points, *research_holds]
+        if research_holds and not research_blockers and decision != Decision.IGNORE and not comparison.technical_blockers:
+            decision_reason = research_holds[0]
+        if research_role.academic:
+            research_blockers = [f"Research position rejected: {research_role.reason}"]
+        technical_blockers = [*comparison.technical_blockers, *research_blockers]
+        if research_blockers:
+            # A mandatory PhD or missing specialised scientific experience rejects the research vacancy.
+            if decision != Decision.IGNORE or not comparison.technical_blockers:
+                decision_reason = research_blockers[0]
+            decision = Decision.IGNORE
 
         return VacancyEvaluation(
             decision=decision,
@@ -320,7 +333,7 @@ class VacancyAnalyzer:
             resume_selection_warning=resume_decision.profile_warning,
             resume_location_warning=resume_decision.location_warning,
             warning_signals=warning_signals,
-            technical_blockers=comparison.technical_blockers,
+            technical_blockers=technical_blockers,
             technical_review_points=review_points,
             requirement_logic_version=2,
             visa_sponsorship=extraction.visa_sponsorship,
@@ -1024,7 +1037,9 @@ RESEARCH_SPONSORSHIP_INFO = "University or research employment does not establis
 
 
 def _research_qualifications(vacancy: str, completeness: str) -> tuple[list[str], list[str]]:
-    """(review points, card notes) for academic qualification requirements; the degree comes from private facts."""
+    """(blockers, card notes) for academic qualification requirements: a mandatory PhD (also "about to complete")
+    and mandatory specialised scientific experience outside the verified degree fields reject the vacancy. The
+    degree comes from private facts."""
     notes = [RESEARCH_SPONSORSHIP_INFO]
     if completeness != "FULL":
         return [], notes
@@ -1032,7 +1047,7 @@ def _research_qualifications(vacancy: str, completeness: str) -> tuple[list[str]
     from pathlib import Path
 
     from app.candidate_facts import DEFAULT_FACTS_PATH, CandidateFactsError, load_candidate_facts
-    from app.research_roles import assess_qualifications
+    from app.research_roles import assess_qualifications, domain_gap_reason
 
     try:  # same source and override as experience matching (app.candidate_experience)
         facts = load_candidate_facts(Path(os.environ.get("CANDIDATE_FACTS_PATH") or DEFAULT_FACTS_PATH))
@@ -1040,7 +1055,8 @@ def _research_qualifications(vacancy: str, completeness: str) -> tuple[list[str]
         facts = None
     level, fields = facts.degree() if facts is not None else (None, ())
     assessment = assess_qualifications(vacancy, degree_level=level, degree_fields=fields)
-    return ([assessment.hold_reason] if assessment.hold_reason else []), [*assessment.notes, *notes]
+    blockers = [b for b in (assessment.hold_reason, domain_gap_reason(assessment.domain_gaps)) if b]
+    return blockers, [*assessment.notes, *notes]
 
 
 def _classify_incomplete_title(*, title: str, alert_query: str | None) -> str:
