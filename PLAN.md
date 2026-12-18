@@ -444,6 +444,15 @@ after the ordinary route, the general manual-review lane and the NZ lane (NZ fir
 quota per vacancy). Private facts gained academic skills and the degree level/field (VPS and Mac
 copies synchronized). The user creates the LinkedIn research alerts separately.
 
+Academic research false positives (2026-12-18, installed): a title-only Research Fellow card in ion
+channel simulations reached the research lane as an "uncertain" ambiguous title. Academic titles
+named by a scientific topic or grade without software wording, and descriptions with research
+outputs but no software engineering duties, are now rejected; a mandatory PhD (also "about to
+complete") rejects instead of holding; mandatory specialised scientific experience outside the
+verified degree fields rejects ambiguous/academic roles and is held on explicit RSE titles.
+Bare Research Fellow/Associate titles stay uncertain; engineering-for-research titles stay open
+with a card note that ML/GPU/domain requirements are unverified.
+
 Next research discovery tasks (not implemented):
 1. Society-RSE job RSS (`https://society-rse.org/?feed=job_feed`).
 2. jobs.ac.uk email alerts.
